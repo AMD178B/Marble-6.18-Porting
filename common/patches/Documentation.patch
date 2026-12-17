@@ -1,0 +1,207 @@
+diff --git a/Documentation/devicetree/bindings/arm/qcom.yaml b/Documentation/devicetree/bindings/arm/qcom.yaml
+index 18b5ed044f9fcc4d12f4e3baa001099b6e154af7..015b4c7f8f35f6ee5ecf5786dde345eb6985d7f4 100644
+--- a/Documentation/devicetree/bindings/arm/qcom.yaml
++++ b/Documentation/devicetree/bindings/arm/qcom.yaml
+@@ -1045,6 +1045,9 @@ properties:
+               - qcom,sm8750-qrd
+           - const: qcom,sm8750
+ 
++      # SM7475 boards using the downstream Ukee bootloader ABI
++      - const: qcom,ukee
++
+       - items:
+           - enum:
+               - qcom,x1e001de-devkit
+diff --git a/Documentation/devicetree/bindings/remoteproc/qcom,waipio-modem-pas.yaml b/Documentation/devicetree/bindings/remoteproc/qcom,waipio-modem-pas.yaml
+new file mode 100644
+index 0000000000000000000000000000000000000000..3fd356c478aba4818c48749d35a3f1ee99f3d7c3
+--- /dev/null
++++ b/Documentation/devicetree/bindings/remoteproc/qcom,waipio-modem-pas.yaml
+@@ -0,0 +1,141 @@
++# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
++%YAML 1.2
++---
++$id: http://devicetree.org/schemas/remoteproc/qcom,waipio-modem-pas.yaml#
++$schema: http://devicetree.org/meta-schemas/core.yaml#
++
++title: Qualcomm Waipio modem Peripheral Authentication Service
++
++maintainers:
++  - Qualcomm ARM platform list <linux-arm-msm@vger.kernel.org>
++
++description: |
++  The Ukee downstream modem describes CX and MX regulator votes rather
++  than generic power domains. Its second memory region supplies low DMA
++  memory for PAS metadata. The handover IRQ precedes the ready IRQ.
++
++properties:
++  compatible:
++    const: qcom,waipio-modem-pas
++
++  reg:
++    maxItems: 1
++
++  reg-names:
++    description: Legacy regulator names in the firmware device tree
++    deprecated: true
++    items:
++      - const: cx
++      - const: mx
++
++  clocks:
++    maxItems: 1
++
++  clock-names:
++    const: xo
++
++  cx-supply: true
++  mx-supply: true
++
++  cx-uV-uA:
++    description: CX voltage level and load in microamps
++    $ref: /schemas/types.yaml#/definitions/uint32-array
++    minItems: 2
++    maxItems: 2
++
++  mx-uV-uA:
++    description: MX voltage level and load in microamps
++    $ref: /schemas/types.yaml#/definitions/uint32-array
++    minItems: 2
++    maxItems: 2
++
++  memory-region:
++    items:
++      - description: Modem image carveout
++      - description: Shared DMA pool accessible with a 32-bit mask
++
++  firmware-name:
++    maxItems: 1
++
++  interconnects:
++    items:
++      - description: Remote processor DDR path
++      - description: Crypto engine DDR path
++
++  interconnect-names:
++    items:
++      - const: rproc_ddr
++      - const: crypto_ddr
++
++  interrupts:
++    items:
++      - description: Watchdog
++      - description: Fatal error
++      - description: Proxy resource handover
++      - description: Start completed
++      - description: Stop acknowledged
++      - description: Shutdown acknowledged
++
++  interrupt-names:
++    items:
++      - const: wdog
++      - const: fatal
++      - const: handover
++      - const: ready
++      - const: stop-ack
++      - const: shutdown-ack
++
++  qcom,qmp:
++    $ref: /schemas/types.yaml#/definitions/phandle
++    description: AOSS side channel for modem load state
++
++  qcom,smem-states:
++    $ref: /schemas/types.yaml#/definitions/phandle-array
++    description: SMP2P output to request modem stop
++    maxItems: 1
++
++  qcom,smem-state-names:
++    const: stop
++
++  glink-edge:
++    type: object
++    description: Shared memory GLINK edge with downstream modem channels
++    properties:
++      qcom,remote-pid:
++        $ref: /schemas/types.yaml#/definitions/uint32
++        description: Modem SMEM host identifier
++        const: 1
++      interrupts:
++        maxItems: 1
++      mboxes:
++        maxItems: 1
++      label:
++        const: modem
++    required:
++      - qcom,remote-pid
++      - interrupts
++      - mboxes
++      - label
++    additionalProperties: true
++
++required:
++  - compatible
++  - reg
++  - clocks
++  - clock-names
++  - cx-supply
++  - mx-supply
++  - cx-uV-uA
++  - mx-uV-uA
++  - memory-region
++  - interconnects
++  - interconnect-names
++  - interrupts
++  - interrupt-names
++  - qcom,smem-states
++  - qcom,smem-state-names
++  - qcom,qmp
++  - glink-edge
++
++additionalProperties: false
++...
+diff --git a/Documentation/devicetree/bindings/soc/qcom/qcom-stats.yaml b/Documentation/devicetree/bindings/soc/qcom/qcom-stats.yaml
+index 686a7ef2f48af11a0e63904ff979e40d7538de65..00cc1929c1b40bc648e1e8775f1f4300c432e0a4 100644
+--- a/Documentation/devicetree/bindings/soc/qcom/qcom-stats.yaml
++++ b/Documentation/devicetree/bindings/soc/qcom/qcom-stats.yaml
+@@ -20,6 +20,7 @@ properties:
+   compatible:
+     enum:
+       - qcom,rpmh-stats
++      - qcom,rpmh-stats-v3
+       - qcom,sdm845-rpmh-stats
+       - qcom,rpm-stats
+       # For older RPM firmware versions with fixed offset for the sleep stats
+@@ -31,6 +32,11 @@ properties:
+   reg:
+     maxItems: 1
+ 
++  ss-name:
++    $ref: /schemas/types.yaml#/definitions/string-array
++    description: Subsystem names for the downstream SMEM sleep counters
++    deprecated: true
++
+   qcom,qmp:
+     $ref: /schemas/types.yaml#/definitions/phandle
+     description: Reference to the AOSS side-channel message RAM
+@@ -44,10 +50,20 @@ allOf:
+       not:
+         properties:
+           compatible:
+-            const: qcom,rpmh-stats
++            enum:
++              - qcom,rpmh-stats
++              - qcom,rpmh-stats-v3
+     then:
+       properties:
+         qcom,qmp: false
++  - if:
++      not:
++        properties:
++          compatible:
++            const: qcom,rpmh-stats-v3
++    then:
++      properties:
++        ss-name: false
+ 
+ additionalProperties: false
+ 

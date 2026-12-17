@@ -1,0 +1,113 @@
+diff --git a/fs/aio.c b/fs/aio.c
+index 5bc1333864078e15e3daa41a45aaf220d09d60de..84000a25130f3964bc8f33089096663483ca66ab 100644
+--- a/fs/aio.c
++++ b/fs/aio.c
+@@ -16,6 +16,7 @@
+ #include <linux/errno.h>
+ #include <linux/time.h>
+ #include <linux/aio_abi.h>
++#include <linux/usb/marble_io.h>
+ #include <linux/export.h>
+ #include <linux/syscalls.h>
+ #include <linux/backing-dev.h>
+@@ -1178,8 +1179,10 @@ static void aio_complete(struct aio_kiocb *iocb)
+ 	 * eventfd. The eventfd_signal() function is safe to be called
+ 	 * from IRQ context.
+ 	 */
+-	if (iocb->ki_eventfd)
++	if (iocb->ki_eventfd) {
+ 		eventfd_signal(iocb->ki_eventfd);
++		marble_io_aio(&iocb->rw, MI_EVENTFD, iocb->ki_res.res);
++	}
+ 
+ 	/*
+ 	 * We have to order our ring_info tail store above and test
+@@ -1492,6 +1495,7 @@ static void aio_complete_rw(struct kiocb *kiocb, long res)
+ {
+ 	struct aio_kiocb *iocb = container_of(kiocb, struct aio_kiocb, rw);
+ 
++	marble_io_aio(kiocb, MI_IOCB, res);
+ 	if (!list_empty_careful(&iocb->ki_list))
+ 		aio_remove_iocb(iocb);
+ 
+diff --git a/fs/pstore/Kconfig b/fs/pstore/Kconfig
+index 3acc38600cd1a2d026dfe82132696ad3d1f650dc..8a041d47d93656d2397c6a08bcae0e8bbbebc9c1 100644
+--- a/fs/pstore/Kconfig
++++ b/fs/pstore/Kconfig
+@@ -189,3 +189,14 @@ config PSTORE_BLK_FTRACE_SIZE
+ 
+ 	  NOTE that, both Kconfig and module parameters can configure
+ 	  pstore/blk, but module parameters have priority over Kconfig.
++
++config MARBLE_BOOT_TRACE
++	bool "Marble V3 temporary DRAM checkpoints"
++	depends on ARM64_4K_PAGES && ARCH_CAPE && PSTORE_RAM=y && PSTORE_PMSG
++	depends on PSTORE_CONSOLE && OF && !KSU
++	depends on FONT_8x16 && PRINTK
++	help
++	  Write early boot progress into 256 bytes of the Marble pmsg ring.
++	  Render boot progress and panic logs until SDE releases the splash.
++	  For temporary diagnostic kernels only. Overwrites prior pmsg data.
++	  Also mark progress on the reserved Marble boot splash buffer.
+diff --git a/fs/pstore/ram.c b/fs/pstore/ram.c
+index bc68b4de5287db1de49b1eaa925b2d2d4172ea3f..92c4dd848b680b57726979f519fb572f14d136c7 100644
+--- a/fs/pstore/ram.c
++++ b/fs/pstore/ram.c
+@@ -76,6 +76,11 @@ MODULE_PARM_DESC(ramoops_ecc,
+ 		"ECC buffer size in bytes (1 is a special value, means 16 "
+ 		"bytes ECC)");
+ 
++/* Keep the console at offset zero for legacy readers on a diagnostic boot. */
++static bool console_first;
++module_param(console_first, bool, 0400);
++MODULE_PARM_DESC(console_first, "Place the console before the kernel dump records");
++
+ static int ramoops_dump_oops = -1;
+ module_param_named(dump_oops, ramoops_dump_oops, int, 0400);
+ MODULE_PARM_DESC(dump_oops,
+@@ -730,6 +735,9 @@ static int ramoops_probe(struct platform_device *pdev)
+ 	phys_addr_t paddr;
+ 	int err = -EINVAL;
+ 
++#ifdef CONFIG_MARBLE_BOOT_TRACE
++	marble_ramoops_checkpoint();
++#endif
+ 	/*
+ 	 * Only a single ramoops area allowed at a time, so fail extra
+ 	 * probes.
+@@ -786,16 +794,31 @@ static int ramoops_probe(struct platform_device *pdev)
+ 
+ 	dump_mem_sz = cxt->size - cxt->console_size - cxt->ftrace_size
+ 			- cxt->pmsg_size;
++	if (cxt->console_size > cxt->size ||
++	    cxt->pmsg_size > cxt->size - cxt->console_size ||
++	    cxt->ftrace_size > cxt->size - cxt->console_size - cxt->pmsg_size) {
++		err = -EINVAL;
++		goto fail_init;
++	}
++	if (console_first) {
++		err = ramoops_init_prz("console", dev, cxt, &cxt->cprz,
++				       &paddr, cxt->console_size, 0);
++		if (err)
++			goto fail_init;
++	}
++
+ 	err = ramoops_init_przs("dmesg", dev, cxt, &cxt->dprzs, &paddr,
+ 				dump_mem_sz, cxt->record_size,
+ 				&cxt->max_dump_cnt, 0, 0);
+ 	if (err)
+ 		goto fail_init;
+ 
+-	err = ramoops_init_prz("console", dev, cxt, &cxt->cprz, &paddr,
+-			       cxt->console_size, 0);
+-	if (err)
+-		goto fail_init;
++	if (!console_first) {
++		err = ramoops_init_prz("console", dev, cxt, &cxt->cprz,
++				       &paddr, cxt->console_size, 0);
++		if (err)
++			goto fail_init;
++	}
+ 
+ 	err = ramoops_init_prz("pmsg", dev, cxt, &cxt->mprz, &paddr,
+ 				cxt->pmsg_size, 0);

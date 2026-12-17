@@ -1,0 +1,331 @@
+diff --git a/drivers/virt/gunyah/Kconfig b/drivers/virt/gunyah/Kconfig
+index 649147a459399c44e2d32f499ba7d8aab8843349..74ff66da84b2d774b44d618bf7165256384be55a 100644
+--- a/drivers/virt/gunyah/Kconfig
++++ b/drivers/virt/gunyah/Kconfig
+@@ -66,3 +66,85 @@ config GUNYAH_QCOM_TRUSTED_VM
+ 	  firmware.
+ 
+ 	  Say Y/M here if unsure and you want to support QTVMs.
++
++if ARCH_WAIPIO && GUNYAH
++
++config GH_CTRL
++	tristate "Create Gunyah entries under /sys/hypervisor"
++	depends on SYSFS
++	select SYS_HYPERVISOR
++	help
++	  Create entries under /sys/hypervisor for the Gunyah hypervisor.
++	  The driver also provides a facility for controlling
++	  hypervisor debug features.
++	  See Documentation/ABI/testing/sysfs-hypervisor-gunyah for more details.
++
++config GH_DBL
++	tristate "Gunyah Doorbell driver"
++	help
++	  Gunyah offers a simple inter VMs(Virtual Machines) communication
++	  through the use of doorbell interrupts. A single doorbell instance
++	  provides an unidirectional communication between two VMs and it acts
++	  like either a source(Tx) or generate(Rx). Individual VMs make use of
++	  these doorbells by calling send and/or a receive primitives exposed by
++	  driver and trigger an interrupt to each other and exchange the data.
++
++config GH_MSGQ
++	tristate "Gunyah Message Queue driver"
++	help
++	  Gunyah offers message-queues as one of the IPC mechanisms to
++	  communicate among the Virtual Machines. The message queue drivers
++	  runs on the Virtual machines to provide an interface to the clients
++	  who wish to communicate to other clients on a different VM. Currently,
++	  the services offered by the drivers is simply to send and receive
++	  messages in a blocking manner.
++
++config GH_RM_DRV
++	tristate "Gunyah Resource Manager driver"
++	help
++	  The Gunyah Resource Manager driver is used to communicate with the
++	  Resource Manager Virtual Machine (RM-VM). The RM-VM acts as a mediator
++	  and provides numerous services to the other VMs running in the system,
++	  such as notifying when a particular VM is up, resource (IRQ/device)
++	  sharing between VMs, information about the IPC mechanisms, and so on.
++
++config GH_IRQ_LEND
++	tristate "Gunyah IRQ Lending Framework"
++	depends on GH_RM_DRV
++	help
++	  Gunyah Resource Manager permits interrupts to be shared between
++	  virtual machines. This config enables a framework which
++	  supports sharing these interrupts. The follows RM recommended
++	  protocol.
++
++config GH_MEM_NOTIFIER
++	tristate "Gunyah Memory Resource Notification Framework"
++	depends on GH_RM_DRV
++	help
++	  The Gunyah Resource Manager allows for different memory resources
++	  to be transferred across virtual machines with different notification
++	  labels assigned to each resource to aid in distinguishing them.
++	  Enabling the Gunyah Memory Resource Notification Framework provides an
++	  interface for clients to transmit memory resources between virtual
++	  machines, and register callbacks that get invoked only when
++	  notifications pertaining to their memory resources arrive.
++endif
++
++config GH_VIRT_WATCHDOG
++	tristate "Gunyah Virtual Watchdog Driver"
++	depends on QCOM_WDT_CORE
++	help
++	  This enables the Qualcomm Technologies, Inc. watchdog module for
++	  the Gunyah hypervisor. It provides an interface to perform watchdog
++	  actions such as setting the bark/bite time and also petting the
++	  watchdog in the hypervisor.
++
++config GH_SECURE_VM_LOADER
++	tristate "Gunyah Secure Virtual Machine Loader Driver"
++	depends on GUNYAH
++	select QCOM_MDT_LOADER
++	help
++	  This driver invokes mdt Loader to load images of
++	  any secure guest Virtual Machine (VM). The images are loaded
++	  in the carveout designated for the VM once the firmware name
++	  is validated.
+diff --git a/drivers/virt/gunyah/Makefile b/drivers/virt/gunyah/Makefile
+index a1dee0e223aebe872553d18b99f7e32306285747..a5c8cdc39d4c7a2966c932d2564f232a9511ab8a 100644
+--- a/drivers/virt/gunyah/Makefile
++++ b/drivers/virt/gunyah/Makefile
+@@ -10,3 +10,18 @@ obj-$(CONFIG_GUNYAH_PLATFORM_HOOKS) += gunyah_platform_hooks.o
+ obj-$(CONFIG_GUNYAH_QCOM_PLATFORM) += gunyah_qcom.o
+ obj-$(CONFIG_GUNYAH_IRQFD) += gunyah_irqfd.o
+ obj-$(CONFIG_GUNYAH_IOEVENTFD) += gunyah_ioeventfd.o
++obj-$(CONFIG_GH_CTRL)           += gh_ctrl.o
++obj-$(CONFIG_GH_DBL)            += gh_dbl.o
++obj-$(CONFIG_GH_MSGQ)           += gh_msgq.o
++obj-$(CONFIG_GH_RM_DRV)         += gh_rm_drv.o
++gh_rm_drv-y                     += gh_rm_core.o gh_rm_iface.o
++obj-$(CONFIG_GH_IRQ_LEND)       += gh_irq_lend.o
++obj-$(CONFIG_GH_MEM_NOTIFIER)   += gh_mem_notifier.o
++
++obj-$(CONFIG_GH_VIRT_WATCHDOG)+= gh_virt_wdt.o
++
++obj-$(CONFIG_GH_SECURE_VM_LOADER)      += gunyah_loader.o
++
++gunyah_loader-$(CONFIG_GH_SECURE_VM_LOADER) += gh_secure_vm_loader.o
++
++gunyah_loader-y := gh_main.o gh_secure_vm_virtio_backend.o
+diff --git a/drivers/virt/gunyah/gh_main.c b/drivers/virt/gunyah/gh_main.c
+index 78acda4125a227878a665e82ab257595e1c112f8..4539b6a31e1975a6d2a6526679e53c3ee16809d3 100644
+--- a/drivers/virt/gunyah/gh_main.c
++++ b/drivers/virt/gunyah/gh_main.c
+@@ -234,7 +234,7 @@ err_vm_force_stop:
+ 	return ret;
+ }
+ 
+-void gh_destroy_vcpu(struct gh_vcpu *vcpu)
++static void gh_destroy_vcpu(struct gh_vcpu *vcpu)
+ {
+ 	struct gh_vm *vm = vcpu->vm;
+ 	u32 id = vcpu->vcpu_id;
+@@ -244,7 +244,7 @@ void gh_destroy_vcpu(struct gh_vcpu *vcpu)
+ 	vm->created_vcpus--;
+ }
+ 
+-int gh_destroy_vm(struct gh_vm *vm)
++static int gh_destroy_vm(struct gh_vm *vm)
+ {
+ 	int vcpu_id, ret;
+ 
+@@ -1041,3 +1041,5 @@ static void __exit gh_exit(void)
+ module_exit(gh_exit);
+ 
+ MODULE_LICENSE("GPL");
++
++MODULE_DESCRIPTION("gunyah loader for Qualcomm Waipio");
+diff --git a/drivers/virt/gunyah/gh_msgq.c b/drivers/virt/gunyah/gh_msgq.c
+index c85b8d7bee7be6dc62261084c5ef4bbb94c4dc8b..6bd81b69b39e27ca5e95bddbb12fd46e24a2d653 100644
+--- a/drivers/virt/gunyah/gh_msgq.c
++++ b/drivers/virt/gunyah/gh_msgq.c
+@@ -53,7 +53,7 @@ struct gh_msgq_cap_table {
+ static LIST_HEAD(gh_msgq_cap_list);
+ static DEFINE_SPINLOCK(gh_msgq_cap_list_lock);
+ 
+-struct gh_msgq_cap_table *gh_msgq_alloc_entry(int label)
++static struct gh_msgq_cap_table *gh_msgq_alloc_entry(int label)
+ {
+ 	int ret;
+ 	struct gh_msgq_cap_table *cap_table_entry = NULL;
+@@ -124,16 +124,13 @@ static irqreturn_t gh_msgq_tx_isr(int irq, void *dev)
+ 
+ static int __gh_msgq_recv(struct gh_msgq_cap_table *cap_table_entry,
+ 				void *buff, size_t buff_size,
+-				size_t *recv_size, u64 rx_flags)
++				size_t *recv_size)
+ {
+ 	struct gh_hcall_msgq_recv_resp resp = {};
+ 	unsigned long flags;
+ 	int gh_ret;
+ 	int ret = 0;
+ 
+-	/* Discard the driver specific flags, and keep only HVC specifics */
+-	rx_flags &= GH_MSGQ_HVC_FLAGS_MASK;
+-
+ 	spin_lock_irqsave(&cap_table_entry->rx_lock, flags);
+ 	gh_ret = gh_hcall_msgq_recv(cap_table_entry->rx_cap_id, buff,
+ 					buff_size, &resp);
+@@ -226,7 +223,7 @@ static int gh_msgq_recv_state(void *msgq_client_desc,
+ 			return ret;
+ 
+ 		ret = __gh_msgq_recv(cap_table_entry, buff, buff_size,
+-					recv_size, flags);
++					recv_size);
+ 	} while (ret == -EAGAIN);
+ 
+ 	if (!ret)
+diff --git a/drivers/virt/gunyah/gh_proxy_sched.h b/drivers/virt/gunyah/gh_proxy_sched.h
+index 538645c4ae947bacafebc97a1839bc2fe8de519e..65703a492fbfee9aaa8b80da6b3d84003b51d527 100644
+--- a/drivers/virt/gunyah/gh_proxy_sched.h
++++ b/drivers/virt/gunyah/gh_proxy_sched.h
+@@ -100,7 +100,7 @@ static inline int gh_get_nr_vcpus(gh_vmid_t vmid)
+ 	return 0;
+ }
+ 
+-bool gh_vm_supports_proxy_sched(gh_vmid_t vmid)
++static inline bool gh_vm_supports_proxy_sched(gh_vmid_t vmid)
+ {
+ 	return false;
+ }
+@@ -112,7 +112,7 @@ static inline int gh_vcpu_run(gh_vmid_t vmid, unsigned int vcpu_id,
+ 	return -EPERM;
+ }
+ 
+-int gh_vcpu_create_wq(gh_vmid_t vmid, unsigned int vcpu_id)
++static inline int gh_vcpu_create_wq(gh_vmid_t vmid, unsigned int vcpu_id)
+ {
+ 	return -EPERM;
+ }
+diff --git a/drivers/virt/gunyah/gh_rm_core.c b/drivers/virt/gunyah/gh_rm_core.c
+index 36c2010ea534b2721a6433f50092850dba777815..0d145a7b3f7047dc8bc876af87cfd606dc518eba 100644
+--- a/drivers/virt/gunyah/gh_rm_core.c
++++ b/drivers/virt/gunyah/gh_rm_core.c
+@@ -5,6 +5,7 @@
+  *
+  */
+ 
++#include <linux/vmalloc.h>
+ #include <linux/of.h>
+ #include <linux/slab.h>
+ #include <linux/mutex.h>
+diff --git a/drivers/virt/gunyah/gh_rm_iface.c b/drivers/virt/gunyah/gh_rm_iface.c
+index c535318c86895ad872040e814e207009950e72e5..06ce90bdcfaff6943abc4de2090366eb6a2bcd1c 100644
+--- a/drivers/virt/gunyah/gh_rm_iface.c
++++ b/drivers/virt/gunyah/gh_rm_iface.c
+@@ -109,7 +109,7 @@ int gh_update_vm_prop_table(enum gh_vm_names vm_name,
+ 	return 0;
+ }
+ 
+-void gh_reset_vm_prop_table_entry(gh_vmid_t vmid)
++static void gh_reset_vm_prop_table_entry(gh_vmid_t vmid)
+ {
+ 	size_t vm_name;
+ 
+diff --git a/drivers/virt/gunyah/gh_secure_vm_loader.c b/drivers/virt/gunyah/gh_secure_vm_loader.c
+index 0a23efcfbd0ea7641747dcc7215f6874f48f001a..2a1464733fb73a0c41e9b1464b129a7c235cccfa 100644
+--- a/drivers/virt/gunyah/gh_secure_vm_loader.c
++++ b/drivers/virt/gunyah/gh_secure_vm_loader.c
+@@ -27,6 +27,7 @@
+ #include <soc/qcom/secure_buffer.h>
+ 
+ #include "gh_private.h"
++#include "gh_secure_vm_loader.h"
+ #include "gh_secure_vm_virtio_backend.h"
+ 
+ #define PAGE_ROUND_UP(x) ((((u64)(x) + (PAGE_SIZE - 1)) / PAGE_SIZE)  * PAGE_SIZE)
+@@ -283,7 +284,7 @@ static int gh_vm_loader_sec_load(struct gh_sec_vm_dev *vm_dev,
+ 		goto release_fw;
+ 	}
+ 
+-	ret = qcom_mdt_load_no_init(dev, fw, fw_name, vm_dev->pas_id, vm_dev->fw_virt,
++	ret = qcom_mdt_load_no_init(dev, fw, fw_name, vm_dev->fw_virt,
+ 				vm_dev->fw_phys, vm_dev->fw_size, NULL);
+ 	if (ret) {
+ 		dev_err(dev, "Failed to load fw \"%s\": %d\n", fw_name, ret);
+@@ -837,7 +838,7 @@ err_unmap_fw:
+ 	return ret;
+ }
+ 
+-static int gh_secure_vm_loader_remove(struct platform_device *pdev)
++static void gh_secure_vm_loader_remove(struct platform_device *pdev)
+ {
+ 	struct gh_sec_vm_dev *sec_vm_dev;
+ 
+@@ -852,7 +853,8 @@ static int gh_secure_vm_loader_remove(struct platform_device *pdev)
+ 	else
+ 		of_reserved_mem_device_release(&pdev->dev);
+ 
+-	return gh_virtio_backend_remove(sec_vm_dev->vm_name);
++	if (gh_virtio_backend_remove(sec_vm_dev->vm_name))
++		dev_err(&pdev->dev, "virtio backend removal failed\n");
+ }
+ 
+ static const struct of_device_id gh_secure_vm_loader_match_table[] = {
+diff --git a/drivers/virt/gunyah/gh_secure_vm_virtio_backend.c b/drivers/virt/gunyah/gh_secure_vm_virtio_backend.c
+index 9eb8d41c5a33ead81a550e09aa284802f8160113..a6879ee82f1e1fccdf7eae54d8487607ac76f7ae 100644
+--- a/drivers/virt/gunyah/gh_secure_vm_virtio_backend.c
++++ b/drivers/virt/gunyah/gh_secure_vm_virtio_backend.c
+@@ -192,7 +192,7 @@ irqfd_shutdown(struct work_struct *work)
+ 		eventfd_ctx_put(irq->ctx);
+ 		fdput(irq->fd);
+ 		irq->ctx = NULL;
+-		irq->fd.file = NULL;
++		irq->fd = EMPTY_FD;
+ 	}
+ 	spin_unlock_irqrestore(&vb_dev->lock, iflags);
+ }
+@@ -235,18 +235,18 @@ static int vb_dev_irqfd(struct virtio_backend_device *vb_dev,
+ 	__poll_t events;
+ 	unsigned long flags;
+ 
+-	f.file = NULL;
++	f = EMPTY_FD;
+ 
+ 	spin_lock_irqsave(&vb_dev->lock, flags);
+ 
+-	if (vb_dev->irq.fd.file)
++	if (fd_file(vb_dev->irq.fd))
+ 		goto fail;
+ 
+ 	f = fdget(ifd->fd);
+-	if (!f.file)
++	if (!fd_file(f))
+ 		goto fail;
+ 
+-	eventfd = eventfd_ctx_fileget(f.file);
++	eventfd = eventfd_ctx_fileget(fd_file(f));
+ 	if (IS_ERR(eventfd)) {
+ 		ret = PTR_ERR(eventfd);
+ 		goto fail;
+@@ -259,7 +259,7 @@ static int vb_dev_irqfd(struct virtio_backend_device *vb_dev,
+ 	init_waitqueue_func_entry(&vb_dev->irq.wait, vb_dev_irqfd_wakeup);
+ 	INIT_WORK(&vb_dev->irq.shutdown_work, irqfd_shutdown);
+ 	init_poll_funcptr(&vb_dev->irq.pt, vb_dev_irqfd_ptable_queue_proc);
+-	events = vfs_poll(f.file, &vb_dev->irq.pt);
++	events = vfs_poll(fd_file(f), &vb_dev->irq.pt);
+ 	if (events & EPOLLIN) {
+ 		dev_dbg(vb_dev->vm->dev,
+ 			"%s: Premature injection of interrupt\n",
+@@ -271,7 +271,7 @@ static int vb_dev_irqfd(struct virtio_backend_device *vb_dev,
+ fail:
+ 	if (eventfd && !IS_ERR(eventfd))
+ 		eventfd_ctx_put(eventfd);
+-	if (f.file)
++	if (fd_file(f))
+ 		fdput(f);
+ 
+ 	spin_unlock_irqrestore(&vb_dev->lock, flags);
+@@ -319,7 +319,7 @@ static void signal_vqs(struct virtio_backend_device *vb_dev)
+ 	for (i = 0; i < MAX_IO_CONTEXTS; ++i) {
+ 		flags = 1 << i;
+ 		if ((vb_dev->vdev_event_data & flags) && vb_dev->ioctx[i].ctx) {
+-			eventfd_signal(vb_dev->ioctx[i].ctx, 1);
++			eventfd_signal(vb_dev->ioctx[i].ctx);
+ 			vb_dev->vdev_event_data &= ~flags;
+ 			trace_gh_virtio_backend_queue_notify(vb_dev->label, i);
+ 		}

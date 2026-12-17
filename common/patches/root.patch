@@ -1,0 +1,36 @@
+diff --git a/MAINTAINERS b/MAINTAINERS
+index e09eaa110b8cf6acaca9d2e65e860c7cb9985766..08806fd086ddb3f32fd094e1c3d6b5cd88c63e10 100644
+--- a/MAINTAINERS
++++ b/MAINTAINERS
+@@ -3178,6 +3178,7 @@ F:	drivers/i2c/busses/i2c-qcom-geni.c
+ F:	drivers/i2c/busses/i2c-qup.c
+ F:	drivers/iommu/msm*
+ F:	drivers/mfd/ssbi.c
++F:	drivers/mihw/
+ F:	drivers/mmc/host/mmci_qcom*
+ F:	drivers/mmc/host/sdhci-msm.c
+ F:	drivers/pci/controller/dwc/pcie-qcom*
+@@ -3193,6 +3194,7 @@ F:	drivers/ufs/host/ufs-qcom*
+ F:	drivers/usb/dwc3/dwc3-qcom.c
+ F:	include/dt-bindings/*/qcom*
+ F:	include/linux/*/qcom*
++F:	include/linux/mihw_memlat.h
+ F:	include/linux/soc/qcom/
+ 
+ ARM/QUALCOMM SUPPORT
+@@ -3207,6 +3209,7 @@ F:	Documentation/devicetree/bindings/arm/qcom.yaml
+ F:	Documentation/devicetree/bindings/bus/qcom*
+ F:	Documentation/devicetree/bindings/cache/qcom,llcc.yaml
+ F:	Documentation/devicetree/bindings/firmware/qcom,scm.yaml
++F:	Documentation/devicetree/bindings/remoteproc/qcom,waipio-modem-pas.yaml
+ F:	Documentation/devicetree/bindings/reserved-memory/qcom*
+ F:	Documentation/devicetree/bindings/soc/qcom/
+ F:	arch/arm/boot/dts/qcom/
+@@ -7054,6 +7057,7 @@ M:	Thinh Nguyen <Thinh.Nguyen@synopsys.com>
+ L:	linux-usb@vger.kernel.org
+ S:	Maintained
+ F:	drivers/usb/dwc3/
++F:	include/linux/usb/marble_io.h
+ 
+ DESIGNWARE XDATA IP DRIVER
+ L:	linux-pci@vger.kernel.org

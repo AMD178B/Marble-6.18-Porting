@@ -1,0 +1,174 @@
+diff --git a/drivers/leds/Kconfig b/drivers/leds/Kconfig
+index 06e6291be11b2f86aac80518cb62904b212a5d9c..8a54c0e894e52cad1c17d37306a2a354c0a57406 100644
+--- a/drivers/leds/Kconfig
++++ b/drivers/leds/Kconfig
+@@ -1035,3 +1035,41 @@ comment "Simatic LED drivers"
+ source "drivers/leds/simatic/Kconfig"
+ 
+ endif # NEW_LEDS
++
++config LEDS_QTI_FLASH
++	tristate "Support for QTI Flash LEDs"
++	depends on LEDS_CLASS_FLASH
++	depends on MFD_SPMI_PMIC && QTI_BATTERY_CHARGER
++	select LEDS_TRIGGERS
++	help
++	  This driver supports flash LED peripheral that is present on
++	  some Qualcomm Technologies, Inc. PMICs (e.g. PM8350C).  It can
++	  configure the flash LED target current for several independent
++	  channels. It also supports various over current and over
++	  temperature mitigation features.
++
++	  To compile this driver as a module, choose M here: the
++	  module will be called leds-qti-flash.
++
++config LEDS_QPNP_VIBRATOR_LDO
++	tristate "Vibrator-LDO support for QPNP PMIC"
++	depends on LEDS_CLASS && MFD_SPMI_PMIC
++	help
++	  This option enables device driver support for the vibrator-ldo
++	  peripheral found on Qualcomm Technologies, Inc. QPNP PMICs.
++	  The vibrator-ldo peripheral is capable of driving ERM vibrators.
++
++	  To compile this driver as a module, choose M here: the module
++	  will be called leds-qpnp-vibrator-ldo.
++
++config LEDS_QTI_TRI_LED
++	tristate "LED support for Qualcomm Technologies, Inc. TRI_LED"
++	depends on LEDS_CLASS && MFD_SPMI_PMIC && PWM && OF
++	help
++	  This driver supports the TRI_LED module found in
++	  Qualcomm Technologies, Inc. PMIC chips. TRI_LED supports 3
++	  LED drivers at max and each is controlled by a PWM channel
++	  used for dimming or blinking.
++
++	  To compile this driver as a module, choose M here: the module
++	  will be called leds-qti-tri-led.
+diff --git a/drivers/leds/Makefile b/drivers/leds/Makefile
+index 9a0333ec1a861e4f543e7525a4a6d519b2e2a1e8..97f74520cd84b0602b0bf274ecb45ce1603d8b4b 100644
+--- a/drivers/leds/Makefile
++++ b/drivers/leds/Makefile
+@@ -125,3 +125,8 @@ obj-y					+= blink/
+ 
+ # Simatic LED drivers
+ obj-y					+= simatic/
++obj-$(CONFIG_LEDS_QTI_FLASH)		+= leds-qti-flash.o
++
++obj-$(CONFIG_LEDS_QPNP_VIBRATOR_LDO)	+= leds-qpnp-vibrator-ldo.o
++
++obj-$(CONFIG_LEDS_QTI_TRI_LED)		+= leds-qti-tri-led.o
+diff --git a/drivers/leds/leds-qpnp-vibrator-ldo.c b/drivers/leds/leds-qpnp-vibrator-ldo.c
+index 72513207075a24aff19c8f5130bf56993a4e58a1..8a1cd24efc95916f861f9fc6b8e2996eba237a98 100644
+--- a/drivers/leds/leds-qpnp-vibrator-ldo.c
++++ b/drivers/leds/leds-qpnp-vibrator-ldo.c
+@@ -12,6 +12,8 @@
+ #include <linux/kernel.h>
+ #include <linux/leds.h>
+ #include <linux/module.h>
++#include <linux/of.h>
++#include <linux/platform_device.h>
+ #include <linux/mutex.h>
+ #include <linux/of_device.h>
+ #include <linux/regmap.h>
+@@ -360,8 +362,7 @@ static int qpnp_vibrator_ldo_probe(struct platform_device *pdev)
+ 	mutex_init(&chip->lock);
+ 	INIT_WORK(&chip->overdrive_work, qpnp_vib_overdrive_work);
+ 
+-	hrtimer_init(&chip->overdrive_timer, CLOCK_MONOTONIC, HRTIMER_MODE_REL);
+-	chip->overdrive_timer.function = vib_overdrive_timer;
++	hrtimer_setup(&chip->overdrive_timer, vib_overdrive_timer, CLOCK_MONOTONIC, HRTIMER_MODE_REL);
+ 	dev_set_drvdata(&pdev->dev, chip);
+ 
+ 	chip->cdev.name = "vibrator";
+@@ -396,7 +397,7 @@ fail:
+ 	return ret;
+ }
+ 
+-static int qpnp_vibrator_ldo_remove(struct platform_device *pdev)
++static void qpnp_vibrator_ldo_remove(struct platform_device *pdev)
+ {
+ 	struct vib_ldo_chip *chip = dev_get_drvdata(&pdev->dev);
+ 
+@@ -406,8 +407,6 @@ static int qpnp_vibrator_ldo_remove(struct platform_device *pdev)
+ 	}
+ 	mutex_destroy(&chip->lock);
+ 	dev_set_drvdata(&pdev->dev, NULL);
+-
+-	return 0;
+ }
+ 
+ static const struct of_device_id vibrator_ldo_match_table[] = {
+diff --git a/drivers/leds/leds-qti-flash.c b/drivers/leds/leds-qti-flash.c
+index 7b0a8097a04edf263e11f642e1ebb828a0bff394..8cbe962c11bd7dc0a00d6baffbdb257ed9182fec 100644
+--- a/drivers/leds/leds-qti-flash.c
++++ b/drivers/leds/leds-qti-flash.c
+@@ -1522,10 +1522,8 @@ static int register_switch_device(struct qti_flash_led *led,
+ 
+ 	snode->on_time_ms = 0;
+ 	snode->off_time_ms = 0;
+-	hrtimer_init(&snode->on_timer, CLOCK_MONOTONIC, HRTIMER_MODE_REL);
+-	hrtimer_init(&snode->off_timer, CLOCK_MONOTONIC, HRTIMER_MODE_REL);
+-	snode->on_timer.function = on_timer_function;
+-	snode->off_timer.function = off_timer_function;
++	hrtimer_setup(&snode->on_timer, on_timer_function, CLOCK_MONOTONIC, HRTIMER_MODE_REL);
++	hrtimer_setup(&snode->off_timer, off_timer_function, CLOCK_MONOTONIC, HRTIMER_MODE_REL);
+ 
+ 	snode->led = led;
+ 	snode->cdev.brightness_set = qti_flash_led_switch_brightness_set;
+@@ -1741,7 +1739,7 @@ static int qti_flash_led_register_device(struct qti_flash_led *led,
+ 
+ 		scnprintf(buffer, sizeof(buffer), "hw_strobe_gpio%d", i);
+ 		rc = devm_gpio_request_one(&led->pdev->dev,
+-				led->hw_strobe_gpio[i], GPIOF_DIR_OUT,
++				led->hw_strobe_gpio[i], GPIOF_OUT_INIT_LOW,
+ 				buffer);
+ 		if (rc < 0) {
+ 			pr_err("Failed to acquire gpio rc = %d\n", rc);
+@@ -1888,7 +1886,7 @@ static int qti_flash_led_probe(struct platform_device *pdev)
+ 	return 0;
+ }
+ 
+-static int qti_flash_led_remove(struct platform_device *pdev)
++static void qti_flash_led_remove(struct platform_device *pdev)
+ {
+ 	struct qti_flash_led *led = dev_get_drvdata(&pdev->dev);
+ 	int i, j;
+@@ -1901,8 +1899,6 @@ static int qti_flash_led_remove(struct platform_device *pdev)
+ 			sysfs_remove_file(&led->snode[i].cdev.dev->kobj,
+ 				&qti_flash_led_attrs[j].attr);
+ 	}
+-
+-	return 0;
+ }
+ 
+ static const struct of_device_id qti_flash_led_match_table[] = {
+diff --git a/drivers/leds/leds-qti-tri-led.c b/drivers/leds/leds-qti-tri-led.c
+index e69c972541718648ee75d326006bdc0c0c8b47d3..7e4602096f166e6d712f4d1fd63cddb8b894529e 100644
+--- a/drivers/leds/leds-qti-tri-led.c
++++ b/drivers/leds/leds-qti-tri-led.c
+@@ -130,7 +130,7 @@ static int __tri_led_config_pwm(struct qpnp_led_dev *led,
+ 		return rc;
+ 	}
+ 
+-	rc = pwm_apply_state(led->pwm_dev, &pstate);
++	rc = pwm_apply_might_sleep(led->pwm_dev, &pstate);
+ 	if (rc < 0)
+ 		dev_err(led->chip->dev, "Apply PWM state for %s led failed, rc=%d\n",
+ 					led->cdev.name, rc);
+@@ -618,7 +618,7 @@ destroy:
+ 	return rc;
+ }
+ 
+-static int qpnp_tri_led_remove(struct platform_device *pdev)
++static void qpnp_tri_led_remove(struct platform_device *pdev)
+ {
+ 	int i;
+ 	struct qpnp_tri_led_chip *chip = dev_get_drvdata(&pdev->dev);
+@@ -629,7 +629,6 @@ static int qpnp_tri_led_remove(struct platform_device *pdev)
+ 		mutex_destroy(&chip->leds[i].lock);
+ 	}
+ 	dev_set_drvdata(chip->dev, NULL);
+-	return 0;
+ }
+ 
+ static const struct of_device_id qpnp_tri_led_of_match[] = {

@@ -1,0 +1,303 @@
+diff --git a/qcom/opensource/datarmnet/core/Kbuild b/qcom/opensource/datarmnet/core/Kbuild
+index c2a13b9160048f2f7a2b4796387c00cac16cae6e..3ced80c723c504a64e4f4aefd998f866f08efed0 100644
+--- a/qcom/opensource/datarmnet/core/Kbuild
++++ b/qcom/opensource/datarmnet/core/Kbuild
+@@ -3,11 +3,11 @@ ccflags-y	+= -DCONFIG_RMNET_LA_PLATFORM
+ endif
+ 
+ ccflags-y += \
+-	-DRMNET_TRACE_INCLUDE_PATH=$(srctree)/$(src) \
+-	-I$(srctree)/$(src)/../../dataipa/drivers/platform/msm/include \
+-	-I$(srctree)/$(src)/../../dataipa/drivers/platform/msm/include/uapi \
+-	-I$(srctree)/$(src)/../../datarmnet-ext/mem \
+-	-include $(srctree)/$(src)/../../dataipa/config/dataipa_vendor.h
++	-DRMNET_TRACE_INCLUDE_PATH=$(src) \
++	-I$(src)/../../dataipa/drivers/platform/msm/include \
++	-I$(src)/../../dataipa/drivers/platform/msm/include/uapi \
++	-I$(src)/../../datarmnet-ext/mem \
++	-include $(src)/../../dataipa/config/dataipa_vendor.h
+ 
+ obj-m += rmnet_core.o
+ 
+@@ -35,7 +35,7 @@ rmnet_core-y += \
+ 	rmnet_qmap.o \
+ 	rmnet_ll_qmap.o
+ 
+-ifneq (, $(filter y, $(CONFIG_ARCH_PINEAPPLE) $(CONFIG_ARCH_SUN) $(CONFIG_ARCH_PARROT) $(CONFIG_ARCH_MONACO)))
++ifneq (, $(filter y, $(CONFIG_ARCH_PINEAPPLE) $(CONFIG_ARCH_SUN) $(CONFIG_ARCH_PARROT) $(CONFIG_ARCH_MONACO) $(CONFIG_ARCH_WAIPIO)))
+ obj-m += rmnet_ctl.o
+ rmnet_ctl-y := \
+ 	rmnet_ctl_client.o \
+diff --git a/qcom/opensource/datarmnet/core/dfc.h b/qcom/opensource/datarmnet/core/dfc.h
+index 63f96beac4eaec52ed2cf48142e8cee96b77d4b7..0187289365a10544c73ab09231409f7b49266c20 100644
+--- a/qcom/opensource/datarmnet/core/dfc.h
++++ b/qcom/opensource/datarmnet/core/dfc.h
+@@ -50,7 +50,7 @@ TRACE_EVENT(dfc_qmi_tc,
+ 	),
+ 
+ 	TP_fast_assign(
+-		__assign_str(dev_name, name);
++		__assign_str(dev_name);
+ 		__entry->txq = txq;
+ 		__entry->enable = enable;
+ 	),
+@@ -113,7 +113,7 @@ TRACE_EVENT(dfc_flow_check,
+ 	),
+ 
+ 	TP_fast_assign(
+-		__assign_str(dev_name, name);
++		__assign_str(dev_name);
+ 		__entry->bearer_id = bearer_id;
+ 		__entry->len = len;
+ 		__entry->mark = mark;
+@@ -142,7 +142,7 @@ TRACE_EVENT(dfc_flow_info,
+ 	),
+ 
+ 	TP_fast_assign(
+-		__assign_str(dev_name, name);
++		__assign_str(dev_name);
+ 		__entry->bid = bearer_id;
+ 		__entry->fid = flow_id;
+ 		__entry->ip = ip_type;
+@@ -348,7 +348,7 @@ TRACE_EVENT(dfc_ll_switch,
+ 	),
+ 
+ 	TP_fast_assign(
+-		__assign_str(cmd_str, cmd);
++		__assign_str(cmd_str);
+ 		__entry->type = type;
+ 		__entry->num_bearer = num_bearer;
+ 		memcpy(__get_dynamic_array(bearers), bearers, num_bearer);
+diff --git a/qcom/opensource/datarmnet/core/qmi_rmnet.c b/qcom/opensource/datarmnet/core/qmi_rmnet.c
+index 53c35ff70fa4c55dd04fe28a3a9863afcd646f4b..7b33e5d79752c501a75a8454e9239cb6d429c983 100644
+--- a/qcom/opensource/datarmnet/core/qmi_rmnet.c
++++ b/qcom/opensource/datarmnet/core/qmi_rmnet.c
+@@ -293,7 +293,7 @@ void qmi_rmnet_watchdog_remove(struct rmnet_bearer_map *bearer)
+ 	if (!bearer->watchdog_started)
+ 		return;
+ 
+-	del_timer(&bearer->watchdog);
++	timer_delete(&bearer->watchdog);
+ 	bearer->watchdog_started = false;
+ 
+ 	trace_dfc_watchdog(bearer->qos->mux_id, bearer->bearer_id, 0);
+@@ -307,9 +307,9 @@ static void qmi_rmnet_bearer_clean(struct qos_info *qos)
+ {
+ 	if (qos->removed_bearer) {
+ 		qos->removed_bearer->watchdog_quit = true;
+-		del_timer_sync(&qos->removed_bearer->watchdog);
++		timer_delete_sync(&qos->removed_bearer->watchdog);
+ 		qos->removed_bearer->ch_switch.timer_quit = true;
+-		del_timer_sync(&qos->removed_bearer->ch_switch.guard_timer);
++		timer_delete_sync(&qos->removed_bearer->ch_switch.guard_timer);
+ 		kfree(qos->removed_bearer);
+ 		qos->removed_bearer = NULL;
+ 	}
+@@ -1128,9 +1128,9 @@ void qmi_rmnet_qos_exit_pre(void *qos)
+ 
+ 	list_for_each_entry(bearer, &qosi->bearer_head, list) {
+ 		bearer->watchdog_quit = true;
+-		del_timer_sync(&bearer->watchdog);
++		timer_delete_sync(&bearer->watchdog);
+ 		bearer->ch_switch.timer_quit = true;
+-		del_timer_sync(&bearer->ch_switch.guard_timer);
++		timer_delete_sync(&bearer->ch_switch.guard_timer);
+ 	}
+ 
+ 	list_add(&qosi->list, &qos_cleanup_list);
+diff --git a/qcom/opensource/datarmnet/core/rmnet_config.c b/qcom/opensource/datarmnet/core/rmnet_config.c
+index 6700d8fbc096a2b5e9a3c357cd9cdd7bac2193a9..6a719af2cce500da55c57059f7f44f3a0e179496 100644
+--- a/qcom/opensource/datarmnet/core/rmnet_config.c
++++ b/qcom/opensource/datarmnet/core/rmnet_config.c
+@@ -189,10 +189,13 @@ static void rmnet_unregister_bridge(struct net_device *dev,
+ 	}
+ }
+ 
+-static int rmnet_newlink(struct net *src_net, struct net_device *dev,
+-			 struct nlattr *tb[], struct nlattr *data[],
++static int rmnet_newlink(struct net_device *dev,
++			 struct rtnl_newlink_params *params,
+ 			 struct netlink_ext_ack *extack)
+ {
++	struct net *src_net = rtnl_newlink_link_net(params);
++	struct nlattr **tb = params->tb;
++	struct nlattr **data = params->data;
+ 	struct net_device *real_dev;
+ 	int mode = RMNET_EPMODE_VND;
+ 	struct rmnet_endpoint *ep;
+@@ -889,3 +892,5 @@ static void __exit rmnet_exit(void)
+ module_init(rmnet_init)
+ module_exit(rmnet_exit)
+ MODULE_LICENSE("GPL v2");
++
++MODULE_DESCRIPTION("Qualcomm RMNET data transport");
+diff --git a/qcom/opensource/datarmnet/core/rmnet_ctl_client.h b/qcom/opensource/datarmnet/core/rmnet_ctl_client.h
+index f044aa29e6d6f81b2b6803fe19f94749c4fc9dc6..a0f9dd25e26838ed04c166931481e666e3d7a4bb 100644
+--- a/qcom/opensource/datarmnet/core/rmnet_ctl_client.h
++++ b/qcom/opensource/datarmnet/core/rmnet_ctl_client.h
+@@ -40,4 +40,8 @@ void rmnet_ctl_endpoint_post(const void *data, size_t len);
+ void rmnet_ctl_endpoint_setdev(const struct rmnet_ctl_dev *dev);
+ void rmnet_ctl_set_dbgfs(bool enable);
+ 
++void *rmnet_ctl_register_client(struct rmnet_ctl_client_hooks *hook);
++int rmnet_ctl_unregister_client(void *handle);
++int rmnet_ctl_send_client(void *handle, struct sk_buff *skb);
++
+ #endif /* _RMNET_CTL_CLIENT_H_ */
+diff --git a/qcom/opensource/datarmnet/core/rmnet_descriptor.c b/qcom/opensource/datarmnet/core/rmnet_descriptor.c
+index 7dc1c08066a4562423f4cab43a32ad1722061ee9..9dc7f0d31f4d0333338d419e12ac160d38709ef1 100644
+--- a/qcom/opensource/datarmnet/core/rmnet_descriptor.c
++++ b/qcom/opensource/datarmnet/core/rmnet_descriptor.c
+@@ -1961,7 +1961,7 @@ recycle:
+ 	rmnet_recycle_frag_descriptor(frag_desc, port);
+ }
+ 
+-void rmnet_descriptor_classify_chain_count(u64 chain_count,
++static void rmnet_descriptor_classify_chain_count(u64 chain_count,
+ 					   struct rmnet_port *port)
+ {
+ 	u64 index;
+@@ -1976,7 +1976,7 @@ void rmnet_descriptor_classify_chain_count(u64 chain_count,
+ 	port->stats.dl_chain_stat[index] += chain_count;
+ }
+ 
+-void rmnet_descriptor_classify_frag_count(u64 frag_count,
++static void rmnet_descriptor_classify_frag_count(u64 frag_count,
+ 					  struct rmnet_port *port)
+ {
+ 	u64 index;
+diff --git a/qcom/opensource/datarmnet/core/rmnet_genl.c b/qcom/opensource/datarmnet/core/rmnet_genl.c
+index d2a31fa5d6b24a1615d036a0bd8d0b8c06e47308..494b29f1b676d12eadf641f0aa364d67848b1198 100644
+--- a/qcom/opensource/datarmnet/core/rmnet_genl.c
++++ b/qcom/opensource/datarmnet/core/rmnet_genl.c
+@@ -141,7 +141,7 @@ void rmnet_update_pid_and_check_boost(pid_t pid, unsigned int len,
+ 	spin_unlock_irqrestore(&rmnet_pid_ht_splock, ht_flags);
+ }
+ 
+-void rmnet_boost_for_pid(pid_t pid, int boost_enable,
++static void rmnet_boost_for_pid(pid_t pid, int boost_enable,
+ 			 u64 boost_period)
+ {
+ 	struct hlist_node *tmp;
+@@ -247,7 +247,7 @@ static void rmnet_create_pid_bps_resp(struct rmnet_core_pid_bps_resp
+ 	pid_bps_resp_ptr->list_len = i;
+ }
+ 
+-int rmnet_core_genl_send_resp(struct genl_info *info,
++static int rmnet_core_genl_send_resp(struct genl_info *info,
+ 			      struct rmnet_core_pid_bps_resp *pid_bps_resp)
+ {
+ 	struct sk_buff *skb;
+diff --git a/qcom/opensource/datarmnet/core/rmnet_ll_qmap.c b/qcom/opensource/datarmnet/core/rmnet_ll_qmap.c
+index 83100da24a4df4c1767a92eb9c98ab089706f10c..95b52765f0f8cfb79923238cf3e02899ae2829b7 100644
+--- a/qcom/opensource/datarmnet/core/rmnet_ll_qmap.c
++++ b/qcom/opensource/datarmnet/core/rmnet_ll_qmap.c
+@@ -208,7 +208,7 @@ static void ll_switch_complete(struct rmnet_bearer_map *bearer, u8 status)
+ 	} else {
+ 		/* Success or permanent failure */
+ 		bearer->ch_switch.timer_quit = true;
+-		del_timer(&bearer->ch_switch.guard_timer);
++		timer_delete(&bearer->ch_switch.guard_timer);
+ 		bearer->ch_switch.state = CH_SWITCH_NONE;
+ 		bearer->ch_switch.retry_left = 0;
+ 		ll_send_nl_ack(bearer);
+diff --git a/qcom/opensource/datarmnet/core/rmnet_map_data.c b/qcom/opensource/datarmnet/core/rmnet_map_data.c
+index 157a1326d4d8f3ab429450695c10c94a1c92ee47..ec0d468b3fe7cfea7d219eb2b7ecf212fd814261 100644
+--- a/qcom/opensource/datarmnet/core/rmnet_map_data.c
++++ b/qcom/opensource/datarmnet/core/rmnet_map_data.c
+@@ -457,7 +457,7 @@ int rmnet_map_checksum_downlink_packet(struct sk_buff *skb, u16 len)
+ }
+ EXPORT_SYMBOL(rmnet_map_checksum_downlink_packet);
+ 
+-void rmnet_map_v4_checksum_uplink_packet(struct sk_buff *skb,
++static void rmnet_map_v4_checksum_uplink_packet(struct sk_buff *skb,
+ 					 struct net_device *orig_dev)
+ {
+ 	struct rmnet_priv *priv = netdev_priv(orig_dev);
+@@ -521,7 +521,7 @@ static void rmnet_map_v5_check_priority(struct sk_buff *skb,
+ 	}
+ }
+ 
+-void rmnet_map_v5_checksum_uplink_packet(struct sk_buff *skb,
++static void rmnet_map_v5_checksum_uplink_packet(struct sk_buff *skb,
+ 					 struct rmnet_port *port,
+ 					 struct net_device *orig_dev)
+ {
+@@ -1308,7 +1308,7 @@ static void rmnet_map_flush_tx_packet_work(struct work_struct *work)
+ 	spin_unlock_bh(&state->agg_lock);
+ }
+ 
+-enum hrtimer_restart rmnet_map_flush_tx_packet_queue(struct hrtimer *t)
++static enum hrtimer_restart rmnet_map_flush_tx_packet_queue(struct hrtimer *t)
+ {
+ 	struct rmnet_aggregation_state *state;
+ 
+@@ -1613,9 +1613,8 @@ void rmnet_map_tx_aggregate_init(struct rmnet_port *port)
+ 
+ 		spin_lock_init(&state->agg_lock);
+ 		INIT_LIST_HEAD(&state->agg_list);
+-		hrtimer_init(&state->hrtimer, CLOCK_MONOTONIC,
+-			     HRTIMER_MODE_REL);
+-		state->hrtimer.function = rmnet_map_flush_tx_packet_queue;
++		hrtimer_setup(&state->hrtimer, rmnet_map_flush_tx_packet_queue,
++			      CLOCK_MONOTONIC, HRTIMER_MODE_REL);
+ 		INIT_WORK(&state->agg_wq, rmnet_map_flush_tx_packet_work);
+ 		state->stats = &port->stats.agg;
+ 
+diff --git a/qcom/opensource/datarmnet/core/rmnet_trace.h b/qcom/opensource/datarmnet/core/rmnet_trace.h
+index 27d588bfa1522ea8770ee3005b6ca30a420c111d..7636e02a2491dea7d1c8209237ee2d7513118541 100644
+--- a/qcom/opensource/datarmnet/core/rmnet_trace.h
++++ b/qcom/opensource/datarmnet/core/rmnet_trace.h
+@@ -40,7 +40,7 @@ TRACE_EVENT(rmnet_xmit_skb,
+ 	),
+ 
+ 	TP_fast_assign(
+-		__assign_str(dev_name, skb->dev->name);
++		__assign_str(dev_name);
+ 		__entry->len = skb->len;
+ 	),
+ 
+@@ -139,8 +139,8 @@ TRACE_EVENT(print_skb_gso,
+ 		__entry->dest = dest;
+ 		__entry->ip_proto = ip_proto;
+ 		__entry->xport_proto = xport_proto;
+-		__assign_str(saddr, saddr);
+-		__assign_str(daddr, daddr);
++		__assign_str(saddr);
++		__assign_str(daddr);
+ 	),
+ 
+ 	TP_printk("GSO: skbaddr=%pK, len=%d, data_len=%d, [%s][%s] src=%s %u dest=%s %u",
+@@ -174,8 +174,8 @@ DECLARE_EVENT_CLASS(print_icmp,
+ 		__entry->ip_proto = ip_proto;
+ 		__entry->type = type;
+ 		__entry->sequence = sequence;
+-		__assign_str(saddr, saddr);
+-		__assign_str(daddr, daddr);
++		__assign_str(saddr);
++		__assign_str(daddr);
+ 	),
+ 
+ 	TP_printk("ICMP: skbaddr=%pK, len=%d, [%s] type=%u sequence=%u source=%s dest=%s",
+@@ -227,8 +227,8 @@ DECLARE_EVENT_CLASS(print_tcp,
+ 	TP_fast_assign(
+ 		__entry->skbaddr = skb;
+ 		__entry->len = skb->len;
+-		__assign_str(saddr, saddr);
+-		__assign_str(daddr, daddr);
++		__assign_str(saddr);
++		__assign_str(daddr);
+ 		__entry->source = tp->source;
+ 		__entry->dest = tp->dest;
+ 		__entry->seq = tp->seq;
+@@ -284,8 +284,8 @@ DECLARE_EVENT_CLASS(print_udp,
+ 	TP_fast_assign(
+ 		__entry->skbaddr = skb;
+ 		__entry->len = skb->len;
+-		__assign_str(saddr, saddr);
+-		__assign_str(daddr, daddr);
++		__assign_str(saddr);
++		__assign_str(daddr);
+ 		__entry->source = uh->source;
+ 		__entry->dest = uh->dest;
+ 		__entry->ip_id = ip_id;

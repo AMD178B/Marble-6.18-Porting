@@ -1,0 +1,96 @@
+diff --git a/drivers/dma/qcom/Kconfig b/drivers/dma/qcom/Kconfig
+index ace75d7b835a2f921b02287647ca2ec3a553e47b..77bab8b9bae32f597f8064e459cf8fc0c3b8803c 100644
+--- a/drivers/dma/qcom/Kconfig
++++ b/drivers/dma/qcom/Kconfig
+@@ -53,3 +53,15 @@ config QCOM_HIDMA
+ 	  (user to kernel, kernel to kernel, etc.).  It only supports
+ 	  memcpy interface. The core is not intended for general
+ 	  purpose slave DMA.
++
++config MSM_GPI_DMA
++	tristate "Qualcomm Technologies Inc GPI DMA support"
++	depends on ARCH_QCOM
++	select DMA_ENGINE
++	select DMA_VIRTUAL_CHANNELS
++	help
++	  Enable support for the QCOM GPI DMA controller. This controller
++	  provides DMA capabilities for a variety of peripheral buses such
++	  as I2C, UART, and SPI. By using GPI dmaengine driver, bus drivers
++	  can use a standardize interface that is protocol independent to
++	  transfer data between DDR and peripheral.
+diff --git a/drivers/dma/qcom/Makefile b/drivers/dma/qcom/Makefile
+index 50f1e701469333a29b523a223883595e40718ff8..76b425acd19b0949dd10d8590807ccc07309764b 100644
+--- a/drivers/dma/qcom/Makefile
++++ b/drivers/dma/qcom/Makefile
+@@ -6,3 +6,5 @@ obj-$(CONFIG_QCOM_HIDMA_MGMT) += hdma_mgmt.o
+ hdma_mgmt-objs	 := hidma_mgmt.o hidma_mgmt_sys.o
+ obj-$(CONFIG_QCOM_HIDMA) +=  hdma.o
+ hdma-objs        := hidma_ll.o hidma.o hidma_dbg.o
++
++obj-$(CONFIG_MSM_GPI_DMA) += msm_gpi.o
+diff --git a/drivers/dma/qcom/msm_gpi.c b/drivers/dma/qcom/msm_gpi.c
+index 3f5554c50ce5a21ae61ebafa0f067de5c551c76b..7b42190161b1270aae0f30349ba84e78d5906bae 100644
+--- a/drivers/dma/qcom/msm_gpi.c
++++ b/drivers/dma/qcom/msm_gpi.c
+@@ -1790,7 +1790,7 @@ EXPORT_SYMBOL_GPL(geni_gsi_ch_start);
+  *
+  * Return: Returns success or failure
+  */
+-int gpi_terminate_channel(struct gpii_chan *gpii_chan)
++static int gpi_terminate_channel(struct gpii_chan *gpii_chan)
+ {
+ 	struct gpii *gpii = gpii_chan->gpii;
+ 	int ret = 0;
+@@ -2752,7 +2752,7 @@ static void gpi_ev_tasklet(unsigned long data)
+ }
+ 
+ /* marks all pending events for the channel as stale */
+-void gpi_mark_stale_events(struct gpii_chan *gpii_chan)
++static void gpi_mark_stale_events(struct gpii_chan *gpii_chan)
+ {
+ 	struct gpii *gpii = gpii_chan->gpii;
+ 	struct gpi_ring *ev_ring = gpii->ev_ring;
+@@ -3173,7 +3173,7 @@ static void gpi_queue_xfer(struct gpii *gpii,
+  *
+  * Return: Returns success or failure
+  */
+-int gpi_terminate_all(struct dma_chan *chan)
++static int gpi_terminate_all(struct dma_chan *chan)
+ {
+ 	struct gpii_chan *gpii_chan = to_gpii_chan(chan);
+ 	struct gpii *gpii = gpii_chan->gpii;
+@@ -3545,7 +3545,7 @@ static int gpi_resume(struct dma_chan *chan)
+ 	return 0;
+ }
+ 
+-void gpi_desc_free(struct virt_dma_desc *vd)
++static void gpi_desc_free(struct virt_dma_desc *vd)
+ {
+ 	struct gpi_desc *gpi_desc = to_gpi_desc(vd);
+ 
+@@ -3554,7 +3554,7 @@ void gpi_desc_free(struct virt_dma_desc *vd)
+ }
+ 
+ /* copy tre into transfer ring */
+-struct dma_async_tx_descriptor *gpi_prep_slave_sg(struct dma_chan *chan,
++static struct dma_async_tx_descriptor *gpi_prep_slave_sg(struct dma_chan *chan,
+ 					struct scatterlist *sgl,
+ 					unsigned int sg_len,
+ 					enum dma_transfer_direction direction,
+@@ -4425,7 +4425,7 @@ static int gpi_probe(struct platform_device *pdev)
+ 	return ret;
+ }
+ 
+-static int gpi_remove(struct platform_device *pdev)
++static void gpi_remove(struct platform_device *pdev)
+ {
+ 	struct gpi_dev *gpi_dev = platform_get_drvdata(pdev);
+ 	int i;
+@@ -4459,7 +4459,6 @@ static int gpi_remove(struct platform_device *pdev)
+ 		ipc_log_context_destroy(gpi_dev->ilctxt);
+ 
+ 	debugfs_remove(pdentry);
+-	return 0;
+ }
+ 
+ static const struct of_device_id gpi_of_match[] = {

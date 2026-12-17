@@ -1,0 +1,379 @@
+diff --git a/qcom/opensource/video-driver/driver/platform/common/src/msm_vidc_platform.c b/qcom/opensource/video-driver/driver/platform/common/src/msm_vidc_platform.c
+index 1a01ba6739388c0233af994d2f1c30c2fe017f99..c5cfada9d772aaf9a5edf6b09d041989753a2f69 100644
+--- a/qcom/opensource/video-driver/driver/platform/common/src/msm_vidc_platform.c
++++ b/qcom/opensource/video-driver/driver/platform/common/src/msm_vidc_platform.c
+@@ -79,6 +79,42 @@ static struct v4l2_file_operations msm_v4l2_file_operations = {
+ 	.poll                           = msm_v4l2_poll,
+ };
+ 
++/*
++ * V4L2 now passes legacy G/S_CTRL as a single scalar ext control.
++ * Keep VIDC instance locking, admission checks and volatile reads.
++ */
++static int msm_vidc_scalar_ctrl(struct file *file, void *fh,
++				struct v4l2_ext_controls *cs, bool set)
++{
++	struct v4l2_control ctrl;
++	int ret;
++
++	if (cs->count != 1 || !cs->controls ||
++	    cs->which == V4L2_CTRL_WHICH_REQUEST_VAL ||
++	    cs->which == V4L2_CTRL_WHICH_DEF_VAL)
++		return -EINVAL;
++
++	ctrl.id = cs->controls[0].id;
++	ctrl.value = cs->controls[0].value;
++	if (set)
++		ret = msm_v4l2_s_ctrl(file, fh, &ctrl);
++	else
++		ret = msm_v4l2_g_ctrl(file, fh, &ctrl);
++	if (!ret)
++		cs->controls[0].value = ctrl.value;
++	return ret;
++}
++
++static int msm_vidc_set_ext(struct file *file, void *fh, struct v4l2_ext_controls *cs)
++{
++	return msm_vidc_scalar_ctrl(file, fh, cs, true);
++}
++
++static int msm_vidc_get_ext(struct file *file, void *fh, struct v4l2_ext_controls *cs)
++{
++	return msm_vidc_scalar_ctrl(file, fh, cs, false);
++}
++
+ static struct v4l2_ioctl_ops msm_v4l2_ioctl_ops_enc = {
+ 	.vidioc_querycap                = msm_v4l2_querycap,
+ 	.vidioc_enum_fmt_vid_cap        = msm_v4l2_enum_fmt,
+@@ -108,9 +144,9 @@ static struct v4l2_ioctl_ops msm_v4l2_ioctl_ops_enc = {
+ 	.vidioc_dqbuf                   = msm_v4l2_dqbuf,
+ 	.vidioc_streamon                = msm_v4l2_streamon,
+ 	.vidioc_streamoff               = msm_v4l2_streamoff,
+-	.vidioc_s_ctrl                  = msm_v4l2_s_ctrl,
+-	.vidioc_g_ctrl                  = msm_v4l2_g_ctrl,
+-	.vidioc_queryctrl               = msm_v4l2_queryctrl,
++	.vidioc_s_ext_ctrls             = msm_vidc_set_ext,
++	.vidioc_g_ext_ctrls             = msm_vidc_get_ext,
++	.vidioc_query_ext_ctrl          = msm_vidc_query_ext,
+ 	.vidioc_querymenu               = msm_v4l2_querymenu,
+ 	.vidioc_subscribe_event         = msm_v4l2_subscribe_event,
+ 	.vidioc_unsubscribe_event       = msm_v4l2_unsubscribe_event,
+@@ -146,9 +182,9 @@ static struct v4l2_ioctl_ops msm_v4l2_ioctl_ops_dec = {
+ 	.vidioc_dqbuf                   = msm_v4l2_dqbuf,
+ 	.vidioc_streamon                = msm_v4l2_streamon,
+ 	.vidioc_streamoff               = msm_v4l2_streamoff,
+-	.vidioc_s_ctrl                  = msm_v4l2_s_ctrl,
+-	.vidioc_g_ctrl                  = msm_v4l2_g_ctrl,
+-	.vidioc_queryctrl               = msm_v4l2_queryctrl,
++	.vidioc_s_ext_ctrls             = msm_vidc_set_ext,
++	.vidioc_g_ext_ctrls             = msm_vidc_get_ext,
++	.vidioc_query_ext_ctrl          = msm_vidc_query_ext,
+ 	.vidioc_querymenu               = msm_v4l2_querymenu,
+ 	.vidioc_subscribe_event         = msm_v4l2_subscribe_event,
+ 	.vidioc_unsubscribe_event       = msm_v4l2_unsubscribe_event,
+diff --git a/qcom/opensource/video-driver/driver/variant/iris2/src/msm_vidc_iris2.c b/qcom/opensource/video-driver/driver/variant/iris2/src/msm_vidc_iris2.c
+index 1c9c858170c01a40f9d31a423bfd349e7dd25b60..12b7374c0396e246bb8cc122389b9601a7bfd901 100644
+--- a/qcom/opensource/video-driver/driver/variant/iris2/src/msm_vidc_iris2.c
++++ b/qcom/opensource/video-driver/driver/variant/iris2/src/msm_vidc_iris2.c
+@@ -1073,7 +1073,7 @@ static int __boot_firmware_iris2(struct msm_vidc_core *vidc_core)
+ 	return rc;
+ }
+ 
+-int msm_vidc_decide_work_mode_iris2(struct msm_vidc_inst* inst)
++static int msm_vidc_decide_work_mode_iris2(struct msm_vidc_inst* inst)
+ {
+ 	u32 work_mode;
+ 	struct v4l2_format *inp_f;
+@@ -1131,7 +1131,7 @@ exit:
+ 	return 0;
+ }
+ 
+-int msm_vidc_decide_work_route_iris2(struct msm_vidc_inst* inst)
++static int msm_vidc_decide_work_route_iris2(struct msm_vidc_inst* inst)
+ {
+ 	u32 work_route;
+ 	struct msm_vidc_core* core;
+@@ -1172,7 +1172,7 @@ exit:
+ 	return 0;
+ }
+ 
+-int msm_vidc_decide_quality_mode_iris2(struct msm_vidc_inst* inst)
++static int msm_vidc_decide_quality_mode_iris2(struct msm_vidc_inst* inst)
+ {
+ 	struct msm_vidc_inst_capability* capability = NULL;
+ 	struct msm_vidc_core *core;
+diff --git a/qcom/opensource/video-driver/driver/vidc/inc/msm_vidc_v4l2.h b/qcom/opensource/video-driver/driver/vidc/inc/msm_vidc_v4l2.h
+index 579b2d349f911608e266b66ebda04677a2a894c4..8577762e191e94edd8473d3fb9ac7de1e8931a3a 100644
+--- a/qcom/opensource/video-driver/driver/vidc/inc/msm_vidc_v4l2.h
++++ b/qcom/opensource/video-driver/driver/vidc/inc/msm_vidc_v4l2.h
+@@ -58,6 +58,7 @@ int msm_v4l2_enum_framesizes(struct file *file, void *fh,
+ 		struct v4l2_frmsizeenum *fsize);
+ int msm_v4l2_enum_frameintervals(struct file *file, void *fh,
+ 		struct v4l2_frmivalenum *fival);
++int msm_vidc_query_ext(struct file *file, void *fh, struct v4l2_query_ext_ctrl *ctrl);
+ int msm_v4l2_queryctrl(struct file *file, void *fh,
+ 		struct v4l2_queryctrl *ctrl);
+ int msm_v4l2_querymenu(struct file *file, void *fh,
+diff --git a/qcom/opensource/video-driver/driver/vidc/src/msm_vidc_driver.c b/qcom/opensource/video-driver/driver/vidc/src/msm_vidc_driver.c
+index d50b3f8a42f43b8784a3656133eeeb3d58425a76..380d68979b4daad7c031e97a79ef800b8b756e51 100644
+--- a/qcom/opensource/video-driver/driver/vidc/src/msm_vidc_driver.c
++++ b/qcom/opensource/video-driver/driver/vidc/src/msm_vidc_driver.c
+@@ -336,7 +336,7 @@ static const struct msm_vidc_core_state_name core_state_name_arr[] = {
+ 	{MSM_VIDC_CORE_INIT,             "CORE_INIT"                  },
+ };
+ 
+-const char *core_state_name(enum msm_vidc_core_state state)
++static const char *core_state_name(enum msm_vidc_core_state state)
+ {
+ 	const char *name = "UNKNOWN STATE";
+ 
+@@ -485,7 +485,7 @@ enum msm_vidc_buffer_type v4l2_type_to_driver(u32 type, const char *func)
+ 	return buffer_type;
+ }
+ 
+-u32 v4l2_type_from_driver(enum msm_vidc_buffer_type buffer_type,
++static u32 v4l2_type_from_driver(enum msm_vidc_buffer_type buffer_type,
+ 	const char *func)
+ {
+ 	u32 type = 0;
+@@ -2180,7 +2180,7 @@ int msm_vidc_state_change_last_flag(struct msm_vidc_inst *inst)
+ 	return rc;
+ }
+ 
+-int msm_vidc_get_fence_fd(struct msm_vidc_inst *inst, int *fence_fd)
++static int msm_vidc_get_fence_fd(struct msm_vidc_inst *inst, int *fence_fd)
+ {
+ 	int rc = 0;
+ 	struct msm_vidc_fence *fence, *dummy_fence;
+@@ -2354,7 +2354,7 @@ static int vb2_buffer_to_driver(struct vb2_buffer *vb2,
+ 	return rc;
+ }
+ 
+-int msm_vidc_process_readonly_buffers(struct msm_vidc_inst *inst,
++static int msm_vidc_process_readonly_buffers(struct msm_vidc_inst *inst,
+ 	struct msm_vidc_buffer *buf)
+ {
+ 	int rc = 0;
+@@ -2390,7 +2390,7 @@ int msm_vidc_process_readonly_buffers(struct msm_vidc_inst *inst,
+ 	return rc;
+ }
+ 
+-int msm_vidc_memory_unmap_completely(struct msm_vidc_inst *inst,
++static int msm_vidc_memory_unmap_completely(struct msm_vidc_inst *inst,
+ 	struct msm_vidc_map *map)
+ {
+ 	int rc = 0;
+@@ -2775,7 +2775,7 @@ int msm_vidc_put_delayed_unmap(struct msm_vidc_inst *inst, struct msm_vidc_map *
+ 	return rc;
+ }
+ 
+-int msm_vidc_unmap_buffers(struct msm_vidc_inst *inst,
++static int msm_vidc_unmap_buffers(struct msm_vidc_inst *inst,
+ 	enum msm_vidc_buffer_type type)
+ {
+ 	int rc = 0;
+@@ -3945,6 +3945,31 @@ int msm_vidc_vb2_buffer_done(struct msm_vidc_inst *inst,
+ 	return 0;
+ }
+ 
++/*
++ * A VIDC session can be opened in-kernel, and its last reference can
++ * outlive close(). Keep the event list tied to the session. The file
++ * operations own filp->private_data independently of these transitions.
++ */
++static void msm_vidc_event_attach(struct v4l2_fh *fh)
++{
++	unsigned long flags;
++
++	v4l2_prio_open(fh->vdev->prio, &fh->prio);
++	spin_lock_irqsave(&fh->vdev->fh_lock, flags);
++	list_add(&fh->list, &fh->vdev->fh_list);
++	spin_unlock_irqrestore(&fh->vdev->fh_lock, flags);
++}
++
++static void msm_vidc_event_detach(struct v4l2_fh *fh)
++{
++	unsigned long flags;
++
++	spin_lock_irqsave(&fh->vdev->fh_lock, flags);
++	list_del_init(&fh->list);
++	spin_unlock_irqrestore(&fh->vdev->fh_lock, flags);
++	v4l2_prio_close(fh->vdev->prio, fh->prio);
++}
++
+ int msm_vidc_event_queue_init(struct msm_vidc_inst *inst)
+ {
+ 	int rc = 0;
+@@ -3965,7 +3990,7 @@ int msm_vidc_event_queue_init(struct msm_vidc_inst *inst)
+ 		return -EINVAL;
+ 
+ 	v4l2_fh_init(&inst->event_handler, &core->vdev[index].vdev);
+-	v4l2_fh_add(&inst->event_handler);
++	msm_vidc_event_attach(&inst->event_handler);
+ 
+ 	return rc;
+ }
+@@ -3985,7 +4010,7 @@ int msm_vidc_event_queue_deinit(struct msm_vidc_inst *inst)
+ 		return 0;
+ 	}
+ 
+-	v4l2_fh_del(&inst->event_handler);
++	msm_vidc_event_detach(&inst->event_handler);
+ 	v4l2_fh_exit(&inst->event_handler);
+ 
+ 	return rc;
+@@ -4635,7 +4660,7 @@ error:
+ 	return rc;
+ }
+ 
+-int msm_vidc_core_deinit_locked(struct msm_vidc_core *core, bool force)
++static int msm_vidc_core_deinit_locked(struct msm_vidc_core *core, bool force)
+ {
+ 	int rc = 0;
+ 	struct msm_vidc_inst *inst, *dummy;
+diff --git a/qcom/opensource/video-driver/driver/vidc/src/msm_vidc_memory.c b/qcom/opensource/video-driver/driver/vidc/src/msm_vidc_memory.c
+index 1f8f78eeea3bb626feec9077518c6a38b7f533dd..a48f65f26e548201c2f03a9ceed961c126c7f780 100644
+--- a/qcom/opensource/video-driver/driver/vidc/src/msm_vidc_memory.c
++++ b/qcom/opensource/video-driver/driver/vidc/src/msm_vidc_memory.c
+@@ -21,7 +21,7 @@
+ #include "msm_vidc_events.h"
+ 
+ #if (KERNEL_VERSION(5, 16, 0) <= LINUX_VERSION_CODE)
+-	MODULE_IMPORT_NS(DMA_BUF);
++	MODULE_IMPORT_NS("DMA_BUF");
+ #endif
+ 
+ struct msm_vidc_buf_region_name {
+@@ -29,7 +29,7 @@ struct msm_vidc_buf_region_name {
+ 	char *name;
+ };
+ 
+-struct context_bank_info *get_context_bank(struct msm_vidc_core *core,
++static struct context_bank_info *get_context_bank(struct msm_vidc_core *core,
+ 		enum msm_vidc_buffer_region region)
+ {
+ 	const char *name;
+diff --git a/qcom/opensource/video-driver/driver/vidc/src/msm_vidc_power.c b/qcom/opensource/video-driver/driver/vidc/src/msm_vidc_power.c
+index f4aa3183ff9e216cf1cc18b11272af4caabd317f..9e72249aa080031d4233c00f6e97eb0effa29f66 100644
+--- a/qcom/opensource/video-driver/driver/vidc/src/msm_vidc_power.c
++++ b/qcom/opensource/video-driver/driver/vidc/src/msm_vidc_power.c
+@@ -186,7 +186,7 @@ static int msm_vidc_set_buses(struct msm_vidc_inst* inst)
+ 	return 0;
+ }
+ 
+-int msm_vidc_scale_buses(struct msm_vidc_inst *inst)
++static int msm_vidc_scale_buses(struct msm_vidc_inst *inst)
+ {
+ 	int rc = 0;
+ 	struct msm_vidc_core *core;
+@@ -308,7 +308,7 @@ set_buses:
+ 	return 0;
+ }
+ 
+-int msm_vidc_set_clocks(struct msm_vidc_inst* inst)
++static int msm_vidc_set_clocks(struct msm_vidc_inst* inst)
+ {
+ 	int rc = 0;
+ 	struct msm_vidc_core* core;
+@@ -468,7 +468,7 @@ exit:
+ 	return rc;
+ }
+ 
+-int msm_vidc_scale_clocks(struct msm_vidc_inst *inst)
++static int msm_vidc_scale_clocks(struct msm_vidc_inst *inst)
+ {
+ 	struct msm_vidc_core *core;
+ 	struct msm_vidc_power *power;
+@@ -553,7 +553,7 @@ int msm_vidc_scale_power(struct msm_vidc_inst *inst, bool scale_buses)
+ 	return 0;
+ }
+ 
+-void msm_vidc_dcvs_data_reset(struct msm_vidc_inst *inst)
++static void msm_vidc_dcvs_data_reset(struct msm_vidc_inst *inst)
+ {
+ 	struct msm_vidc_power *dcvs;
+ 	u32 min_count, actual_count, max_count;
+diff --git a/qcom/opensource/video-driver/driver/vidc/src/msm_vidc_probe.c b/qcom/opensource/video-driver/driver/vidc/src/msm_vidc_probe.c
+index 363437eec20f26e56ea3c5ede9ddab0bd4269309..fef227af7073ff34f4ef20775196b1f9680d90e9 100644
+--- a/qcom/opensource/video-driver/driver/vidc/src/msm_vidc_probe.c
++++ b/qcom/opensource/video-driver/driver/vidc/src/msm_vidc_probe.c
+@@ -710,5 +710,7 @@ static void __exit msm_vidc_exit(void)
+ module_init(msm_vidc_init);
+ module_exit(msm_vidc_exit);
+ 
+-MODULE_SOFTDEP("pre: subsys-pil-tz msm-mmrm");
++/* venus_hfi uses qcom_mdt_load/qcom_scm_pas_* hard dependencies. */
++MODULE_SOFTDEP("pre: msm-mmrm");
++MODULE_DESCRIPTION("Qualcomm Waipio VIDC encoder and decoder");
+ MODULE_LICENSE("GPL v2");
+diff --git a/qcom/opensource/video-driver/driver/vidc/src/msm_vidc_v4l2.c b/qcom/opensource/video-driver/driver/vidc/src/msm_vidc_v4l2.c
+index fa978eeffc0f64472e1a7cd3aad6b1935947067d..8df6ee77aa179ef2e63e11dceda13bd92f9da859 100644
+--- a/qcom/opensource/video-driver/driver/vidc/src/msm_vidc_v4l2.c
++++ b/qcom/opensource/video-driver/driver/vidc/src/msm_vidc_v4l2.c
+@@ -645,6 +645,22 @@ unlock:
+ 	return rc;
+ }
+ 
++int msm_vidc_query_ext(struct file *filp, void *fh, struct v4l2_query_ext_ctrl *ctrl)
++{
++	struct msm_vidc_inst *inst = get_inst_ref(g_core, get_vidc_inst(filp, fh));
++	int ret;
++
++	if (!inst)
++		return -EINVAL;
++	inst_lock(inst, __func__);
++	ret = v4l2_query_ext_ctrl(&inst->ctrl_handler, ctrl);
++	if (!ret)
++		ctrl->flags = 0; /* Preserve msm_vidc_query_ctrl() flags. */
++	inst_unlock(inst, __func__);
++	put_inst(inst);
++	return ret;
++}
++
+ int msm_v4l2_queryctrl(struct file *filp, void *fh,
+ 	struct v4l2_queryctrl *ctrl)
+ {
+diff --git a/qcom/opensource/video-driver/driver/vidc/src/venus_hfi.c b/qcom/opensource/video-driver/driver/vidc/src/venus_hfi.c
+index 790b8c8716c2d90a617e1d75bc7292da12677ee7..c83a897a815a817c150f98a42e157995df13740a 100644
+--- a/qcom/opensource/video-driver/driver/vidc/src/venus_hfi.c
++++ b/qcom/opensource/video-driver/driver/vidc/src/venus_hfi.c
+@@ -181,7 +181,7 @@ bool __core_in_valid_state(struct msm_vidc_core *core)
+ 	return core->state != MSM_VIDC_CORE_DEINIT;
+ }
+ 
+-bool is_sys_cache_present(struct msm_vidc_core *core)
++static bool is_sys_cache_present(struct msm_vidc_core *core)
+ {
+ 	return core->dt->sys_cache_present;
+ }
+diff --git a/qcom/opensource/video-driver/driver/vidc/src/venus_hfi_response.c b/qcom/opensource/video-driver/driver/vidc/src/venus_hfi_response.c
+index a4103fc774fe011081debfa9bc9bfa84e4bc5507..b496efda7cac2e655236de4992202912d9a4551c 100644
+--- a/qcom/opensource/video-driver/driver/vidc/src/venus_hfi_response.c
++++ b/qcom/opensource/video-driver/driver/vidc/src/venus_hfi_response.c
+@@ -41,7 +41,7 @@ struct msm_vidc_hfi_packet_handle {
+ 	int (*handle)(struct msm_vidc_inst *inst, struct hfi_packet *pkt);
+ };
+ 
+-void print_psc_properties(const char *str, struct msm_vidc_inst *inst,
++static void print_psc_properties(const char *str, struct msm_vidc_inst *inst,
+ 	struct msm_vidc_subscription_params subsc_params)
+ {
+ 	if (!inst || !str)
+@@ -82,7 +82,7 @@ static void print_sfr_message(struct msm_vidc_core *core)
+ 	}
+ }
+ 
+-u32 vidc_port_from_hfi(struct msm_vidc_inst *inst,
++static u32 vidc_port_from_hfi(struct msm_vidc_inst *inst,
+ 	enum hfi_packet_port_type hfi_port)
+ {
+ 	enum msm_vidc_port_type port = MAX_PORT;
+@@ -127,7 +127,7 @@ u32 vidc_port_from_hfi(struct msm_vidc_inst *inst,
+ 	return port;
+ }
+ 
+-bool is_valid_hfi_port(struct msm_vidc_inst *inst, u32 port,
++static bool is_valid_hfi_port(struct msm_vidc_inst *inst, u32 port,
+ 	u32 buffer_type, const char *func)
+ {
+ 	if (!inst) {

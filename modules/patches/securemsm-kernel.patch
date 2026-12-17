@@ -1,0 +1,878 @@
+diff --git a/qcom/opensource/securemsm-kernel/Kbuild b/qcom/opensource/securemsm-kernel/Kbuild
+index b998ebd5e6bbf43794be493a6bba32dd4f7083dc..fc76b84f602f8ab74a6ebbb71e7ce319dc9782dc 100644
+--- a/qcom/opensource/securemsm-kernel/Kbuild
++++ b/qcom/opensource/securemsm-kernel/Kbuild
+@@ -31,6 +31,15 @@ qseecom_dlkm-$(CONFIG_COMPAT) += qseecom/qseecom_32bit_impl.o
+ include $(SSG_MODULE_ROOT)/config/sec-kernel_defconfig_smcinvoke.conf
+ LINUXINCLUDE += -include $(SSG_MODULE_ROOT)/config/sec-kernel_defconfig_smcinvoke.h
+ 
++# Keep the native listener opt-in for the Marble module build.
++ifeq ($(MARBLE_NATIVE_QSEECOM_LISTENER),y)
++ifeq ($(CONFIG_ARCH_WAIPIO)$(CONFIG_QSEECOM)$(CONFIG_QCOM_SMCINVOKE),ymm)
++ifneq ($(CONFIG_QCOM_SI_CORE),y)
++ccflags-y += -DMARBLE_NATIVE_QSEECOM_LISTENER=1
++endif
++endif
++endif
++
+ obj-$(CONFIG_QCOM_SMCINVOKE) += smcinvoke_dlkm.o
+ ifneq ($(CONFIG_QCOM_SI_CORE), y)
+     smcinvoke_dlkm-objs := smcinvoke/compat/smcinvoke_kernel.o
+diff --git a/qcom/opensource/securemsm-kernel/crypto-qti/qce50.c b/qcom/opensource/securemsm-kernel/crypto-qti/qce50.c
+index f9fa186a40e0f2d9ddcf3336a371a78808e4db91..bb303c2d134eaec2b8b9ca8ac35cc4099ef6918a 100644
+--- a/qcom/opensource/securemsm-kernel/crypto-qti/qce50.c
++++ b/qcom/opensource/securemsm-kernel/crypto-qti/qce50.c
+@@ -24,7 +24,6 @@
+ #include <linux/bitops.h>
+ #include <crypto/hash.h>
+ #include <crypto/sha1.h>
+-#include <soc/qcom/socinfo.h>
+ #include <linux/iommu.h>
+ 
+ #include "qcrypto.h"
+@@ -3482,7 +3481,7 @@ static void _qce_req_complete(struct qce_device *pce_dev, unsigned int req_info)
+ 
+ static void qce_multireq_timeout(struct timer_list *data)
+ {
+-	struct qce_device *pce_dev = from_timer(pce_dev, data, timer);
++	struct qce_device *pce_dev = timer_container_of(pce_dev, data, timer);
+ 	int ret = 0;
+ 	int last_seq;
+ 	unsigned long flags;
+@@ -3519,7 +3518,7 @@ static void qce_multireq_timeout(struct timer_list *data)
+ 	pce_dev->mode = IN_INTERRUPT_MODE;
+ 	local_irq_restore(flags);
+ 
+-	del_timer(&(pce_dev->timer));
++	timer_delete(&(pce_dev->timer));
+ 	pce_dev->qce_stats.no_of_timeouts++;
+ 	pr_debug("pcedev %d mode switch to INTR\n", pce_dev->dev_no);
+ }
+diff --git a/qcom/opensource/securemsm-kernel/crypto-qti/qcedev.c b/qcom/opensource/securemsm-kernel/crypto-qti/qcedev.c
+index 05922407793abd9e41098c12d27d397858b535f0..78a54824fa2eedc626b818d99796a4663919ff33 100644
+--- a/qcom/opensource/securemsm-kernel/crypto-qti/qcedev.c
++++ b/qcom/opensource/securemsm-kernel/crypto-qti/qcedev.c
+@@ -546,7 +546,7 @@ unsupported:
+ 	return ret;
+ };
+ 
+-void qcedev_offload_cipher_req_cb(void *cookie, unsigned char *icv,
++static void qcedev_offload_cipher_req_cb(void *cookie, unsigned char *icv,
+ 			      unsigned char *iv, int ret)
+ {
+ 	struct qcedev_cipher_req *areq;
+@@ -2739,13 +2739,13 @@ static int qcedev_probe(struct platform_device *pdev)
+ 	return -EINVAL;
+ };
+ 
+-static int qcedev_remove(struct platform_device *pdev)
++static void qcedev_remove(struct platform_device *pdev)
+ {
+ 	struct qcedev_control *podev;
+ 
+ 	podev = platform_get_drvdata(pdev);
+ 	if (!podev)
+-		return 0;
++		return;
+ 
+ 	qcedev_ce_high_bw_req(podev, true);
+ 	if (podev->qce)
+@@ -2763,7 +2763,7 @@ static int qcedev_remove(struct platform_device *pdev)
+ 	class_destroy(driver_class);
+ 
+ 	unregister_chrdev_region(qcedev_device_no, 1);
+-	return 0;
++	return;
+ };
+ 
+ static int qcedev_suspend(struct platform_device *pdev, pm_message_t state)
+@@ -2931,6 +2931,6 @@ static void qcedev_exit(void)
+ 
+ MODULE_LICENSE("GPL v2");
+ MODULE_DESCRIPTION("QTI DEV Crypto driver");
+-MODULE_IMPORT_NS(DMA_BUF);
++MODULE_IMPORT_NS("DMA_BUF");
+ module_init(qcedev_init);
+ module_exit(qcedev_exit);
+diff --git a/qcom/opensource/securemsm-kernel/hdcp/hdcp_main.c b/qcom/opensource/securemsm-kernel/hdcp/hdcp_main.c
+index d22c27866d2da04b4ad8f897ea760b014a5efc80..d7fe987533d14a72933be57dbab6f4c23559fa88 100644
+--- a/qcom/opensource/securemsm-kernel/hdcp/hdcp_main.c
++++ b/qcom/opensource/securemsm-kernel/hdcp/hdcp_main.c
+@@ -11,7 +11,10 @@ struct hdcp_ta_interface ta_interface;
+ static DEFINE_MUTEX(hdcp1_mutex_g);
+ static DEFINE_MUTEX(hdcp2_mutex_g);
+ 
+-void select_interface(bool use_smcinvoke)
++void hdcp2_set_hdcp_key_verify_retries(void *ctx, u32 max_hdcp_key_verify_retries);
++void hdcp1_set_hdcp_key_verify_retries(void *ctx, u32 max_hdcp_key_verify_retries);
++
++static void select_interface(bool use_smcinvoke)
+ {
+ 	if (use_smcinvoke) {
+ 		ta_interface.trusted_app_hdcp1_init = &hdcp1_init_smcinvoke;
+@@ -58,7 +61,7 @@ void select_interface(bool use_smcinvoke)
+ 	}
+ }
+ 
+-int hdcp1_count_ones(u8 *array, u8 len)
++static int hdcp1_count_ones(u8 *array, u8 len)
+ {
+ 	int i, j, count = 0;
+ 
+diff --git a/qcom/opensource/securemsm-kernel/hdcp/hdcp_smcinvoke.c b/qcom/opensource/securemsm-kernel/hdcp/hdcp_smcinvoke.c
+index f24ae51f3fbe157ddb479ddeb03b9a0eca03a4e3..a58255a425f53f9a346767f2e36627fe11725fc0 100644
+--- a/qcom/opensource/securemsm-kernel/hdcp/hdcp_smcinvoke.c
++++ b/qcom/opensource/securemsm-kernel/hdcp/hdcp_smcinvoke.c
+@@ -82,7 +82,7 @@ static int hdcp1_key_set(struct hdcp1_smcinvoke_handle *handle,
+ 	return ret;
+ }
+ 
+-int load_app(char *app_name, struct Object *app_obj,
++static int load_app(char *app_name, struct Object *app_obj,
+ 			 struct Object *app_controller_obj)
+ {
+ 	int ret = 0;
+@@ -383,7 +383,7 @@ void hdcp2_deinit_smcinvoke(void *ctx)
+ 	kfree_sensitive(ctx);
+ }
+ 
+-int hdcp_get_version(struct hdcp2_smcinvoke_handle *handle)
++static int hdcp_get_version(struct hdcp2_smcinvoke_handle *handle)
+ {
+ 	int ret = 0;
+ 	uint32_t app_major_version = 0;
+@@ -407,7 +407,7 @@ error:
+ 	return ret;
+ }
+ 
+-int hdcp2_app_init(struct hdcp2_smcinvoke_handle *handle)
++static int hdcp2_app_init(struct hdcp2_smcinvoke_handle *handle)
+ {
+ 	int ret = 0;
+ 	uint32_t app_minor_version = 0;
+@@ -449,7 +449,7 @@ error:
+ 	return ret;
+ }
+ 
+-int hdcp2_app_tx_init(struct hdcp2_smcinvoke_handle *handle)
++static int hdcp2_app_tx_init(struct hdcp2_smcinvoke_handle *handle)
+ {
+ 	int ret = 0;
+ 	uint32_t ctxhandle = 0;
+@@ -478,7 +478,7 @@ error:
+ 	return ret;
+ }
+ 
+-int hdcp2_app_tx_deinit(struct hdcp2_smcinvoke_handle *handle)
++static int hdcp2_app_tx_deinit(struct hdcp2_smcinvoke_handle *handle)
+ {
+ 	int ret = 0;
+ 
+diff --git a/qcom/opensource/securemsm-kernel/qseecom/qseecom.c b/qcom/opensource/securemsm-kernel/qseecom/qseecom.c
+index 720e08c406b92707bbd73e4503ba709ae8c488ba..46a1e1d4c3fb913a3d6bd2a312d7dadb0ec27016 100644
+--- a/qcom/opensource/securemsm-kernel/qseecom/qseecom.c
++++ b/qcom/opensource/securemsm-kernel/qseecom/qseecom.c
+@@ -2074,7 +2074,7 @@ static int qseecom_scale_bus_bandwidth_timer(uint32_t mode)
+ 			pr_err("Failed to decrease clk ref count.\n");
+ 			goto err_scale_timer;
+ 		}
+-		del_timer_sync(&(qseecom.bw_scale_down_timer));
++		timer_delete_sync(&(qseecom.bw_scale_down_timer));
+ 		qseecom.timer_running = false;
+ 	}
+ err_scale_timer:
+@@ -5504,6 +5504,9 @@ static int __qseecom_send_command(struct qseecom_handle *handle, void *send_buf,
+ 	return ret;
+ }
+ 
++#endif
++
++#if IS_ENABLED(CONFIG_QSEECOM) || defined(MARBLE_NATIVE_QSEECOM_LISTENER)
+ static int __qseecom_process_listener_from_smcinvoke(uint32_t *result,
+ 		u64 *response_type, unsigned int *data)
+ {
+@@ -5550,6 +5553,10 @@ static int __qseecom_process_listener_from_smcinvoke(uint32_t *result,
+ 	return ret;
+ }
+ 
++#endif
++
++#if IS_ENABLED(CONFIG_QSEECOM)
++
+ #if IS_ENABLED(CONFIG_QSEECOM)
+ #if IS_ENABLED(CONFIG_QSEECOM_PROXY)
+ const static struct qseecom_drv_ops qseecom_driver_ops = {
+@@ -5587,13 +5594,6 @@ int qseecom_send_command(struct qseecom_handle *handle, void *send_buf,
+ }
+ EXPORT_SYMBOL_GPL(qseecom_send_command);
+ 
+-int qseecom_process_listener_from_smcinvoke(uint32_t *result,
+-		u64 *response_type, unsigned int *data)
+-{
+-	return __qseecom_process_listener_from_smcinvoke(result,
+-			response_type, data);
+-}
+-EXPORT_SYMBOL_GPL(qseecom_process_listener_from_smcinvoke);
+ 
+ 
+ #endif
+@@ -5634,6 +5634,17 @@ int qseecom_set_bandwidth(struct qseecom_handle *handle, bool high)
+ EXPORT_SYMBOL(qseecom_set_bandwidth);
+ #endif
+ 
++#if (IS_ENABLED(CONFIG_QSEECOM) || defined(MARBLE_NATIVE_QSEECOM_LISTENER)) && \
++	!IS_ENABLED(CONFIG_QSEECOM_PROXY)
++int qseecom_process_listener_from_smcinvoke(uint32_t *result,
++		u64 *response_type, unsigned int *data)
++{
++	return __qseecom_process_listener_from_smcinvoke(result,
++			response_type, data);
++}
++EXPORT_SYMBOL_GPL(qseecom_process_listener_from_smcinvoke);
++#endif
++
+ static int qseecom_send_resp(void)
+ {
+ 	qseecom.send_resp_flag = 1;
+@@ -9439,7 +9450,7 @@ static void qseecom_deinit_bus(void)
+ 	qseecom_bus_scale_update_request(qseecom.qsee_perf_client, 0);
+ 	icc_put(qseecom.icc_path);
+ 	cancel_work_sync(&qseecom.bw_inactive_req_ws);
+-	del_timer_sync(&qseecom.bw_scale_down_timer);
++	timer_delete_sync(&qseecom.bw_scale_down_timer);
+ }
+ 
+ static int qseecom_send_app_region(struct platform_device *pdev)
+@@ -9996,7 +10007,7 @@ static int qseecom_suspend(struct platform_device *pdev, pm_message_t state)
+ 				qseecom.current_mode = INACTIVE;
+ 		}
+ 
+-		del_timer_sync(&(qseecom.bw_scale_down_timer));
++		timer_delete_sync(&(qseecom.bw_scale_down_timer));
+ 		qseecom.timer_running = false;
+ 
+ 		mutex_unlock(&qsee_bw_mutex);
+@@ -10117,7 +10128,7 @@ static void qseecom_exit(void)
+ 
+ MODULE_LICENSE("GPL v2");
+ MODULE_DESCRIPTION("QTI Secure Execution Environment Communicator");
+-MODULE_IMPORT_NS(DMA_BUF);
++MODULE_IMPORT_NS("DMA_BUF");
+ 
+ module_init(qseecom_init);
+ module_exit(qseecom_exit);
+diff --git a/qcom/opensource/securemsm-kernel/smcinvoke/compat/smcinvoke.c b/qcom/opensource/securemsm-kernel/smcinvoke/compat/smcinvoke.c
+index a24ca2f026e2fa84596fe833959d847cdf79e2f8..30f83b493f46f2b537e0e3b49553cdecbc8c9ee0 100644
+--- a/qcom/opensource/securemsm-kernel/smcinvoke/compat/smcinvoke.c
++++ b/qcom/opensource/securemsm-kernel/smcinvoke/compat/smcinvoke.c
+@@ -23,6 +23,7 @@
+ #include <linux/signal.h>
+ #include <linux/msm_ion.h>
+ #include <linux/mem-buf.h>
++#include <linux/of.h>
+ #include <linux/of_platform.h>
+ #include <linux/firmware.h>
+ #include <linux/version.h>
+@@ -50,6 +51,10 @@
+ #define CREATE_TRACE_POINTS
+ #include "trace_smcinvoke.h"
+ 
++/* The original vendor ABI passes only a 32-bit callback buffer length. */
++#define SMCINVOKE_IOCTL_LEGACY_SERVER_REQ \
++	_IOWR(SMCINVOKE_IOC_MAGIC, 3, __u32)
++
+ #define SMCINVOKE_DEV				"smcinvoke"
+ #define SMCINVOKE_TZ_ROOT_OBJ			1
+ #define SMCINVOKE_TZ_OBJ_NULL			0
+@@ -2147,20 +2152,175 @@ out:
+ 	return ret;
+ }
+ 
++/* The factory 5.10 userspace ABI predates the widened request headers. */
++struct smcinvoke_legacy_accept {
++	u32 has_resp;
++	u32 txn_id;
++	s32 result;
++	s32 cbobj_id;
++	u32 op;
++	u32 counts;
++	u32 reserved;
++	u32 argsize;
++	u64 buf_len;
++	u64 buf_addr;
++};
++
++union smcinvoke_legacy_arg {
++	struct smcinvoke_buf b;
++	struct {
++		s64 fd;
++		s64 cb_server_fd;
++	} o;
++};
++
++#define SMCINVOKE_LEGACY_INVOKE_SIZE offsetof(struct smcinvoke_cmd_req, reserved)
++#define SMCINVOKE_IOCTL_LEGACY_INVOKE_REQ \
++	_IOC(_IOC_READ | _IOC_WRITE, SMCINVOKE_IOC_MAGIC, 1, SMCINVOKE_LEGACY_INVOKE_SIZE)
++#define SMCINVOKE_IOCTL_LEGACY_ACCEPT_REQ \
++	_IOWR(SMCINVOKE_IOC_MAGIC, 2, struct smcinvoke_legacy_accept)
++#define SMCINVOKE_IOCTL_LEGACY_ACK_LOCAL_OBJ \
++	_IOWR(SMCINVOKE_IOC_MAGIC, 4, s32)
++
++static_assert(SMCINVOKE_LEGACY_INVOKE_SIZE == 24);
++static_assert(sizeof(struct smcinvoke_legacy_accept) == 48);
++static_assert(offsetof(struct smcinvoke_legacy_accept, buf_addr) == 40);
++static_assert(sizeof(union smcinvoke_legacy_arg) == 16);
++static_assert(_IOC_SIZE(SMCINVOKE_IOCTL_LEGACY_SERVER_REQ) == 4);
++static_assert(_IOC_SIZE(SMCINVOKE_IOCTL_SERVER_REQ) == 16);
++static_assert(_IOC_SIZE(SMCINVOKE_IOCTL_LEGACY_INVOKE_REQ) == 24);
++static_assert(_IOC_SIZE(SMCINVOKE_IOCTL_INVOKE_REQ) == 32);
++static_assert(_IOC_SIZE(SMCINVOKE_IOCTL_LEGACY_ACCEPT_REQ) == 48);
++static_assert(_IOC_SIZE(SMCINVOKE_IOCTL_ACCEPT_REQ) == 56);
++static_assert(_IOC_SIZE(SMCINVOKE_IOCTL_LEGACY_ACK_LOCAL_OBJ) == 4);
++static_assert(_IOC_SIZE(SMCINVOKE_IOCTL_ACK_LOCAL_OBJ) == 8);
++
++static int legacy_accept_from_user(struct smcinvoke_accept *req, void __user *ptr)
++{
++	struct smcinvoke_legacy_accept old;
++
++	if (copy_from_user(&old, ptr, sizeof(old)))
++		return -EFAULT;
++	*req = (struct smcinvoke_accept) {
++		.has_resp = old.has_resp,
++		.result = old.result,
++		.op = old.op,
++		.counts = old.counts,
++		.reserved = old.reserved,
++		.argsize = old.argsize,
++		.txn_id = old.txn_id,
++		.cbobj_id = old.cbobj_id,
++		.buf_len = old.buf_len,
++		.buf_addr = old.buf_addr,
++	};
++	return 0;
++}
++
++static int legacy_accept_to_user(void __user *ptr, const struct smcinvoke_accept *req)
++{
++	const struct smcinvoke_legacy_accept old = {
++		.has_resp = req->has_resp,
++		.txn_id = req->txn_id,
++		.result = req->result,
++		.cbobj_id = (s32)req->cbobj_id,
++		.op = req->op,
++		.counts = req->counts,
++		.reserved = req->reserved,
++		.argsize = sizeof(union smcinvoke_legacy_arg),
++		.buf_len = req->buf_len,
++		.buf_addr = req->buf_addr,
++	};
++
++	/* Callback transaction IDs are generated as u32 by the server. */
++	return copy_to_user(ptr, &old, sizeof(old)) ? -EFAULT : 0;
++}
++
++static size_t smcinvoke_user_arg_size(bool legacy)
++{
++	return legacy ? sizeof(union smcinvoke_legacy_arg) : sizeof(union smcinvoke_arg);
++}
++
++static int smcinvoke_arg_from_user(union smcinvoke_arg *arg, u64 addr, bool buffer, bool legacy)
++{
++	union smcinvoke_legacy_arg old;
++
++	if (!legacy)
++		return copy_from_user(arg, u64_to_user_ptr(addr), sizeof(*arg)) ? -EFAULT : 0;
++
++	if (copy_from_user(&old, u64_to_user_ptr(addr), sizeof(old)))
++		return -EFAULT;
++	if (buffer)
++		arg->b = old.b;
++	else
++		arg->o = (struct smcinvoke_obj) {
++			.fd = old.o.fd,
++			.cb_server_fd = old.o.cb_server_fd,
++		};
++	return 0;
++}
++
++static int smcinvoke_arg_to_user(u64 addr, const union smcinvoke_arg *arg, bool buffer, bool legacy)
++{
++	union smcinvoke_legacy_arg old;
++
++	if (!legacy)
++		return copy_to_user(u64_to_user_ptr(addr), arg, sizeof(*arg)) ? -EFAULT : 0;
++
++	if (buffer)
++		old.b = arg->b;
++	else {
++		old.o.fd = arg->o.fd;
++		old.o.cb_server_fd = arg->o.cb_server_fd;
++	}
++	return copy_to_user(u64_to_user_ptr(addr), &old, sizeof(old)) ? -EFAULT : 0;
++}
++
++static bool legacy_callback_bounds(const struct smcinvoke_accept *req, u32 counts)
++{
++	return req->buf_addr <= U64_MAX - req->buf_len &&
++		OBJECT_COUNTS_TOTAL(counts) * sizeof(union smcinvoke_legacy_arg) <= req->buf_len;
++}
++
++static int legacy_invoke_args(const struct smcinvoke_cmd_req *req,
++			      union smcinvoke_arg *args, unsigned int nr_args, bool write)
++{
++	size_t stride = sizeof(union smcinvoke_legacy_arg);
++	unsigned int buffers = OBJECT_COUNTS_NUM_buffers(req->counts);
++	unsigned int i;
++	int ret;
++
++	if (req->args > U64_MAX - nr_args * stride)
++		return -EFAULT;
++	for (i = 0; i < nr_args; i++) {
++		u64 addr = req->args + i * stride;
++
++		if (write)
++			ret = smcinvoke_arg_to_user(addr, &args[i], i < buffers, true);
++		else
++			ret = smcinvoke_arg_from_user(&args[i], addr, i < buffers, true);
++		if (ret)
++			return ret;
++	}
++	return 0;
++}
++
++
++
+ static int marshal_in_tzcb_req(const struct smcinvoke_cb_txn *cb_txn,
+-				struct smcinvoke_accept *user_req, int srvr_id)
++				struct smcinvoke_accept *user_req, int srvr_id, bool legacy)
+ {
+ 	int ret = 0, i = 0;
+ 	int32_t temp_fd = UHANDLE_NULL;
+-	union smcinvoke_arg tmp_arg;
++	union smcinvoke_arg tmp_arg = {0};
+ 	struct smcinvoke_tzcb_req *tzcb_req = cb_txn->cb_req;
+ 	union smcinvoke_tz_args *tz_args = tzcb_req->args;
+ 	size_t tzcb_req_len = cb_txn->cb_req_bytes;
+ 	size_t tz_buf_offset = TZCB_BUF_OFFSET(tzcb_req);
+-	size_t user_req_buf_offset = sizeof(union smcinvoke_arg) *
+-			OBJECT_COUNTS_TOTAL(tzcb_req->hdr.counts);
++	size_t stride = smcinvoke_user_arg_size(legacy);
++	size_t user_req_buf_offset = stride * OBJECT_COUNTS_TOTAL(tzcb_req->hdr.counts);
+ 
+-	if (tz_buf_offset > tzcb_req_len) {
++	if (tz_buf_offset > tzcb_req_len ||
++	    (legacy && !legacy_callback_bounds(user_req, tzcb_req->hdr.counts))) {
+ 		ret = -EINVAL;
+ 		goto out;
+ 	}
+@@ -2194,9 +2354,8 @@ static int marshal_in_tzcb_req(const struct smcinvoke_cb_txn *cb_txn,
+ 		}
+ 		tmp_arg.b.addr = user_req->buf_addr + user_req_buf_offset;
+ 
+-		if (copy_to_user(u64_to_user_ptr
+-				(user_req->buf_addr + i * sizeof(tmp_arg)),
+-				&tmp_arg, sizeof(tmp_arg)) ||
++		if (smcinvoke_arg_to_user(user_req->buf_addr + i * stride,
++					 &tmp_arg, true, legacy) ||
+ 				copy_to_user(u64_to_user_ptr(tmp_arg.b.addr),
+ 				(uint8_t *)(tzcb_req) + tz_args[i].b.offset,
+ 				tz_args[i].b.size)) {
+@@ -2219,9 +2378,8 @@ static int marshal_in_tzcb_req(const struct smcinvoke_cb_txn *cb_txn,
+ 		}
+ 		tmp_arg.b.addr = user_req->buf_addr + user_req_buf_offset;
+ 
+-		if (copy_to_user(u64_to_user_ptr
+-				(user_req->buf_addr + i * sizeof(tmp_arg)),
+-				&tmp_arg, sizeof(tmp_arg))) {
++		if (smcinvoke_arg_to_user(user_req->buf_addr + i * stride,
++					 &tmp_arg, true, legacy)) {
+ 			ret = -EFAULT;
+ 			goto out;
+ 		}
+@@ -2243,9 +2401,10 @@ static int marshal_in_tzcb_req(const struct smcinvoke_cb_txn *cb_txn,
+ 			ret = -EINVAL;
+ 			goto out;
+ 		}
+-		if (copy_to_user(u64_to_user_ptr
+-				(user_req->buf_addr + i * sizeof(tmp_arg)),
+-				&tmp_arg, sizeof(tmp_arg))) {
++		if (legacy)
++			tmp_arg.o.cb_server_fd = 0;
++		if (smcinvoke_arg_to_user(user_req->buf_addr + i * stride,
++					 &tmp_arg, false, legacy)) {
+ 			ret = -EFAULT;
+ 			goto out;
+ 		}
+@@ -2257,8 +2416,7 @@ out:
+ }
+ 
+ static int marshal_out_tzcb_req(const struct smcinvoke_accept *user_req,
+-		struct smcinvoke_cb_txn *cb_txn,
+-		struct file **arr_filp)
++		struct smcinvoke_cb_txn *cb_txn, struct file **arr_filp, bool legacy)
+ {
+ 	int ret = -EINVAL, i = 0;
+ 	int32_t tzhandles_to_release[OBJECT_COUNTS_MAX_OO] = {0};
+@@ -2268,6 +2426,7 @@ static int marshal_out_tzcb_req(const struct smcinvoke_accept *user_req,
+ 	LIST_HEAD(l_mem_objs_pending_async);    /* Holds new memory objects, to be later sent to TZ */
+ 	uint32_t max_offset = 0;
+ 	uint32_t buffer_size_max_offset = 0;
++	size_t stride = smcinvoke_user_arg_size(legacy);
+ 	void* async_buf_begin;
+ 	size_t async_buf_size;
+ 	uint32_t offset = 0;
+@@ -2283,6 +2442,9 @@ static int marshal_out_tzcb_req(const struct smcinvoke_accept *user_req,
+ 		release_tzhandles(&cb_txn->cb_req->hdr.tzhandle, 1);
+ 
+ 	tzcb_req->result = user_req->result;
++	if (legacy && !tzcb_req->result &&
++	    !legacy_callback_bounds(user_req, tzcb_req->hdr.counts))
++		goto out;
+         /* Return without marshaling user args if destination callback invocation was
+            unsuccessful. */
+         if (tzcb_req->result != 0) {
+@@ -2302,9 +2464,8 @@ static int marshal_out_tzcb_req(const struct smcinvoke_accept *user_req,
+ 	FOR_ARGS(i, tzcb_req->hdr.counts, BO) {
+ 		union smcinvoke_arg tmp_arg;
+ 
+-		if (copy_from_user((uint8_t *)&tmp_arg, u64_to_user_ptr(
+-				user_req->buf_addr + i * sizeof(union smcinvoke_arg)),
+-				sizeof(union smcinvoke_arg))) {
++		if (smcinvoke_arg_from_user(&tmp_arg, user_req->buf_addr + i * stride,
++					   true, legacy)) {
+ 			ret = -EFAULT;
+ 			goto out;
+ 		}
+@@ -2326,20 +2487,24 @@ static int marshal_out_tzcb_req(const struct smcinvoke_accept *user_req,
+ 
+ 	FOR_ARGS(i, tzcb_req->hdr.counts, OO) {
+ 		union smcinvoke_arg tmp_arg;
++		int slot = i;
+ 
+-		if (copy_from_user((uint8_t *)&tmp_arg, u64_to_user_ptr(
+-				user_req->buf_addr + i * sizeof(union smcinvoke_arg)),
+-				sizeof(union smcinvoke_arg))) {
++		if (legacy)
++			slot -= OBJECT_COUNTS_TOTAL(tzcb_req->hdr.counts) -
++				OBJECT_COUNTS_NUM_OO(tzcb_req->hdr.counts);
++
++		if (smcinvoke_arg_from_user(&tmp_arg, user_req->buf_addr + i * stride,
++					   false, legacy)) {
+ 			ret = -EFAULT;
+ 			goto out;
+ 		}
+ 		ret = get_tzhandle_from_uhandle(tmp_arg.o.fd,
+-				tmp_arg.o.cb_server_fd, &arr_filp[i],
++				tmp_arg.o.cb_server_fd, &arr_filp[slot],
+ 				&(tz_args[i].handle), &l_mem_objs_pending_async);
+ 
+ 		if (ret)
+ 			goto out;
+-		tzhandles_to_release[i] = tz_args[i].handle;
++		tzhandles_to_release[slot] = tz_args[i].handle;
+ 
+ 		trace_marshal_out_tzcb_req(i, tmp_arg.o.fd,
+ 				tmp_arg.o.cb_server_fd, tz_args[i].handle);
+@@ -2557,15 +2722,23 @@ static long process_server_req(struct file *filp, unsigned int cmd,
+ 	struct smcinvoke_server server_req = {0};
+ 	struct smcinvoke_server_info *server_info = NULL;
+ 
+-	if (_IOC_SIZE(cmd) != sizeof(server_req)) {
+-		pr_err("invalid command size received for server request\n");
+-		return -EINVAL;
+-	}
+-	ret = copy_from_user(&server_req, (void __user *)(uintptr_t)arg,
+-					sizeof(server_req));
+-	if (ret) {
+-		pr_err("copying server request from user failed\n");
+-		return -EFAULT;
++	if (cmd == SMCINVOKE_IOCTL_LEGACY_SERVER_REQ) {
++		__u32 legacy_cb_buf_size;
++
++		if (copy_from_user(&legacy_cb_buf_size, (void __user *)arg,
++				   sizeof(legacy_cb_buf_size)))
++			return -EFAULT;
++		server_req.cb_buf_size = legacy_cb_buf_size;
++	} else {
++		if (_IOC_SIZE(cmd) != sizeof(server_req)) {
++			pr_err("invalid command size received for server request\n");
++			return -EINVAL;
++		}
++		if (copy_from_user(&server_req, (void __user *)arg,
++				   sizeof(server_req))) {
++			pr_err("copying server request from user failed\n");
++			return -EFAULT;
++		}
+ 	}
+ 	server_info = kzalloc(sizeof(*server_info), GFP_KERNEL);
+ 	if (!server_info)
+@@ -2607,18 +2780,20 @@ static long process_accept_req(struct file *filp, unsigned int cmd,
+ 	struct smcinvoke_cb_txn *cb_txn = NULL;
+ 	struct smcinvoke_server_info *server_info = NULL;
+ 
+-	if (_IOC_SIZE(cmd) != sizeof(struct smcinvoke_accept)) {
++	bool legacy = cmd == SMCINVOKE_IOCTL_LEGACY_ACCEPT_REQ;
++
++	if (!legacy && _IOC_SIZE(cmd) != sizeof(struct smcinvoke_accept)) {
+ 		pr_err("command size invalid for accept request\n");
+ 		return -EINVAL;
+ 	}
+ 
+-	if (copy_from_user(&user_args, (void __user *)arg,
+-			sizeof(struct smcinvoke_accept))) {
++	if (legacy ? legacy_accept_from_user(&user_args, (void __user *)arg) :
++	    copy_from_user(&user_args, (void __user *)arg, sizeof(user_args))) {
+ 		pr_err("copying accept request from user failed\n");
+ 		return -EFAULT;
+ 	}
+ 
+-	if (user_args.argsize != sizeof(union smcinvoke_arg)) {
++	if (user_args.argsize != smcinvoke_user_arg_size(legacy)) {
+ 		pr_err("arguments size is invalid for accept thread\n");
+ 		return -EINVAL;
+ 	}
+@@ -2669,7 +2844,7 @@ static long process_accept_req(struct file *filp, unsigned int cmd,
+ 			goto start_waiting_for_requests;
+ 		}
+ 		ret = marshal_out_tzcb_req(&user_args, cb_txn,
+-				cb_txn->filp_to_release);
++				cb_txn->filp_to_release, legacy);
+ 		/*
+ 		 * if client did not set error and we get error locally,
+ 		 * we return local error to TA
+@@ -2687,7 +2862,7 @@ static long process_accept_req(struct file *filp, unsigned int cmd,
+ 		 * if marshal_out fails, we should let userspace release
+ 		 * any ref/obj it created for CB processing
+ 		 */
+-		if (ret && OBJECT_COUNTS_NUM_OO(user_args.counts))
++		if (ret && (legacy || OBJECT_COUNTS_NUM_OO(user_args.counts)))
+ 			goto out;
+ 	}
+ start_waiting_for_requests:
+@@ -2740,7 +2915,9 @@ start_waiting_for_requests:
+ 		if (cb_txn) {
+ 			cb_txn->state = SMCINVOKE_REQ_PROCESSING;
+ 			ret = marshal_in_tzcb_req(cb_txn, &user_args,
+-					server_obj->server_id);
++					server_obj->server_id, legacy);
++			if (!ret && legacy)
++				ret = legacy_accept_to_user((void __user *)arg, &user_args);
+ 			if (ret) {
+ 				pr_err("failed to marshal in the callback request\n");
+ 				cb_txn->cb_req->result = OBJECT_ERROR_UNAVAIL;
+@@ -2749,6 +2926,8 @@ start_waiting_for_requests:
+ 				kref_put(&cb_txn->ref_cnt, delete_cb_txn_locked);
+ 				mutex_unlock(&g_smcinvoke_lock);
+ 				wake_up_interruptible(&server_info->rsp_wait_q);
++				if (legacy)
++					goto out;
+ 				continue;
+ 			}
+ 			mutex_lock(&g_smcinvoke_lock);
+@@ -2759,8 +2938,8 @@ start_waiting_for_requests:
+ 
+ 			trace_process_accept_req_placed(current->pid, current->tgid);
+ 
+-			ret = copy_to_user((void __user *)arg, &user_args,
+-					sizeof(struct smcinvoke_accept));
++			if (!legacy)
++				ret = copy_to_user((void __user *)arg, &user_args, sizeof(user_args));
+ 		}
+ 	} while (!cb_txn);
+ out:
+@@ -2801,9 +2980,12 @@ static long process_invoke_req(struct file *filp, unsigned int cmd,
+ 	int32_t tzhandles_to_release[OBJECT_COUNTS_MAX_OO] = {0};
+ 	bool tz_acked = false;
+ 	uint32_t context_type = tzobj->context_type;
++	bool legacy = context_type == SMCINVOKE_OBJ_TYPE_TZ_OBJ &&
++		cmd == SMCINVOKE_IOCTL_LEGACY_INVOKE_REQ;
++	size_t header_size = legacy ? SMCINVOKE_LEGACY_INVOKE_SIZE : sizeof(req);
+ 
+ 	if (context_type == SMCINVOKE_OBJ_TYPE_TZ_OBJ &&
+-			_IOC_SIZE(cmd) != sizeof(req)) {
++			_IOC_SIZE(cmd) != header_size) {
+ 		pr_err("command size for invoke req is invalid\n");
+ 		return -EINVAL;
+ 	}
+@@ -2814,7 +2996,7 @@ static long process_invoke_req(struct file *filp, unsigned int cmd,
+ 		return -EPERM;
+ 	}
+ 	if (context_type != SMCINVOKE_OBJ_TYPE_TZ_OBJ_FOR_KERNEL) {
+-		ret = copy_from_user(&req, (void __user *)arg, sizeof(req));
++		ret = copy_from_user(&req, (void __user *)arg, header_size);
+ 		if (ret) {
+ 			pr_err("copying invoke req failed\n");
+ 			return -EFAULT;
+@@ -2822,7 +3004,7 @@ static long process_invoke_req(struct file *filp, unsigned int cmd,
+ 	} else {
+ 		req = *(struct smcinvoke_cmd_req *)arg;
+ 	}
+-	if (req.argsize != sizeof(union smcinvoke_arg)) {
++	if (req.argsize != smcinvoke_user_arg_size(legacy)) {
+ 		pr_err("arguments size for invoke req is invalid\n");
+ 		return -EINVAL;
+ 	}
+@@ -2853,14 +3035,16 @@ static long process_invoke_req(struct file *filp, unsigned int cmd,
+ 	 */
+ 	nr_args_cnt = ((nr_args > 0) ? nr_args : 1);
+ 
+-	args_buf = kcalloc(nr_args_cnt, req.argsize, GFP_KERNEL);
++	args_buf = kcalloc(nr_args_cnt, sizeof(*args_buf), GFP_KERNEL);
+ 	if (!args_buf)
+ 		return -ENOMEM;
+ 	if (nr_args) {
+ 		if (context_type == SMCINVOKE_OBJ_TYPE_TZ_OBJ) {
+-			ret = copy_from_user(args_buf,
+-					u64_to_user_ptr(req.args),
+-					nr_args * req.argsize);
++			if (legacy)
++				ret = legacy_invoke_args(&req, args_buf, nr_args, false);
++			else
++				ret = copy_from_user(args_buf, u64_to_user_ptr(req.args),
++						     nr_args * req.argsize);
+ 			if (ret) {
+ 				ret = -EFAULT;
+ 				goto out;
+@@ -2944,7 +3128,10 @@ static long process_invoke_req(struct file *filp, unsigned int cmd,
+ 		 * occurs. Releasing FD from user space is much simpler than
+ 		 * doing here. ORing of ret is reqd not to miss past error
+ 		 */
+-		if (context_type == SMCINVOKE_OBJ_TYPE_TZ_OBJ)
++		if (legacy) {
++			if (legacy_invoke_args(&req, args_buf, nr_args, true))
++				ret = -EFAULT;
++		} else if (context_type == SMCINVOKE_OBJ_TYPE_TZ_OBJ)
+ 			ret |= copy_to_user(u64_to_user_ptr(req.args),
+ 					args_buf, nr_args * req.argsize);
+ 		else
+@@ -2954,7 +3141,12 @@ static long process_invoke_req(struct file *filp, unsigned int cmd,
+ 	}
+ 	/* copy result of invoke op */
+ 	if (context_type == SMCINVOKE_OBJ_TYPE_TZ_OBJ) {
+-		ret |= copy_to_user((void __user *)arg, &req, sizeof(req));
++		if (legacy) {
++			if (copy_to_user((void __user *)arg, &req, header_size))
++				ret = -EFAULT;
++		} else {
++			ret |= copy_to_user((void __user *)arg, &req, sizeof(req));
++		}
+ 		if (ret)
+ 			goto out;
+ 	} else {
+@@ -3008,15 +3200,19 @@ static long smcinvoke_ioctl(struct file *filp, unsigned int cmd,
+ 	long ret = 0;
+ 
+ 	switch (cmd) {
++	case SMCINVOKE_IOCTL_LEGACY_INVOKE_REQ:
+ 	case SMCINVOKE_IOCTL_INVOKE_REQ:
+ 		ret = process_invoke_req(filp, cmd, arg);
+ 		break;
++	case SMCINVOKE_IOCTL_LEGACY_ACCEPT_REQ:
+ 	case SMCINVOKE_IOCTL_ACCEPT_REQ:
+ 		ret = process_accept_req(filp, cmd, arg);
+ 		break;
++	case SMCINVOKE_IOCTL_LEGACY_SERVER_REQ:
+ 	case SMCINVOKE_IOCTL_SERVER_REQ:
+ 		ret = process_server_req(filp, cmd, arg);
+ 		break;
++	case SMCINVOKE_IOCTL_LEGACY_ACK_LOCAL_OBJ:
+ 	case SMCINVOKE_IOCTL_ACK_LOCAL_OBJ:
+ 		ret = process_ack_local_obj(filp, cmd, arg);
+ 		break;
+@@ -3089,7 +3285,7 @@ static int release_cb_server(uint16_t server_id)
+ 	return 0;
+ }
+ 
+-int smcinvoke_release_filp(struct file *filp)
++static int smcinvoke_release_filp(struct file *filp)
+ {
+ 	int ret = 0;
+ 	struct smcinvoke_file_data *file_data = filp->private_data;
+@@ -3337,5 +3533,5 @@ module_exit(smcinvoke_exit);
+ 
+ MODULE_LICENSE("GPL v2");
+ MODULE_DESCRIPTION("SMC Invoke driver (compat)");
+-MODULE_IMPORT_NS(VFS_internal_I_am_really_a_filesystem_and_am_NOT_a_driver);
+-MODULE_IMPORT_NS(DMA_BUF);
++MODULE_IMPORT_NS("ANDROID_GKI_VFS_internal_I_am_really_a_filesystem_and_am_NOT_a_driver");
++MODULE_IMPORT_NS("DMA_BUF");
+diff --git a/qcom/opensource/securemsm-kernel/smcinvoke/compat/smcinvoke_kernel.c b/qcom/opensource/securemsm-kernel/smcinvoke/compat/smcinvoke_kernel.c
+index 97d1c97b8a39ff6333caebb087e27b6108259cd0..62938da774138e0571517cc417aea9fb834ba953 100644
+--- a/qcom/opensource/securemsm-kernel/smcinvoke/compat/smcinvoke_kernel.c
++++ b/qcom/opensource/securemsm-kernel/smcinvoke/compat/smcinvoke_kernel.c
+@@ -86,7 +86,9 @@ static void tzobject_delete(struct kref *refs)
+ 	kfree(me);
+ }
+ 
+-int getObjectFromHandle(int handle, struct Object *obj)
++int get_root_obj(struct Object *rootObj);
++
++static int getObjectFromHandle(int handle, struct Object *obj)
+ {
+ 	int ret = 0;
+ 
+@@ -105,7 +107,7 @@ int getObjectFromHandle(int handle, struct Object *obj)
+ 	return ret;
+ }
+ 
+-int getHandleFromObject(struct Object obj, int *handle)
++static int getHandleFromObject(struct Object obj, int *handle)
+ {
+ 	int ret = 0;
+ 
+@@ -515,6 +517,7 @@ static int __qseecom_send_command(struct qseecom_handle *handle, void *send_buf,
+ 				  Object_NULL, Object_NULL);
+ }
+ 
++#if IS_ENABLED(CONFIG_QSEECOM_PROXY) || !defined(MARBLE_NATIVE_QSEECOM_LISTENER)
+ static int __qseecom_process_listener_from_smcinvoke(uint32_t *result,
+ 		u64 *response_type, unsigned int *data)
+ {
+@@ -522,6 +525,7 @@ static int __qseecom_process_listener_from_smcinvoke(uint32_t *result,
+ 	pr_debug("%s is not supported by compat\n", __func__);
+ 	return -EOPNOTSUPP;
+ }
++#endif
+ 
+ #if IS_ENABLED(CONFIG_QSEECOM_PROXY)
+ const static struct qseecom_drv_ops qseecom_driver_ops = {
+@@ -558,6 +562,7 @@ int qseecom_send_command(struct qseecom_handle *handle, void *send_buf,
+ }
+ EXPORT_SYMBOL_GPL(qseecom_send_command);
+ 
++#ifndef MARBLE_NATIVE_QSEECOM_LISTENER
+ int qseecom_process_listener_from_smcinvoke(uint32_t *result,
+ 		u64 *response_type, unsigned int *data)
+ {
+@@ -566,6 +571,7 @@ int qseecom_process_listener_from_smcinvoke(uint32_t *result,
+ }
+ EXPORT_SYMBOL_GPL(qseecom_process_listener_from_smcinvoke);
+ #endif
++#endif
+ 
+ #endif
+ 
+diff --git a/qcom/opensource/securemsm-kernel/smcinvoke/compat/trace_smcinvoke.h b/qcom/opensource/securemsm-kernel/smcinvoke/compat/trace_smcinvoke.h
+index c6013280b95635db93db1f8f3e133a8469dcf907..eb7a85cca0e1285f3956f030fc1e5f8c8af08841 100644
+--- a/qcom/opensource/securemsm-kernel/smcinvoke/compat/trace_smcinvoke.h
++++ b/qcom/opensource/securemsm-kernel/smcinvoke/compat/trace_smcinvoke.h
+@@ -296,7 +296,7 @@ TRACE_EVENT(process_log_info,
+ 		__field(uint32_t,	tzhandle)
+ 	),
+ 	TP_fast_assign(
+-		__assign_str(str, buf);
++		__assign_str(str);
+ 		__entry->context_type	= context_type;
+ 		__entry->tzhandle	= tzhandle;
+ 	),
+@@ -350,8 +350,8 @@ TRACE_EVENT(status,
+ 		__string(str2,	status)
+ 	),
+ 	TP_fast_assign(
+-		__assign_str(str,	func);
+-		__assign_str(str2,	status);
++		__assign_str(str);
++		__assign_str(str2);
+ 	),
+ 	TP_printk("%s status=%s", __get_str(str), __get_str(str2))
+ );

@@ -1,0 +1,4250 @@
+diff --git a/drivers/soc/qcom/Kconfig b/drivers/soc/qcom/Kconfig
+index 2caadbbcf8307ff94f5afbdd1481e5e5e291749f..fbd34939a6685048bf95c329cbf594bfdbfc4759 100644
+--- a/drivers/soc/qcom/Kconfig
++++ b/drivers/soc/qcom/Kconfig
+@@ -282,6 +282,14 @@ config QCOM_ICC_BWMON
+ 	  the fixed bandwidth votes from cpufreq (CPU nodes) thus achieve high
+ 	  memory throughput even with lower CPU frequencies.
+ 
++config MSM_QMP
++	tristate "Waipio TME QMP mailbox"
++	depends on ARCH_WAIPIO && QCOM_IPCC && QCOM_SMEM && IPC_LOGGING
++
++config MSM_TMECOM_QMP
++	tristate "Waipio TME HWKM transport"
++	depends on MSM_QMP
++
+ config QCOM_INLINE_CRYPTO_ENGINE
+ 	tristate
+ 	select QCOM_SCM
+@@ -304,3 +312,397 @@ config QCOM_UBWC_CONFIG
+ 	  (UBWC) engines across various IP blocks, which need to be initialized
+ 	  with coherent configuration data. This module functions as a single
+ 	  source of truth for that information.
++
++config QCOM_PANEL_EVENT_NOTIFIER
++	tristate "Qualcomm panel event notifier"
++	depends on DRM && ARCH_QCOM
++
++if ARCH_WAIPIO
++config IPC_LOGGING
++	tristate "Qualcomm IPC trace buffers"
++	depends on DEBUG_FS
++
++config IPC_LOG_MINIDUMP_BUFFERS
++	int
++	default 16
++	depends on IPC_LOGGING
++
++config SPS
++	tristate "Smart peripheral switch"
++	depends on IPC_LOGGING
++	select GENERIC_ALLOCATOR
++
++config SPS_SUPPORT_NDP_BAM
++	bool "NDP BAM"
++	depends on SPS
++
++config QCOM_LAZY_MAPPING
++	tristate "Qualcomm delayed DMA unmap"
++	depends on IOMMU_API && DMA_SHARED_BUFFER
++
++config QCOM_SECURE_BUFFER
++	tristate "Qualcomm secure buffer assignment"
++	depends on QCOM_SCM
++
++config QCOM_MEM_BUF_DEV
++	tristate "Qualcomm memory buffer exporter"
++	depends on QCOM_SECURE_BUFFER && DMA_SHARED_BUFFER
++
++config QCOM_MEM_BUF
++	tristate "Qualcomm memory buffer interface"
++	depends on QCOM_MEM_BUF_DEV
++endif
++
++if ARCH_WAIPIO
++config MARBLE_DRM_HELPERS
++	tristate "Marble external SDE display helpers"
++	depends on DRM && OF
++	select DRM_DISPLAY_HELPER
++	select DRM_DISPLAY_DP_HELPER
++	select DRM_DISPLAY_DP_AUX_BUS
++	select DRM_DISPLAY_DSC_HELPER
++	select DRM_DISPLAY_HDCP_HELPER
++
++config QTI_PMIC_GLINK
++	tristate "Waipio PMIC GLINK transport"
++	depends on RPMSG && NET && IPC_LOGGING && QCOM_RPROC_COMMON
++	select QCOM_PDR_HELPERS
++
++config QTI_ALTMODE_GLINK
++	tristate "Waipio DP alternate mode over GLINK"
++	depends on QTI_PMIC_GLINK
++endif
++
++config QCOM_FSA4480_I2C
++	tristate "Fairchild FSA4480 chip with I2C"
++	select REGMAP_I2C
++	depends on I2C && UCSI_QTI_GLINK
++	help
++	  Support for the Fairchild FSA4480 IC switch chip controlled
++	  using I2C. This driver provides common support
++	  for accessing the device, switching between USB and Audio
++	  modes, changing orientation.
++
++config QCOM_RAMDUMP
++	tristate "Qualcomm Technologies, Inc. Ramdump driver"
++	default n
++	help
++	  This option enables the QTI ramdump driver. The ramdump driver
++	  provides APIs to collect ramdumps which can be extracted from
++	  userspace. Say 'Y' here to enable this driver. It's safe to say
++	  'N' here if you don't plan on collecting ramdumps.
++
++source "drivers/soc/qcom/dcvs/Kconfig"
++
++config QCOM_MEMORY_DUMP_V2
++	tristate "QCOM Memory Dump V2 Support"
++	help
++	  This enables memory dump feature. It allows various client
++	  subsystems to register respective dump regions. At the time
++	  of deadlocks or cpu hangs these dump regions are captured to
++	  give a snapshot of the system at the time of the crash.
++
++config QCOM_MINIDUMP
++	tristate "QCOM Minidump Support"
++	depends on (QCOM_SMEM || ARCH_QTI_VM) && KALLSYMS
++	help
++	  This enables minidump feature. It allows various clients to
++	  register to dump their state at system bad state (panic/WDT,etc.,).
++	  Minidump would dump all registered entries, only when DLOAD mode
++	  is enabled.
++
++config QCOM_WDT_CORE
++	tristate "Qualcomm Technologies, Inc. Watchdog Support"
++	depends on ARCH_QCOM
++	help
++	   This enables the watchdog framework for Qualcomm Technologies, Inc.
++	   devices. It causes a kernel panic if the watchdog times out. It allows
++	   for the detection of cpu hangs and deadlocks. It does not run during the
++	   bootup process, so it will not catch any early lockups. Enabling this
++	   only enables the framework, an individual Qualcomm Technologies, Inc.
++	   watchdog module must be loaded along with this for watchdog
++	   functionality.
++
++config QCOM_SOC_WATCHDOG
++	tristate "Qualcomm Technologies, Inc. Soc Watchdog"
++	depends on QCOM_WDT_CORE
++	help
++	  This enables the Qualcomm Technologies, Inc. watchdog module for the
++	  Soc. It provides an interface to perform watchdog actions such as
++	  setting the bark/bite time and also petting the hardware watchdog. To
++	  utilize this the Qualcomm Technologies, Inc. watchdog framework must
++	  also be enabled.
++
++config QCOM_DEBUG_SYMBOL
++	tristate "Enable Debug Symbol Support"
++	depends on ANDROID_DEBUG_KINFO
++	help
++	  This enables Debug Symbol Support. This driver is based on
++	  Google Debug Kinfo driver, according to the provided info, this
++	  driver allows other modules to get symbol addresses by traversing
++	  kallsyms table for debug usage.
++
++config QCOM_DCC_V2
++       tristate "Qualcomm Technologies Data Capture and Compare enigne support for V2"
++       help
++         This option enables driver for Data Capture and Compare engine. DCC
++         driver provides interface to configure DCC block and read back
++         captured data from DCC's internal SRAM.
++
++config QCOM_WATCHDOG_BARK_TIME
++	depends on QCOM_WDT_CORE
++	int "Qualcomm Technologies, Inc. Watchdog bark time in ms"
++	default 11000
++	range 11000 11000
++	help
++	  The amount of time, in milliseconds, that should elapse after
++	  a watchdog timer reset before a bark interrupt is sent from the
++	  watchdog.
++
++config QCOM_WATCHDOG_PET_TIME
++	depends on QCOM_WDT_CORE
++	int "Qualcomm Technologies, Inc. Watchdog pet time in ms"
++	default 9360
++	range 9360 9360
++	help
++	  The amount of time, in milliseconds, that should elapse before
++	  a watchdog pet is initiated to reset the watchdog timer to 0.
++
++config MINIDUMP_MAX_ENTRIES
++	int "Minidump Maximum num of entries"
++	default 200
++	depends on QCOM_MINIDUMP
++	help
++	  This defines maximum number of entries to be allocated for application
++	  subsytem in Minidump table.
++
++config QPNP_PBS
++	tristate "PBS trigger support for QPNP PMIC"
++	depends on SPMI
++	help
++	  This driver supports configuring software PBS trigger event through PBS
++	  RAM on Qualcomm Technologies, Inc. QPNP PMICs. This module provides
++	  the APIs to the client drivers that wants to send the PBS trigger
++	  event to the PBS RAM.
++
++config QTI_PMIC_PON_LOG
++	tristate "PMIC PON log parser driver"
++	help
++	  The PMIC PON log driver parses PMIC power-on, power-off, and fault
++	  information out of a binary log stored in the SDAM memory found on
++	  some Qualcomm Technologies, Inc. PMIC devices.  This driver is useful
++	  when debugging unexpected power-off scenarios.
++
++config SHOW_SUSPEND_EPOCH
++        tristate "Show epoch values in suspend resume cycles"
++        depends on ARCH_QCOM
++        help
++          Show epoch values when device enter and exit out of suspend
++          and resume. These epoch values are useful to know how long
++          the device is in suspend state. These values can be used to
++          synchronize various subsystem timestamps and have an unique
++          timestamp to correlate between various subsystems.
++
++config MSM_BOOT_STATS
++	tristate "Use MSM boot stats reporting"
++	help
++	  Use this to report msm boot stats such as bootloader throughput,
++	  display init, total boot time.
++	  This figures are reported in mpm sleep clock cycles and have a
++	  resolution of 31 bits as 1 bit is used as an overflow check.
++
++config QTI_CHARGER_ULOG_GLINK
++	tristate "Enable support for QTI charger ulog glink driver"
++	depends on QTI_PMIC_GLINK && DEBUG_FS
++	help
++	  Qualcomm Technologies, Inc. charger ulog glink driver helps to
++	  obtain ulogs from battery charging and gauging stack over PMIC
++	  Glink from the charger firmware running on a remote subsystem
++	  (e.g. DSP).
++
++config QTI_BATTERY_GLINK_DEBUG
++	tristate "Enable support for QTI battery glink debug driver"
++	depends on QTI_PMIC_GLINK
++	help
++	  Qualcomm Technologies, Inc. battery glink debug driver helps to
++	  obtain debug information for battery charging and gauging over PMIC
++	  Glink from charger and gauging firmware running on a remote subsystem
++	  (e.g. DSP).
++
++config QCOM_CPUCP
++        tristate "Qualcomm Technologies, Inc. CPUCP driver"
++        depends on MAILBOX
++        help
++         Qualcomm Technologies, Inc. CPUCP driver for MSM devices. This driver
++         acts as a mailbox controller to do doorbell between APSS and CPUCP
++         subsystem. Say yes here to enable rx and tx channel between both
++         the subsystems.
++         If unsure, say n.
++
++config QTI_CPUCP_LOG
++        tristate "Qualcomm Technologies Inc. HW CPUCP Logging"
++        depends on QCOM_CPUCP
++        default n
++        help
++          CPUCP logging driver, this driver has the infra to collect logs
++          generated in CPUCP HW and log the buffers.
++
++          This driver register with IPC_Logging framework, to have dedicated
++          buffer for cpucp hw device.
++
++config QCOM_CPUSS_SLEEP_STATS
++	tristate "Qualcomm Technologies, Inc. (QTI) CPUSS sleep stats driver"
++	depends on DEBUG_FS
++	help
++	 Qualcomm Technologies, Inc. (QTI) CPUSS sleep stats driver to get
++	 hardware LPM counts and residency for particular core/cluster
++	 low power modes. This driver creates debugfs entry which provide
++	 provision to read those counters.
++
++config QCOM_LLCC_PERFMON
++	tristate "Qualcomm Technologies, Inc. LLCC Perfmon driver"
++	depends on QCOM_LLCC
++	help
++	  This option enables driver for LLCC Performance monitor block. Using
++	  this various events in different LLCC sub ports can be monitored.
++	  This is used for performance and debug activity and exports sysfs
++	  interface. sysfs interface is used to configure and dump the LLCC
++	  performance events.
++
++config QCOM_GLINK
++	tristate "GLINK Probe Helper"
++	depends on RPMSG_QCOM_GLINK_SMEM
++	help
++	  This enables the GLINK Probe module. This is designed to set up
++	  other edges in the system. It will initialize all the transports for
++	  all the edges present in the device.
++	  Say M if you want to enable this module.
++
++config QCOM_SMP2P_SLEEPSTATE
++	tristate "SMP2P Sleepstate notifier"
++	depends on QCOM_SMP2P
++	help
++	  When this option is enabled, notifications are sent to remote procs
++	  for the power state changes on the local processor. The notifications
++	  are sent through the smp2p framework. This driver can also receive
++	  notifications from the remote to prevent suspend on the local
++	  processor.
++
++config QCOM_ADSP_SLEEPMON
++	tristate "ADSP sleep monitor"
++	depends on QCOM_SMEM
++	help
++	   This driver tracks ADSP sleep statistics while interfacing with
++	   different userspace clients making use of ADSP. Based on the
++	   activity notifications from these userspace clients, the driver
++	   detects and logs sleep violations from ADSP subsystem. The driver
++	   uses master stats from ADSP subsystem stored in SMEM.
++
++config QCOM_CDSP_RM
++	tristate "CDSP request manager"
++	depends on RPMSG
++	help
++	  This driver serves CDSP requests for CPU L3 clock and CPU QoS thus
++	  improving CDSP performance. Using this driver, CDSP can set appropriate
++	  CPU L3 clock for improving IO-Coherent throughput and opt for QoS mode
++	  to improve RPC latency. The driver also registers cooling devices for
++	  CDSP subsystem and implements Cx ipeak limit management.
++
++config SENSORS_SSC
++	tristate "Enable Sensors Driver Support for SSC"
++	depends on REMOTEPROC
++	help
++	  Say y or m here to enable Snapdragon Sensor Core(SSC)
++	  support for Qualcomm Technologies, Inc SoCs. SSC is used for
++	  exercising sensor use-cases. This driver loads firmware files
++	  for SSC and also does time synchronization with DSP clock.
++
++config QCOM_SYSMON_SUBSYSTEM_STATS
++	tristate "Qualcomm Technologies SysMon DSP subsystem stats"
++	depends on QCOM_SMEM
++	help
++	  sysMon subsystem stats driver exposes API to query DSP
++	  subsystem's load, power, DDR and Sleep statistics stored in
++	  SMEM region for each DSP subsystem which is updated periodically
++	  by the respective subsystems.
++
++config QSEE_IPC_IRQ_BRIDGE
++	tristate "QSEE IPC Interrupt Bridge"
++	help
++	  This module enables bridging an Inter-Processor Communication(IPC)
++	  interrupt from a remote subsystem directed towards
++	  Qualcomm Technologies, Inc. Secure Execution Environment(QSEE) to
++	  userspace. The interrupt will be propagated through a character device
++	  that userspace clients can poll on.
++
++config QCOM_CPU_VENDOR_HOOKS
++        tristate "QTI Vendor Hooks Support"
++        depends on ARCH_QCOM && ANDROID_VENDOR_HOOKS
++        help
++          CPU vendor hooks driver registers with andriod vendor hooks
++          provided by core kernel to extend kernel functionality.
++
++config QCOM_LOGBUF_VENDOR_HOOKS
++	tristate "QTI Logbuf Vendor Hooks Support"
++	depends on ARCH_QCOM
++	help
++	  This enables to dump kernel log_buf through
++	  minidump. It can help in debugging issues
++	  which are manifestation of failure during
++	  device running.
++
++config MSM_CORE_HANG_DETECT
++        tristate "MSM Core Hang Detection Support"
++        help
++          This enables the core hang detection module. It causes SoC
++          reset on core hang detection and collects the core context
++          for hang. By using sysfs entries core hang detection can be
++          enabled or disabled dynamically.
++
++config QCOM_MEM_HOOKS
++	tristate "Memory trace hook callbacks"
++	help
++	  A helper driver for loading various memory-related vendor
++	  hooks, which are used to control the behavior of the core.
++	  If unsure, say 'M' here to ensure that the hooks are compiled
++	  in.
++
++config QCOM_EUD
++	tristate "QTI Embedded USB Debugger (EUD)"
++	depends on ARCH_QCOM
++	select SERIAL_CORE
++	select QCOM_SCM
++	help
++	  The EUD (Embedded USB Debugger) is a mini-USB hub implemented
++	  on chip to support the USB-based debug and trace capabilities.
++	  This module enables support for Qualcomm Technologies, Inc.
++	  Embedded USB Debugger (EUD).
++	  If unsure, say N.
++
++config USB_BAM
++        tristate "USB BAM Driver"
++	depends on SPS && USB_GADGET
++        help
++          Enabling this option adds USB BAM Driver.
++          USB BAM driver was added to supports Smart Peripheral Subsystem
++          Peripheral-to-Peripheral transfers between the USB and other
++          peripheral.
++
++config QTI_SYS_PM_VX
++	tristate "Qualcomm Technologies, Inc. (QTI) System PM Violators driver"
++	depends on QCOM_AOSS_QMP
++	help
++	  This option enables debug subystems that prevent system low power
++	  modes. The user sends a QMP message to AOP to record subsystems
++	  preventing deeper system low power modes. The data is stored in the
++	  MSGRAM by AOP and read and reported in the debugfs by this driver.
++
++config QCOM_RUN_QUEUE_STATS
++	tristate "Enable collection and exporting of QTI Run Queue stats to userspace"
++	help
++	  This option enables the driver to periodically collecting the statistics
++	  of kernel run queue information and calculate the load of the system.
++	  This information is exported to usespace via sysfs entries and userspace
++	  algorithms uses info and decide when to turn on/off the cpu cores.
++
++source "drivers/soc/qcom/memshare/Kconfig"
+diff --git a/drivers/soc/qcom/Makefile b/drivers/soc/qcom/Makefile
+index b7f1d2a5736748b8772c090fd24462fa91f321c6..a6daae1fa680742d19bc2e32ce07c01c9e7743cf 100644
+--- a/drivers/soc/qcom/Makefile
++++ b/drivers/soc/qcom/Makefile
+@@ -40,3 +40,84 @@ qcom_ice-objs			+= ice.o
+ obj-$(CONFIG_QCOM_INLINE_CRYPTO_ENGINE)	+= qcom_ice.o
+ obj-$(CONFIG_QCOM_PBS) +=	qcom-pbs.o
+ obj-$(CONFIG_QCOM_UBWC_CONFIG) += ubwc_config.o
++
++obj-$(CONFIG_QCOM_PANEL_EVENT_NOTIFIER) += panel_event_notifier.o
++
++obj-$(CONFIG_SPS) += sps/
++obj-$(CONFIG_QCOM_SECURE_BUFFER) += secure_buffer.o
++obj-$(CONFIG_QCOM_MEM_BUF_DEV) += mem_buf/
++CFLAGS_secure_buffer.o += -I$(src)
++obj-$(CONFIG_MSM_TMECOM_QMP) += tmecom/
++obj-$(CONFIG_QTI_PMIC_GLINK) += qti_pmic_glink.o
++obj-$(CONFIG_QTI_ALTMODE_GLINK) += altmode-glink.o
++obj-$(CONFIG_QCOM_FSA4480_I2C) += fsa4480-i2c.o
++obj-$(CONFIG_QCOM_RAMDUMP) += qcom_ramdump.o
++
++obj-$(CONFIG_QCOM_DCVS)	+= dcvs/
++
++obj-$(CONFIG_QCOM_MEMORY_DUMP_V2) += memory_dump_v2.o
++
++obj-$(CONFIG_QCOM_MINIDUMP) += minidump.o
++
++minidump-y := msm_minidump.o minidump_log.o
++
++obj-$(CONFIG_QCOM_WDT_CORE) += qcom_wdt_core.o
++
++obj-$(CONFIG_QCOM_SOC_WATCHDOG) += qcom_soc_wdt.o
++
++obj-$(CONFIG_QCOM_DEBUG_SYMBOL) += debug_symbol.o
++
++obj-$(CONFIG_QCOM_DCC_V2) += dcc_v2.o
++
++obj-$(CONFIG_QPNP_PBS) += qpnp-pbs.o
++
++obj-$(CONFIG_QTI_PMIC_PON_LOG) += pmic-pon-log.o
++
++obj-$(CONFIG_SHOW_SUSPEND_EPOCH) += msm_show_epoch.o
++
++obj-$(CONFIG_MSM_BOOT_STATS) += boot_stats.o
++
++obj-$(CONFIG_QTI_CHARGER_ULOG_GLINK) += charger-ulog-glink.o
++
++obj-$(CONFIG_QTI_BATTERY_GLINK_DEBUG) += qti_battery_debug.o
++
++obj-$(CONFIG_QCOM_CPUCP) += qcom_cpucp.o
++
++obj-$(CONFIG_QTI_CPUCP_LOG) += cpucp_log.o
++
++obj-$(CONFIG_QCOM_CPUSS_SLEEP_STATS)	+= qcom_cpuss_sleep_stats.o
++
++obj-$(CONFIG_QCOM_LLCC_PERFMON) += llcc_perfmon.o
++
++obj-$(CONFIG_QCOM_GLINK) += glink_probe.o
++
++obj-$(CONFIG_QCOM_SMP2P_SLEEPSTATE) += smp2p_sleepstate.o
++
++obj-$(CONFIG_QCOM_ADSP_SLEEPMON) += adsp_sleepmon.o
++
++obj-$(CONFIG_QCOM_CDSP_RM) += cdsprm.o
++
++obj-$(CONFIG_SENSORS_SSC) += sensors_ssc.o
++
++obj-$(CONFIG_QCOM_SYSMON_SUBSYSTEM_STATS) += sysmon_subsystem_stats.o
++
++obj-$(CONFIG_QSEE_IPC_IRQ_BRIDGE) += qsee_ipc_irq_bridge.o
++
++obj-$(CONFIG_QCOM_CPU_VENDOR_HOOKS) += qcom_cpu_vendor_hooks.o
++
++obj-$(CONFIG_QCOM_LOGBUF_VENDOR_HOOKS) += qcom_logbuf_vendor_hooks.o
++
++obj-$(CONFIG_MSM_CORE_HANG_DETECT) += core_hang_detect.o
++
++
++obj-$(CONFIG_QCOM_MEM_HOOKS) += mem-hooks.o
++
++obj-$(CONFIG_QCOM_EUD) += eud.o
++
++obj-$(CONFIG_USB_BAM) += usb_bam.o
++
++obj-$(CONFIG_QTI_SYS_PM_VX) += sys_pm_vx.o
++
++obj-$(CONFIG_QCOM_RUN_QUEUE_STATS) += rq_stats.o
++
++obj-y += memshare/
+diff --git a/drivers/soc/qcom/adsp_sleepmon.c b/drivers/soc/qcom/adsp_sleepmon.c
+index 0a78a793563df1fe19ac9d4cbf208240d7d49a96..8db7c8d59cba83df0bf90a80b74277317c075a86 100644
+--- a/drivers/soc/qcom/adsp_sleepmon.c
++++ b/drivers/soc/qcom/adsp_sleepmon.c
+@@ -310,6 +310,7 @@ struct adspsleepmon {
+ 	struct dentry *debugfs_read_adsp_panic_state;
+ 	phandle adsp_rproc_phandle;
+ 	struct rproc *adsp_rproc;
++	bool saved_recovery_disabled;
+ 	struct mutex rpmsg_dev_lock;
+ 	struct notifier_block nb;
+ 	void *notifier;
+@@ -317,6 +318,24 @@ struct adspsleepmon {
+ };
+ 
+ static struct adspsleepmon g_adspsleepmon;
++
++/* Keep the sleep monitor's saved policy out of the PAS private ABI. */
++static void sleepmon_update_recovery(struct rproc *rproc, bool enable, bool take_lock)
++{
++	if (!rproc)
++		return;
++	if (take_lock)
++		mutex_lock(&rproc->lock);
++	if (enable) {
++		g_adspsleepmon.saved_recovery_disabled = rproc->recovery_disabled;
++		rproc->recovery_disabled = false;
++	} else {
++		rproc->recovery_disabled = g_adspsleepmon.saved_recovery_disabled;
++	}
++	if (take_lock)
++		mutex_unlock(&rproc->lock);
++}
++
+ static void adspsleepmon_timer_cb(struct timer_list *unused);
+ static DEFINE_TIMER(adspsleep_timer, adspsleepmon_timer_cb);
+ static DECLARE_WAIT_QUEUE_HEAD(adspsleepmon_wq);
+@@ -355,7 +374,7 @@ static int sleepmon_send_ssr_command(void)
+ 		if (g_adspsleepmon.b_config_adsp_ssr_enable) {
+ 			if (g_adspsleepmon.adsp_rproc) {
+ 				pr_info("Setting recovery flag for ADSP SSR\n");
+-				qcom_rproc_update_recovery_status(g_adspsleepmon.adsp_rproc,
++				sleepmon_update_recovery(g_adspsleepmon.adsp_rproc,
+ 								  true, true);
+ 			} else {
+ 				pr_info("Couldn't find rproc handle for ADSP\n");
+@@ -376,7 +395,7 @@ static int sleepmon_send_ssr_command(void)
+ 			if (g_adspsleepmon.b_config_adsp_ssr_enable) {
+ 				if (g_adspsleepmon.adsp_rproc) {
+ 					pr_info("Resetting recovery flag for ADSP SSR\n");
+-					qcom_rproc_update_recovery_status(
++					sleepmon_update_recovery(
+ 							g_adspsleepmon.adsp_rproc, false, true);
+ 					g_adspsleepmon.ssr_requested = false;
+ 				}
+@@ -593,7 +612,7 @@ static int sleepmon_rpmsg_callback(struct rpmsg_device *dev, void *data,
+ 		g_adspsleepmon.audio_stats.num_sessions = 0;
+ 		g_adspsleepmon.audio_stats.num_lpi_sessions = 0;
+ 
+-		del_timer(&adspsleep_timer);
++		timer_delete(&adspsleep_timer);
+ 		g_adspsleepmon.timer_pending = false;
+ 		g_adspsleepmon.accumulated_duration = 0;
+ 		g_adspsleepmon.accumulated_resumes = 0;
+@@ -1422,7 +1441,7 @@ static int adspsleepmon_device_release(struct inode *inode, struct file *fp)
+ 				mod_timer(&adspsleep_timer, jiffies + delay * HZ);
+ 				g_adspsleepmon.timer_pending = true;
+ 			} else if (g_adspsleepmon.timer_pending) {
+-				del_timer(&adspsleep_timer);
++				timer_delete(&adspsleep_timer);
+ 				g_adspsleepmon.timer_pending = false;
+ 				g_adspsleepmon.accumulated_duration = 0;
+ 				g_adspsleepmon.accumulated_resumes = 0;
+@@ -1637,7 +1656,7 @@ static long adspsleepmon_device_ioctl(struct file *file,
+ 			mod_timer(&adspsleep_timer, jiffies + delay * HZ);
+ 			g_adspsleepmon.timer_pending = true;
+ 		} else if (g_adspsleepmon.timer_pending) {
+-			del_timer(&adspsleep_timer);
++			timer_delete(&adspsleep_timer);
+ 			g_adspsleepmon.timer_pending = false;
+ 			g_adspsleepmon.accumulated_duration = 0;
+ 			g_adspsleepmon.accumulated_resumes = 0;
+@@ -1736,7 +1755,7 @@ static int adsp_sleepmon_ssr_notifier(struct notifier_block *nb, unsigned long a
+ 		    adsp_sleepmon->adsp_rproc) {
+ 			pr_info("Resetting recovery flag for ADSP SSR\n");
+ 			/* No need to hold rproc lock as this callback run with rproc lock */
+-			qcom_rproc_update_recovery_status(adsp_sleepmon->adsp_rproc, false, false);
++			sleepmon_update_recovery(adsp_sleepmon->adsp_rproc, false, false);
+ 			is_subsystem_crashed = false;
+ 			adsp_sleepmon->ssr_requested = false;
+ 		}
+@@ -1927,7 +1946,7 @@ cdev_bail:
+ 	return ret;
+ }
+ 
+-static int adspsleepmon_driver_remove(struct platform_device *pdev)
++static void adspsleepmon_driver_remove(struct platform_device *pdev)
+ {
+ 	struct device *dev = &pdev->dev;
+ 
+@@ -1946,7 +1965,6 @@ static int adspsleepmon_driver_remove(struct platform_device *pdev)
+ 	}
+ 
+ 	dev_info(dev, "ADSP sleep monitor remove called\n");
+-	return 0;
+ }
+ 
+ static const struct of_device_id adspsleepmon_match_table[] = {
+@@ -1966,3 +1984,5 @@ static struct platform_driver adspsleepmon = {
+ module_platform_driver(adspsleepmon);
+ 
+ MODULE_LICENSE("GPL");
++
++MODULE_DESCRIPTION("adsp sleepmon for Qualcomm Waipio");
+diff --git a/drivers/soc/qcom/altmode-glink.c b/drivers/soc/qcom/altmode-glink.c
+index 80afa9558b0fb4d04e09ca58d95204daad9304be..6a6b78420eb99868a02fb24728c1941c1f40cd17 100644
+--- a/drivers/soc/qcom/altmode-glink.c
++++ b/drivers/soc/qcom/altmode-glink.c
+@@ -6,6 +6,7 @@
+ 
+ #define pr_fmt(fmt)	"altmode-glink: %s: " fmt, __func__
+ 
++#include <linux/of.h>
+ #include <linux/debugfs.h>
+ #include <linux/device.h>
+ #include <linux/idr.h>
+@@ -753,7 +754,7 @@ error_register:
+ 	return rc;
+ }
+ 
+-static int altmode_remove(struct platform_device *pdev)
++static void altmode_remove(struct platform_device *pdev)
+ {
+ 	int rc;
+ 	struct altmode_dev *amdev = platform_get_drvdata(pdev);
+@@ -787,8 +788,6 @@ static int altmode_remove(struct platform_device *pdev)
+ 	if (rc < 0)
+ 		dev_err(amdev->dev, "Error in pmic_glink de-registration: %d\n",
+ 				rc);
+-
+-	return rc;
+ }
+ 
+ static const struct of_device_id altmode_match_table[] = {
+diff --git a/drivers/soc/qcom/cdsprm.c b/drivers/soc/qcom/cdsprm.c
+index c402365bbd682966fa72e3b2ecb87e9e36922a26..eb4040ec3e51368fb625f421eae0049dc0633122 100644
+--- a/drivers/soc/qcom/cdsprm.c
++++ b/drivers/soc/qcom/cdsprm.c
+@@ -437,7 +437,7 @@ int cdsprm_compute_vtcm_set_partition_map(unsigned int b_vtcm_partitioning)
+ }
+ EXPORT_SYMBOL_GPL(cdsprm_compute_vtcm_set_partition_map);
+ 
+-int cdsprm_resmgr_pdkill_config(unsigned int b_enable)
++static int cdsprm_resmgr_pdkill_config(unsigned int b_enable)
+ {
+ 	int result = -EINVAL;
+ 	struct sysmon_msg_tx_v2 rpmsg_v2;
+@@ -1349,7 +1349,7 @@ static char *dcvs_vcorner(unsigned int i)
+ 	}
+ }
+ 
+-char *dcvs_vcorner_ext(unsigned int i)
++static char *dcvs_vcorner_ext(unsigned int i)
+ {
+ 	switch (i) {
+ 	case 0:
+@@ -2334,3 +2334,5 @@ module_init(cdsprm_init);
+ module_exit(cdsprm_exit);
+ 
+ MODULE_LICENSE("GPL");
++
++MODULE_DESCRIPTION("cdsprm for Qualcomm Waipio");
+diff --git a/drivers/soc/qcom/charger-ulog-glink.c b/drivers/soc/qcom/charger-ulog-glink.c
+index 898b8a97ead506d1d7cfa542c6c100df4587016f..8882f61e0598f60e0032fdeb56c8fa923c1dcdb2 100644
+--- a/drivers/soc/qcom/charger-ulog-glink.c
++++ b/drivers/soc/qcom/charger-ulog-glink.c
+@@ -432,7 +432,7 @@ static int chg_ulog_probe(struct platform_device *pdev)
+ 	return 0;
+ }
+ 
+-static int chg_ulog_remove(struct platform_device *pdev)
++static void chg_ulog_remove(struct platform_device *pdev)
+ {
+ 	struct chg_ulog_glink_dev *cd = platform_get_drvdata(pdev);
+ 	int rc;
+@@ -446,8 +446,6 @@ static int chg_ulog_remove(struct platform_device *pdev)
+ 
+ 	ipc_log_context_destroy(cd->ipc_log);
+ 	ipc_log_context_destroy(cd->ipc_init_log);
+-
+-	return 0;
+ }
+ 
+ static const struct of_device_id chg_ulog_match_table[] = {
+diff --git a/drivers/soc/qcom/core_hang_detect.c b/drivers/soc/qcom/core_hang_detect.c
+index 6f5a3ccda306f356c6001bae15d51e80cc9e738f..4168e4bd2c8efb87ccceca1341ab6ca41b772b3d 100644
+--- a/drivers/soc/qcom/core_hang_detect.c
++++ b/drivers/soc/qcom/core_hang_detect.c
+@@ -357,7 +357,7 @@ out_put_kobj:
+ 	return ret;
+ }
+ 
+-static int msm_hang_detect_remove(struct platform_device *pdev)
++static void msm_hang_detect_remove(struct platform_device *pdev)
+ {
+ 	struct hang_detect *hang_det = platform_get_drvdata(pdev);
+ 
+@@ -365,7 +365,6 @@ static int msm_hang_detect_remove(struct platform_device *pdev)
+ 	sysfs_remove_group(&hang_det->kobj, &hang_attr_group);
+ 	kobject_del(&hang_det->kobj);
+ 	kobject_put(&hang_det->kobj);
+-	return 0;
+ }
+ 
+ static struct platform_driver msm_hang_detect_driver = {
+diff --git a/drivers/soc/qcom/cpucp_log.c b/drivers/soc/qcom/cpucp_log.c
+index 5d445bb9631ed92f13a2d20aa69e860fa17b6833..130c9477ed71db6b10dc8f20b9448cc35ab31bb9 100644
+--- a/drivers/soc/qcom/cpucp_log.c
++++ b/drivers/soc/qcom/cpucp_log.c
+@@ -665,7 +665,7 @@ scmi_out:
+ 	return 0;
+ }
+ 
+-static int cpucp_log_remove(struct platform_device *pdev)
++static void cpucp_log_remove(struct platform_device *pdev)
+ {
+ 	struct cpucp_log_info *info;
+ 	bool tx_chan;
+@@ -679,8 +679,6 @@ static int cpucp_log_remove(struct platform_device *pdev)
+ 	mbox_free_channel(info->ch);
+ 	if (tx_chan)
+ 		mbox_free_channel(info->tx_ch);
+-
+-	return 0;
+ }
+ 
+ static const struct of_device_id cpucp_log[] = {
+@@ -700,3 +698,5 @@ static struct platform_driver cpucp_log_driver = {
+ builtin_platform_driver(cpucp_log_driver);
+ 
+ MODULE_LICENSE("GPL");
++
++MODULE_DESCRIPTION("cpucp log for Qualcomm Waipio");
+diff --git a/drivers/soc/qcom/dcc_v2.c b/drivers/soc/qcom/dcc_v2.c
+index 85bdff9f8bd1826fa58d735f5f0bf098189e1aa7..0a2393bff97a1fa00ecea7b1b624bb8ddcc7952d 100644
+--- a/drivers/soc/qcom/dcc_v2.c
++++ b/drivers/soc/qcom/dcc_v2.c
+@@ -1814,7 +1814,6 @@ static const struct file_operations dcc_sram_fops = {
+ 	.owner		= THIS_MODULE,
+ 	.open		= dcc_sram_open,
+ 	.read		= dcc_sram_read,
+-	.llseek		= no_llseek,
+ };
+ 
+ static int dcc_sram_dev_register(struct dcc_drvdata *drvdata)
+@@ -2142,15 +2141,13 @@ err:
+ 	return ret;
+ }
+ 
+-static int dcc_remove(struct platform_device *pdev)
++static void dcc_remove(struct platform_device *pdev)
+ {
+ 	struct dcc_drvdata *drvdata = platform_get_drvdata(pdev);
+ 
+ 	dcc_sram_dev_exit(drvdata);
+ 
+ 	dcc_config_reset(drvdata);
+-
+-	return 0;
+ }
+ 
+ #if defined(CONFIG_DEEPSLEEP) || defined(CONFIG_HIBERNATION)
+diff --git a/drivers/soc/qcom/dcvs/Kconfig b/drivers/soc/qcom/dcvs/Kconfig
+index 99d25c4073e9b61b60df47809a63ca4e105b20c2..26de8b4271c70a86540f01b68530b85d5069f2fb 100644
+--- a/drivers/soc/qcom/dcvs/Kconfig
++++ b/drivers/soc/qcom/dcvs/Kconfig
+@@ -1,3 +1,4 @@
++
+ # SPDX-License-Identifier: GPL-2.0-only
+ #
+ # QCOM DCVS drivers
+@@ -41,104 +42,3 @@ config QCOM_MEMLAT
+ 	  counters to identify memory latency bound workloads and vote for
+ 	  DCVS HW (memory) frequencies through the QCOM DCVS framework. This
+ 	  driver also configures epss memlat if enabled.
+-
+-config QCOM_BWMON
+-	tristate "QCOM BWMON Driver"
+-	depends on QCOM_DCVS
+-	default n
+-	help
+-	  This enables the QCOM BWMON driver which monitors bandwidth counters
+-	  to identify memory bandwidth bound workloads and vote for DCVS HW
+-	  (memory) frequencies through the QCOM DCVS framework. This driver
+-	  handles voting for DDR and LLCC.
+-
+-config QCOM_BWPROF
+-	tristate "QCOM BWPROF Driver"
+-	depends on ARCH_QCOM
+-	default n
+-	help
+-	  This enables the QCOM BWPROF driver which monitors bandwidth counters
+-	  and provides them to userspace clients at modest time intervals for
+-	  the intention of bandwidth profiling and DDR frequency monitoring. The
+-	  purpose of the driver is to enable the monitoring of the bandwidth usage
+-	  at regular intervals, providing the userspace clients with a detailed
+-	  view of the current state of the system.
+-
+-config QTI_PMU_SCMI_CLIENT
+-	tristate "Qualcomm Technologies Inc. SCMI client driver for PMU"
+-	depends on QTI_SCMI_PMU_PROTOCOL && QCOM_PMU_LIB
+-	default n
+-	help
+-	  SCMI client driver registers itself with SCMI framework for pmu
+-	  vendor protocol.
+-
+-	  This driver delivers the pmu vendor protocol handle to interface
+-	  driver, and interface driver will use this handle to communicate with
+-	  cpucp.
+-
+-config QTI_QCOM_SCMI_CLIENT
+-	tristate "Qualcomm Technologies Inc. SCMI client driver"
+-	depends on QTI_SCMI_VENDOR_PROTOCOL
+-	default n
+-	help
+-	  SCMI client driver registers for Qcom vendor protocol.
+-
+-	  This driver delivers the qcom vendor protocol handle to interface
+-	  driver, and interface driver will use this handle to communicate with
+-	  cpucp.
+-
+-config QTI_C1DCVS_SCMI_CLIENT
+-	tristate "Qualcomm Technologies Inc. SCMI client driver for cpudcvs"
+-	depends on QTI_SCMI_C1DCVS_PROTOCOL
+-	default n
+-	help
+-	  SCMI client driver registers itself with SCMI framework for c1dcvs
+-	  vendor protocol.
+-
+-	  This driver delivers the cpudcvs protocol handle to interface
+-	  driver, and interface driver will use this handle to communicate with
+-	  cpucp.
+-
+-config QTI_C1DCVS_SCMI_V2
+-	tristate "Qualcomm Technologies Inc. SCMI client driver for C1 DCVS"
+-	depends on QTI_SCMI_VENDOR_PROTOCOL
+-	help
+-	  C1 DCVS driver to expose sysfs node to user space and
+-	  register with SCMI framework.
+-
+-	  This driver is used to expose sysfs  interface to communicate
+-	  with cpucp for C1 DCVS based on SCMI consolidation.
+-
+-config QTI_CPUFREQ_STATS_SCMI_V2
+-	tristate "Qualcomm Technologies Inc. SCMI client driver for CPU and L3 cpu freq stats"
+-	depends on QTI_SCMI_VENDOR_PROTOCOL
+-	default n
+-	help
+-	  Driver to expose CPU freq stats debugfs nodes to user space.
+-
+-	  This driver is used to expose debugfs interface to communicate
+-	  with cpucp for CPU freq stats based on SCMI consolidation protocol.
+-	  It is intended to be used by clients to get CPU and L3 residency data.
+-
+-config QTI_CPUFREQ_STATS_SCMI_V3
+-	tristate "Qualcomm Technologies Inc. SCMI client driver for CPU and L3 cpu freq stats"
+-	depends on ARM_SCMI_PROTOCOL
+-	default n
+-	help
+-	  Driver to expose CPU freq stats debugfs nodes to user space.
+-
+-	  This driver is used to expose debugfs interface to communicate
+-	  with cpucp for CPU freq stats based on SCMI perf protocol.
+-	  It is intended to be used by clients to get CPU and L3 residency data.
+-
+-config QTI_DYNPF_SCMI
+-	tristate "Qualcomm Technologies Inc. SCMI client driver for DYNPF"
+-	depends on QTI_SCMI_VENDOR_PROTOCOL
+-	default n
+-	help
+-	  Driver to expose DYNPF configuration APIs to userspace via sysfs.
+-
+-	  This driver gathers DYNPF configuration parameters from sysfs
+-	  userspace and relays them to CPUCP via SCMI communication.
+-	  It is intended to be used by clients familiar with modifying
+-	  the DYNPF settings.
+diff --git a/drivers/soc/qcom/dcvs/Makefile b/drivers/soc/qcom/dcvs/Makefile
+index 547e5c26749d8b074ea2a468a66446342738b497..4d7bad30b434f10c69aa581df30dbc7d4209df0e 100644
+--- a/drivers/soc/qcom/dcvs/Makefile
++++ b/drivers/soc/qcom/dcvs/Makefile
+@@ -1,3 +1,4 @@
++
+ # SPDX-License-Identifier: GPL-2.0-only
+ obj-$(CONFIG_QCOM_PMU_LIB) += qcom-pmu-lib.o
+ qcom-pmu-lib-y := pmu_lib.o
+@@ -5,12 +6,3 @@ obj-$(CONFIG_QCOM_DCVS_FP) += dcvs_fp.o
+ obj-$(CONFIG_QCOM_DCVS) += qcom-dcvs.o
+ qcom-dcvs-y := dcvs.o dcvs_icc.o dcvs_epss.o trace-dcvs.o
+ obj-$(CONFIG_QCOM_MEMLAT) += memlat.o
+-obj-$(CONFIG_QCOM_BWMON) += bwmon.o
+-obj-$(CONFIG_QCOM_BWPROF) += bwprof.o
+-obj-$(CONFIG_QTI_PMU_SCMI_CLIENT) += pmu_scmi.o
+-obj-$(CONFIG_QTI_C1DCVS_SCMI_CLIENT) += c1dcvs_scmi.o
+-obj-$(CONFIG_QTI_QCOM_SCMI_CLIENT) += qcom_scmi_client.o
+-obj-$(CONFIG_QTI_C1DCVS_SCMI_V2) += c1dcvs_scmi_v2.o
+-obj-$(CONFIG_QTI_CPUFREQ_STATS_SCMI_V2) += cpufreq_stats_scmi_v2.o
+-obj-$(CONFIG_QTI_CPUFREQ_STATS_SCMI_V3) += cpufreq_stats_scmi_v3.o
+-obj-$(CONFIG_QTI_DYNPF_SCMI)		+= dynpf_scmi.o
+diff --git a/drivers/soc/qcom/dcvs/dcvs.c b/drivers/soc/qcom/dcvs/dcvs.c
+index 757c37587c55cb5d02ee3e9e0c9ad7bdec0ce92c..1494c83f2f38174049dfa09cf371c4fa03d93393 100644
+--- a/drivers/soc/qcom/dcvs/dcvs.c
++++ b/drivers/soc/qcom/dcvs/dcvs.c
+@@ -20,6 +20,7 @@
+ #include <linux/of_address.h>
+ #include <linux/of_device.h>
+ #include <linux/platform_device.h>
++#include <linux/of_platform.h>
+ #include <soc/qcom/dcvs.h>
+ #include <soc/qcom/of_common.h>
+ #include "dcvs_private.h"
+diff --git a/drivers/soc/qcom/dcvs/memlat.c b/drivers/soc/qcom/dcvs/memlat.c
+index e0c32012b70e3f8d9adba7ed56ac041aa501b1e6..ae7d118ea79de4ccd895d2ff5cb9e3395d2b3115 100644
+--- a/drivers/soc/qcom/dcvs/memlat.c
++++ b/drivers/soc/qcom/dcvs/memlat.c
+@@ -8,6 +8,7 @@
+ 
+ #include <linux/kernel.h>
+ #include <linux/module.h>
++#include <linux/of_platform.h>
+ #include <linux/init.h>
+ #include <linux/io.h>
+ #include <linux/delay.h>
+@@ -27,6 +28,13 @@
+ #include <linux/mutex.h>
+ #include <linux/cpu.h>
+ #include <linux/spinlock.h>
++#ifdef CONFIG_MI_DCVS_ARBI
++#include <linux/lockdep.h>
++#include <linux/mihw_memlat.h>
++#include <linux/percpu.h>
++#include <linux/seqlock.h>
++#include <linux/timekeeping.h>
++#endif
+ #include <trace/hooks/sched.h>
+ #include <soc/qcom/dcvs.h>
+ #include <soc/qcom/pmu_lib.h>
+@@ -827,6 +835,136 @@ out:
+ 	return mem_khz;
+ }
+ 
++#ifdef CONFIG_MI_DCVS_ARBI
++/*
++ * The hrtimer already holds all ctrs_lock instances with IRQs off. Serialize
++ * the complete sweep, not individual counters. Readers never take one of
++ * those locks or follow a devm allocation across probe failure/unbind.
++ */
++static seqcount_t mi_seq = SEQCNT_ZERO(mi_seq);
++
++struct mi_window {
++	struct mi_memlat_cpu_stats pair;
++	u64 timestamp;
++	u64 lifetime;
++	bool valid;
++};
++
++static DEFINE_PER_CPU(struct mi_window, mi_windows);
++
++static void mi_publish(unsigned int cpu, struct cpu_stats *stats, s64 us, u64 now)
++{
++	struct mi_window *w = &per_cpu(mi_windows, cpu);
++	struct mi_memlat_cpu_stats *p = &w->pair;
++	struct memlat_group *ddr = memlat_data->groups[DCVS_DDR];
++	const struct cpu_ctrs *d = &stats->delta;
++	u64 cycles = d->common_ctrs[CYC_IDX];
++	u64 stalls = d->common_ctrs[BE_STALL_IDX];
++	u64 lifetime = 2ULL * READ_ONCE(memlat_data->sample_ms) * NSEC_PER_MSEC;
++	bool has_be = !!memlat_data->common_ev_ids[BE_STALL_IDX];
++
++	lockdep_assert_held(&stats->ctrs_lock);
++	if (!ddr || !ddr->grp_ev_ids[MISS_IDX] ||
++	    !memlat_data->common_ev_ids[INST_IDX] ||
++	    !memlat_data->common_ev_ids[CYC_IDX] || !cpu_online(cpu) ||
++	    stats->idle_sample || us <= 0 || us > lifetime / NSEC_PER_USEC ||
++	    !cycles || cycles / (u64)us > U32_MAX ||
++	    (has_be && (stalls > cycles || stats->curr.common_ctrs[BE_STALL_IDX] <
++				       stats->prev.common_ctrs[BE_STALL_IDX])) ||
++	    stats->curr.common_ctrs[INST_IDX] < stats->prev.common_ctrs[INST_IDX] ||
++	    stats->curr.common_ctrs[CYC_IDX] < stats->prev.common_ctrs[CYC_IDX] ||
++	    stats->curr.grp_ctrs[DCVS_DDR][MISS_IDX] <
++		    stats->prev.grp_ctrs[DCVS_DDR][MISS_IDX] ||
++	    (ddr->grp_ev_ids[WB_IDX] && stats->curr.grp_ctrs[DCVS_DDR][WB_IDX] <
++		    stats->prev.grp_ctrs[DCVS_DDR][WB_IDX])) {
++		w->valid = false;
++		w->timestamp = 0;
++		return;
++	}
++
++	w->valid = w->timestamp && now > w->timestamp &&
++		   now - w->timestamp <= lifetime && w->lifetime == lifetime;
++	w->timestamp = now;
++	w->lifetime = lifetime;
++	p->previous = p->latest;
++	p->has_stalls = has_be;
++	p->has_writebacks = !!ddr->grp_ev_ids[WB_IDX];
++	p->active_mhz = has_be ? (cycles - stalls) / (u64)us : 0;
++	p->latest.instructions = d->common_ctrs[INST_IDX];
++	p->latest.ddr_misses = d->grp_ctrs[DCVS_DDR][MISS_IDX];
++	p->latest.backend_stalls = has_be ? stalls : 0;
++	p->latest.ddr_writebacks = p->has_writebacks ?
++			d->grp_ctrs[DCVS_DDR][WB_IDX] : 0;
++}
++
++int memlat_get_mi_cpu_stats(unsigned int cpu, struct mi_memlat_cpu_stats *out)
++{
++	struct mi_window local;
++	unsigned int seq;
++
++	if (!out || cpu >= nr_cpu_ids || !cpu_possible(cpu))
++		return -EINVAL;
++	if (!cpu_online(cpu))
++		return -ENODEV;
++
++	/* One bounded attempt. Do not spin waiting for the timer. */
++	seq = raw_seqcount_begin(&mi_seq);
++	local = per_cpu(mi_windows, cpu);
++	if (read_seqcount_retry(&mi_seq, seq))
++		return -EAGAIN;
++	if (!local.valid || ktime_get_boottime_ns() - local.timestamp > local.lifetime)
++		return -ENODATA;
++
++	*out = local.pair;
++	return 0;
++}
++EXPORT_SYMBOL_GPL(memlat_get_mi_cpu_stats);
++
++/* Preserve Qualcomm's selected CPU, clamp the change to one valid map row. */
++static u32 mi_ddr_vote(struct memlat_mon *mon, unsigned int cpu, u32 mhz,
++		       u32 original, unsigned int seq)
++{
++	const struct cpufreq_memfreq_map *map = mon->freq_map;
++	struct mi_memlat_cpu_stats stats;
++	u32 count = mon->freq_map_len, i, base = 0, idx = 0;
++	u32 adjusted = mhz;
++	int step;
++
++	if (mon->memlat_grp->hw_type != DCVS_DDR || mon->is_compute ||
++	    !mhz || !original || !map || count < 2 ||
++	    memlat_get_mi_cpu_stats(cpu, &stats) || read_seqcount_retry(&mi_seq, seq))
++		return original;
++
++	step = mi_dcvs_arbi_step(&stats, &adjusted);
++	if (!step && adjusted == mhz)
++		return original;
++
++	for (i = 0; i < count; i++) {
++		if (!map[i].cpufreq_mhz || !map[i].memfreq_khz ||
++		    (i && (map[i].cpufreq_mhz <= map[i - 1].cpufreq_mhz ||
++			   map[i].memfreq_khz < map[i - 1].memfreq_khz)))
++			return original;
++		if (i + 1 < count) {
++			if (map[i].cpufreq_mhz < mhz)
++				base++;
++			if (map[i].cpufreq_mhz < adjusted)
++				idx++;
++		}
++	}
++	if (map[base].memfreq_khz != original)
++		return original;
++	if (step > 0 && idx + 1 < count)
++		idx++;
++	else if (step < 0 && idx)
++		idx--;
++	if (base && idx < base - 1)
++		idx = base - 1;
++	if (idx > base + 1)
++		idx = base + 1;
++	return map[idx].memfreq_khz;
++}
++#endif
++
+ static void calculate_sampling_stats(void)
+ {
+ 	int i, grp, cpu, level = 0;
+@@ -836,6 +974,9 @@ static void calculate_sampling_stats(void)
+ 	struct memlat_group *memlat_grp;
+ 	ktime_t now = ktime_get();
+ 	s64 delta_us, update_us;
++#ifdef CONFIG_MI_DCVS_ARBI
++	u64 mi_now;
++#endif
+ 
+ 	update_us = ktime_us_delta(now, memlat_data->last_update_ts);
+ 	memlat_data->last_update_ts = now;
+@@ -850,6 +991,10 @@ static void calculate_sampling_stats(void)
+ 		level++;
+ 	}
+ 
++#ifdef CONFIG_MI_DCVS_ARBI
++	mi_now = ktime_get_boottime_ns();
++	write_seqcount_begin(&mi_seq);
++#endif
+ 	for_each_possible_cpu(cpu) {
+ 		stats = per_cpu(sampling_stats, cpu);
+ 		delta = &stats->delta;
+@@ -924,8 +1069,14 @@ static void calculate_sampling_stats(void)
+ 					stats->fe_stall_pct);
+ 
+ 		}
++#ifdef CONFIG_MI_DCVS_ARBI
++		mi_publish(cpu, stats, delta_us, mi_now);
++#endif
+ 		memcpy(&stats->prev, &stats->curr, sizeof(stats->curr));
+ 	}
++#ifdef CONFIG_MI_DCVS_ARBI
++	write_seqcount_end(&mi_seq);
++#endif
+ 
+ 	for_each_possible_cpu(cpu) {
+ 		stats = per_cpu(sampling_stats, cpu);
+@@ -972,6 +1123,9 @@ static void calculate_mon_sampling_freq(struct memlat_mon *mon)
+ 	u32 max_memfreq, max_cpufreq = 0;
+ 	u32 max_cpufreq_scaled = 0, ipm_diff;
+ 	u32 hw = mon->memlat_grp->hw_type;
++#ifdef CONFIG_MI_DCVS_ARBI
++	unsigned int mi_start = raw_seqcount_begin(&mi_seq);
++#endif
+ 
+ 	if (hw >= NUM_DCVS_HW_TYPES)
+ 		return;
+@@ -1001,6 +1155,9 @@ static void calculate_mon_sampling_freq(struct memlat_mon *mon)
+ 	}
+ 
+ 	max_memfreq = cpufreq_to_memfreq(mon, max_cpufreq);
++#ifdef CONFIG_MI_DCVS_ARBI
++	max_memfreq = mi_ddr_vote(mon, max_cpu, max_cpufreq, max_memfreq, mi_start);
++#endif
+ 	max_memfreq = max(max_memfreq, mon->min_freq);
+ 	max_memfreq = min(max_memfreq, mon->max_freq);
+ 
+@@ -1349,8 +1506,8 @@ static int memlat_sampling_init(void)
+ 	}
+ 	INIT_WORK(&memlat_data->work, &memlat_update_work);
+ 
+-	hrtimer_init(&memlat_data->timer, CLOCK_MONOTONIC, HRTIMER_MODE_REL);
+-	memlat_data->timer.function = memlat_hrtimer_handler;
++	hrtimer_setup(&memlat_data->timer, memlat_hrtimer_handler,
++		      CLOCK_MONOTONIC, HRTIMER_MODE_REL);
+ 
+ 	register_trace_android_vh_scheduler_tick(memlat_sched_tick_cb, NULL);
+ 	register_trace_android_vh_jiffies_update(memlat_jiffies_update_cb, NULL);
+diff --git a/drivers/soc/qcom/dcvs/pmu_lib.c b/drivers/soc/qcom/dcvs/pmu_lib.c
+index a342cf7c2c5b7a2eebb36b0fe5dc90b4930cec70..a0db913cfa889bd59ab82045f9cb04fb24f6ef46 100644
+--- a/drivers/soc/qcom/dcvs/pmu_lib.c
++++ b/drivers/soc/qcom/dcvs/pmu_lib.c
+@@ -318,7 +318,7 @@ static int __qcom_pmu_read(int cpu, u32 event_id, u64 *pmu_data, bool local)
+ 	return 0;
+ }
+ 
+-int __qcom_pmu_read_all(int cpu, struct qcom_pmu_data *data, bool local)
++static int __qcom_pmu_read_all(int cpu, struct qcom_pmu_data *data, bool local)
+ {
+ 	struct cpu_data *cpu_data;
+ 	struct event_data *event;
+@@ -1246,12 +1246,10 @@ skip_pmu:
+ 	return ret;
+ }
+ 
+-static int qcom_pmu_driver_remove(struct platform_device *pdev)
++static void qcom_pmu_driver_remove(struct platform_device *pdev)
+ {
+ 	qcom_pmu_inited = false;
+ 	delete_events();
+-
+-	return 0;
+ }
+ 
+ static const struct of_device_id pmu_match_table[] = {
+diff --git a/drivers/soc/qcom/dcvs/trace-dcvs.h b/drivers/soc/qcom/dcvs/trace-dcvs.h
+index 2c5f1670550ddf2daeeec0c7a60cfd2f8a61ba96..288ae405934c171024a2ee6a1dab8e7942170da2 100644
+--- a/drivers/soc/qcom/dcvs/trace-dcvs.h
++++ b/drivers/soc/qcom/dcvs/trace-dcvs.h
+@@ -33,7 +33,7 @@ TRACE_EVENT(qcom_dcvs_update,
+ 	),
+ 
+ 	TP_fast_assign(
+-		__assign_str(name, name);
++		__assign_str(name);
+ 		__entry->hw = hw;
+ 		__entry->path = path;
+ 		__entry->ib = ib;
+@@ -106,7 +106,7 @@ TRACE_EVENT(memlat_dev_meas,
+ 	),
+ 
+ 	TP_fast_assign(
+-		__assign_str(name, name);
++		__assign_str(name);
+ 		__entry->dev_id = dev_id;
+ 		__entry->inst = inst;
+ 		__entry->mem = mem;
+@@ -146,7 +146,7 @@ TRACE_EVENT(memlat_dev_update,
+ 	),
+ 
+ 	TP_fast_assign(
+-		__assign_str(name, name);
++		__assign_str(name);
+ 		__entry->dev_id = dev_id;
+ 		__entry->inst = inst;
+ 		__entry->mem = mem;
+@@ -178,7 +178,7 @@ TRACE_EVENT(bw_hwmon_meas,
+ 	),
+ 
+ 	TP_fast_assign(
+-		__assign_str(name, name);
++		__assign_str(name);
+ 		__entry->mbps = mbps;
+ 		__entry->us = us;
+ 		__entry->wake = wake;
+@@ -207,7 +207,7 @@ TRACE_EVENT(bw_hwmon_update,
+ 	),
+ 
+ 	TP_fast_assign(
+-		__assign_str(name, name);
++		__assign_str(name);
+ 		__entry->mbps = mbps;
+ 		__entry->freq = freq;
+ 		__entry->up_thres = up_thres;
+@@ -241,7 +241,7 @@ TRACE_EVENT(bw_hwmon_debug,
+ 	),
+ 
+ 	TP_fast_assign(
+-		__assign_str(name, name);
++		__assign_str(name);
+ 		__entry->mbps = mbps;
+ 		__entry->zone = zone;
+ 		__entry->hist_max = hist_max;
+@@ -277,8 +277,8 @@ TRACE_EVENT(bwprof_last_sample,
+ 	),
+ 
+ 	TP_fast_assign(
+-		__assign_str(name, name);
+-		__assign_str(client, client);
++		__assign_str(name);
++		__assign_str(client);
+ 		__entry->ts = ts;
+ 		__entry->meas_mbps = meas_mbps;
+ 		__entry->max_mbps = max_mbps;
+diff --git a/drivers/soc/qcom/debug_symbol.c b/drivers/soc/qcom/debug_symbol.c
+index ea12ee17b44a3fd506a159bb7f96d58973b6c9b2..a3280ad1f029b285c56edf6ef1671b36f74a6e50 100644
+--- a/drivers/soc/qcom/debug_symbol.c
++++ b/drivers/soc/qcom/debug_symbol.c
+@@ -30,7 +30,6 @@
+ #include "../../android/debug_kinfo.h"
+ 
+ struct debug_symbol_data {
+-	const unsigned long *addresses;
+ 	const int *offsets;
+ 	const u8 *names;
+ 	unsigned int num_syms;
+@@ -83,9 +82,7 @@ bool debug_symbol_available(void)
+ 		return false;
+ 	}
+ 
+-	if (!debug_symbol.addresses) {
+-		debug_symbol.addresses = (unsigned long *)
+-						__phys_to_kimg(kinfo->_addresses_pa);
++	if (!debug_symbol.offsets) {
+ 		debug_symbol.offsets = (int *)
+ 						__phys_to_kimg(kinfo->_offsets_pa);
+ 		debug_symbol.names = (u8 *)
+@@ -155,16 +152,7 @@ tail:
+ /* In line with kallsyms_sym_address from kernel/kallsyms.c */
+ static unsigned long debug_symbol_sym_address(int idx)
+ {
+-	if (!IS_ENABLED(CONFIG_KALLSYMS_BASE_RELATIVE))
+-		return debug_symbol.addresses[idx];
+-
+-	if (!IS_ENABLED(CONFIG_KALLSYMS_ABSOLUTE_PERCPU))
+-		return debug_symbol.relative_base + (u32)debug_symbol.offsets[idx];
+-
+-	if (debug_symbol.offsets[idx] >= 0)
+-		return debug_symbol.offsets[idx];
+-
+-	return debug_symbol.relative_base - 1 - debug_symbol.offsets[idx];
++	return debug_symbol.relative_base + (u32)debug_symbol.offsets[idx];
+ }
+ 
+ /* In line with cleanup_symbol_name from kernel/kallsyms.c */
+diff --git a/drivers/soc/qcom/eud.c b/drivers/soc/qcom/eud.c
+index fd172004348c8eef05fd4dc6c23afbc3d554f869..635f1c53ad8dbecad329182f94bec32812ca2a10 100644
+--- a/drivers/soc/qcom/eud.c
++++ b/drivers/soc/qcom/eud.c
+@@ -561,7 +561,8 @@ static void eud_uart_rx(struct eud_chip *chip)
+ static void eud_uart_tx(struct eud_chip *chip)
+ {
+ 	struct uart_port *port = &chip->port;
+-	struct circ_buf *xmit = &port->state->xmit;
++	struct tty_port *tport = &port->state->port;
++	u8 ch;
+ 	unsigned int len;
+ 	u32 reg;
+ 
+@@ -573,15 +574,13 @@ static void eud_uart_tx(struct eud_chip *chip)
+ 	}
+ 	/* Write to Tx Len & Data registers */
+ 	spin_lock(&port->lock);
+-	len = uart_circ_chars_pending(xmit);
++	len = kfifo_len(&tport->xmit_fifo);
+ 	if (len > 0) {
+ 		if (len > port->fifosize)
+ 			len = port->fifosize;
+-		while (len--) {
+-			writel_relaxed(xmit->buf[xmit->tail],
++		while (len-- && uart_fifo_get(port, &ch)) {
++			writel_relaxed(ch,
+ 			       port->membase + EUD_REG_COM_TX_DAT);
+-			xmit->tail = (xmit->tail + 1) & (UART_XMIT_SIZE - 1);
+-			port->icount.tx++;
+ 		}
+ 	}
+ 	spin_unlock(&port->lock);
+@@ -863,7 +862,7 @@ error:
+ 	return ret;
+ }
+ 
+-static int msm_eud_remove(struct platform_device *pdev)
++static void msm_eud_remove(struct platform_device *pdev)
+ {
+ 	struct eud_chip *chip = platform_get_drvdata(pdev);
+ 	struct uart_port *port = &chip->port;
+@@ -875,8 +874,6 @@ static int msm_eud_remove(struct platform_device *pdev)
+ 	device_init_wakeup(chip->dev, false);
+ 	if (chip->need_phy_clk_vote)
+ 		clk_disable_unprepare(chip->eud_ahb2phy_clk);
+-
+-	return 0;
+ }
+ 
+ static const struct of_device_id msm_eud_dt_match[] = {
+diff --git a/drivers/soc/qcom/glink_probe.c b/drivers/soc/qcom/glink_probe.c
+index b38222263b0db84accb88907be7ab51b5b553fd0..b0af6d6d814a36fbf93463b394d67db8bba4e21b 100644
+--- a/drivers/soc/qcom/glink_probe.c
++++ b/drivers/soc/qcom/glink_probe.c
+@@ -176,7 +176,7 @@ static int glink_probe(struct platform_device *pdev)
+ 	return 0;
+ }
+ 
+-static int glink_remove(struct platform_device *pdev)
++static void glink_remove(struct platform_device *pdev)
+ {
+ 	struct device_node *pn = pdev->dev.of_node;
+ 	struct device_node *cn;
+@@ -189,7 +189,6 @@ static int glink_remove(struct platform_device *pdev)
+ 			list_del(&einfo->list);
+ 		}
+ 	}
+-	return 0;
+ }
+ 
+ static const struct of_device_id glink_match_table[] = {
+diff --git a/drivers/soc/qcom/ice.c b/drivers/soc/qcom/ice.c
+index f81f56f26dc522ae750db77070e0e06edd979014..2e079ace9d7c79e4e8f91d6d7bbf1093bc5004c2 100644
+--- a/drivers/soc/qcom/ice.c
++++ b/drivers/soc/qcom/ice.c
+@@ -17,6 +17,7 @@
+ #include <linux/of_platform.h>
+ #include <linux/platform_device.h>
+ #include <linux/xarray.h>
++#include <linux/tme_hwkm_master.h>
+ 
+ #include <linux/firmware/qcom/qcom_scm.h>
+ 
+@@ -60,6 +61,13 @@ union crypto_cfg {
+ /* QCOM ICE HWKM (Hardware Key Manager) registers */
+ 
+ #define HWKM_OFFSET				0x8000
++#define HWKM_VERSION				(HWKM_OFFSET + 0x0000)
++#define HWKM_V2_0				0x02000000
++#define HWKM_V2_1				0x02010000
++#define HWKM_TPKEY_CTL				(HWKM_OFFSET + 0x101c)
++#define HWKM_TPKEY_STATUS			(HWKM_OFFSET + 0x1020)
++#define HWKM_TPKEY_EN				BIT(8)
++#define HWKM_TPKEY_RECEIVE			0x18c
+ 
+ #define QCOM_ICE_REG_HWKM_TZ_KM_CTL		(HWKM_OFFSET + 0x1000)
+ #define QCOM_ICE_HWKM_DISABLE_CRC_CHECKS_VAL	(BIT(1) | BIT(2))
+@@ -98,6 +106,9 @@ struct qcom_ice {
+ 	struct clk *core_clk;
+ 	struct clk *iface_clk;
+ 	bool use_hwkm;
++	bool wrapped_v0;
++	bool key_management;
++	struct mutex tpkey_lock;
+ 	bool hwkm_init_complete;
+ };
+ 
+@@ -131,6 +142,19 @@ static bool qcom_ice_check_supported(struct qcom_ice *ice)
+ 		return false;
+ 	}
+ 
++	/* Waipio uses KeyMint-provisioned wrapped blobs. ES 0x08..0x0a
++	 * are optional and must not decide whether existing keys can load.
++	 */
++	if (ice->wrapped_v0) {
++		if (major == 3 && (minor < 2 || (minor == 2 && !step)))
++			return false;
++		ice->use_hwkm = true;
++		ice->key_management = qcom_scm_has_wrapped_key_support();
++		dev_info(dev, "HWKM wrappedkey_v0, extended key management %s\n",
++			 ice->key_management ? "available" : "unavailable");
++		return true;
++	}
++
+ 	/*
+ 	 * Check for HWKM support and decide whether to use it or not.  ICE
+ 	 * v3.2.1 and later have HWKM v2.  ICE v3.2.0 has HWKM v1.  Earlier ICE
+@@ -152,6 +176,7 @@ static bool qcom_ice_check_supported(struct qcom_ice *ice)
+ 		if (qcom_ice_use_wrapped_keys) {
+ 			dev_info(dev, "Using HWKM. Supporting wrapped keys only.\n");
+ 			ice->use_hwkm = true;
++			ice->key_management = true;
+ 		} else {
+ 			dev_info(dev, "Not using HWKM. Supporting raw keys only.\n");
+ 		}
+@@ -220,6 +245,8 @@ static int qcom_ice_wait_bist_status(struct qcom_ice *ice)
+ 	     QCOM_ICE_HWKM_CRYPTO_BIST_DONE_V2 |
+ 	     QCOM_ICE_HWKM_BIST_DONE_V2)) {
+ 		dev_err(ice->dev, "HWKM self-test error!\n");
++		if (ice->wrapped_v0)
++			return -EIO;
+ 		/*
+ 		 * Too late to revoke use_hwkm here, as it was already
+ 		 * propagated up the stack into the crypto capabilities.
+@@ -264,15 +291,25 @@ static void qcom_ice_hwkm_init(struct qcom_ice *ice)
+ 	/* Clear the HWKM response FIFO. */
+ 	qcom_ice_writel(ice, QCOM_ICE_HWKM_RSP_FIFO_CLEAR_VAL,
+ 			QCOM_ICE_REG_HWKM_BANK0_BANKN_IRQ_STATUS);
+-	ice->hwkm_init_complete = true;
++}
++
++static int qcom_ice_start(struct qcom_ice *ice)
++{
++	int ret;
++
++	ice->hwkm_init_complete = false;
++	qcom_ice_hwkm_init(ice);
++	ret = qcom_ice_wait_bist_status(ice);
++	if (!ret && ice->use_hwkm)
++		ice->hwkm_init_complete = true;
++	return ret;
+ }
+ 
+ int qcom_ice_enable(struct qcom_ice *ice)
+ {
+ 	qcom_ice_low_power_mode_enable(ice);
+ 	qcom_ice_optimization_enable(ice);
+-	qcom_ice_hwkm_init(ice);
+-	return qcom_ice_wait_bist_status(ice);
++	return qcom_ice_start(ice);
+ }
+ EXPORT_SYMBOL_GPL(qcom_ice_enable);
+ 
+@@ -290,10 +327,13 @@ int qcom_ice_resume(struct qcom_ice *ice)
+ 	err = clk_prepare_enable(ice->iface_clk);
+ 	if (err) {
+ 		dev_err(dev, "Failed to enable iface clock: %d\n", err);
++		clk_disable_unprepare(ice->core_clk);
+ 		return err;
+ 	}
+-	qcom_ice_hwkm_init(ice);
+-	return qcom_ice_wait_bist_status(ice);
++	err = qcom_ice_start(ice);
++	if (err)
++		qcom_ice_suspend(ice);
++	return err;
+ }
+ EXPORT_SYMBOL_GPL(qcom_ice_resume);
+ 
+@@ -309,9 +349,51 @@ EXPORT_SYMBOL_GPL(qcom_ice_suspend);
+ 
+ static unsigned int translate_hwkm_slot(struct qcom_ice *ice, unsigned int slot)
+ {
++	/* Waipio HWKM 2.0 reserves the first ten slots. */
++	if (ice->wrapped_v0) {
++		u32 version = qcom_ice_readl(ice, HWKM_VERSION);
++
++		if (version >= HWKM_V2_0 && version < HWKM_V2_1)
++			return slot * 2 + 10;
++	}
+ 	return slot * 2;
+ }
+ 
++static int qcom_ice_v0_transport(struct qcom_ice *ice)
++{
++	struct tme_ext_err_info info = {};
++	int retries = 0;
++	int ret;
++	u32 val;
++
++	if (!IS_REACHABLE(CONFIG_MSM_TMECOM_QMP))
++		return -ENODEV;
++
++	/* Several UFS keyslots can need the same transport key after reset. */
++	guard(mutex)(&ice->tpkey_lock);
++	if ((qcom_ice_readl(ice, HWKM_TPKEY_STATUS) >> 8) == 1)
++		return 0;
++
++	val = qcom_ice_readl(ice, HWKM_TPKEY_CTL);
++	qcom_ice_writel(ice, val & ~HWKM_TPKEY_EN, HWKM_TPKEY_CTL);
++	wmb();
++	qcom_ice_writel(ice, HWKM_TPKEY_RECEIVE, HWKM_TPKEY_CTL);
++	wmb();
++	ret = tme_hwkm_master_broadcast_transportkey(&info);
++	while ((ret == -ENODEV || ret == -EAGAIN) && retries++ < 1000) {
++		usleep_range(8000, 12000);
++		ret = tme_hwkm_master_broadcast_transportkey(&info);
++	}
++	val = qcom_ice_readl(ice, HWKM_TPKEY_CTL);
++	qcom_ice_writel(ice, val & ~HWKM_TPKEY_EN, HWKM_TPKEY_CTL);
++	wmb();
++	if (ret)
++		return ret;
++	if ((qcom_ice_readl(ice, HWKM_TPKEY_STATUS) >> 8) != 1)
++		return -EIO;
++	return 0;
++}
++
+ static int qcom_ice_program_wrapped_key(struct qcom_ice *ice, unsigned int slot,
+ 					const struct blk_crypto_key *bkey)
+ {
+@@ -332,15 +414,25 @@ static int qcom_ice_program_wrapped_key(struct qcom_ice *ice, unsigned int slot,
+ 		return -EINVAL;
+ 	}
+ 
++	if (ice->wrapped_v0) {
++		err = qcom_ice_v0_transport(ice);
++		if (err)
++			return err;
++	}
++
+ 	/* Clear CFGE before programming the key. */
+ 	qcom_ice_writel(ice, 0x0, QCOM_ICE_REG_CRYPTOCFG(slot));
+ 
+ 	/* Call into TrustZone to program the wrapped key using HWKM. */
+-	err = qcom_scm_ice_set_key(translate_hwkm_slot(ice, slot), bkey->bytes,
+-				   bkey->size, cfg.capidx, cfg.dusize);
++	if (IS_ENABLED(CONFIG_ARCH_WAIPIO) && ice->wrapped_v0)
++		err = qcom_scm_ice_v0_program(translate_hwkm_slot(ice, slot),
++					      bkey->bytes, bkey->size);
++	else
++		err = qcom_scm_ice_set_key(translate_hwkm_slot(ice, slot),
++					   bkey->bytes, bkey->size, cfg.capidx, cfg.dusize);
+ 	if (err) {
+ 		dev_err_ratelimited(dev,
+-				    "qcom_scm_ice_set_key failed; err=%d, slot=%u\n",
++				    "ICE wrapped key programming failed; err=%d, slot=%u\n",
+ 				    err, slot);
+ 		return err;
+ 	}
+@@ -400,6 +492,12 @@ EXPORT_SYMBOL_GPL(qcom_ice_program_key);
+ 
+ int qcom_ice_evict_key(struct qcom_ice *ice, int slot)
+ {
++	if (IS_ENABLED(CONFIG_ARCH_WAIPIO) && ice->wrapped_v0) {
++		/* HWKM reset zeroizes all slots before the first initialization. */
++		if (!ice->hwkm_init_complete)
++			return 0;
++		return qcom_scm_ice_v0_clear(translate_hwkm_slot(ice, slot));
++	}
+ 	if (ice->hwkm_init_complete)
+ 		slot = translate_hwkm_slot(ice, slot);
+ 	return qcom_scm_ice_invalidate_key(slot);
+@@ -422,6 +520,12 @@ enum blk_crypto_key_type qcom_ice_get_supported_key_type(struct qcom_ice *ice)
+ }
+ EXPORT_SYMBOL_GPL(qcom_ice_get_supported_key_type);
+ 
++bool qcom_ice_has_key_management(struct qcom_ice *ice)
++{
++	return ice->key_management;
++}
++EXPORT_SYMBOL_GPL(qcom_ice_has_key_management);
++
+ /**
+  * qcom_ice_derive_sw_secret() - Derive software secret from wrapped key
+  * @ice: ICE driver data
+@@ -439,9 +543,13 @@ int qcom_ice_derive_sw_secret(struct qcom_ice *ice,
+ 			      const u8 *eph_key, size_t eph_key_size,
+ 			      u8 sw_secret[BLK_CRYPTO_SW_SECRET_SIZE])
+ {
+-	int err = qcom_scm_derive_sw_secret(eph_key, eph_key_size,
+-					    sw_secret,
+-					    BLK_CRYPTO_SW_SECRET_SIZE);
++	int err;
++
++	if (IS_ENABLED(CONFIG_ARCH_WAIPIO) && ice->wrapped_v0)
++		return qcom_scm_ice_v0_derive(eph_key, eph_key_size, sw_secret);
++
++	err = qcom_scm_derive_sw_secret(eph_key, eph_key_size, sw_secret,
++					BLK_CRYPTO_SW_SECRET_SIZE);
+ 	if (err == -EIO || err == -EINVAL)
+ 		err = -EBADMSG; /* probably invalid key */
+ 	return err;
+@@ -462,6 +570,8 @@ int qcom_ice_generate_key(struct qcom_ice *ice,
+ {
+ 	int err;
+ 
++	if (!ice->key_management)
++		return -EOPNOTSUPP;
+ 	err = qcom_scm_generate_ice_key(lt_key, QCOM_ICE_HWKM_WRAPPED_KEY_SIZE);
+ 	if (err)
+ 		return err;
+@@ -488,6 +598,8 @@ int qcom_ice_prepare_key(struct qcom_ice *ice,
+ {
+ 	int err;
+ 
++	if (!ice->key_management)
++		return -EOPNOTSUPP;
+ 	err = qcom_scm_prepare_ice_key(lt_key, lt_key_size,
+ 				       eph_key, QCOM_ICE_HWKM_WRAPPED_KEY_SIZE);
+ 	if (err == -EIO || err == -EINVAL)
+@@ -516,6 +628,8 @@ int qcom_ice_import_key(struct qcom_ice *ice,
+ {
+ 	int err;
+ 
++	if (!ice->key_management)
++		return -EOPNOTSUPP;
+ 	err = qcom_scm_import_ice_key(raw_key, raw_key_size,
+ 				      lt_key, QCOM_ICE_HWKM_WRAPPED_KEY_SIZE);
+ 	if (err)
+@@ -529,11 +643,20 @@ static struct qcom_ice *qcom_ice_create(struct device *dev,
+ 					void __iomem *base)
+ {
+ 	struct qcom_ice *engine;
++	bool v0 = IS_ENABLED(CONFIG_ARCH_WAIPIO) &&
++		  of_property_read_bool(dev->of_node, "qcom,ice-use-hwkm");
++	int ret;
+ 
+ 	if (!qcom_scm_is_available())
+ 		return ERR_PTR(-EPROBE_DEFER);
+ 
+-	if (!qcom_scm_ice_available()) {
++	if (IS_ENABLED(CONFIG_ARCH_WAIPIO) && v0) {
++		if (!IS_REACHABLE(CONFIG_MSM_TMECOM_QMP))
++			return ERR_PTR(-ENODEV);
++		ret = qcom_scm_ice_v0_check();
++		if (ret)
++			return ERR_PTR(dev_err_probe(dev, ret, "wrappedkey_v0 unavailable\n"));
++	} else if (!qcom_scm_ice_available()) {
+ 		dev_warn(dev, "ICE SCM interface not found\n");
+ 		return NULL;
+ 	}
+@@ -544,6 +667,8 @@ static struct qcom_ice *qcom_ice_create(struct device *dev,
+ 
+ 	engine->dev = dev;
+ 	engine->base = base;
++	engine->wrapped_v0 = v0;
++	mutex_init(&engine->tpkey_lock);
+ 
+ 	/*
+ 	 * Legacy DT binding uses different clk names for each consumer,
+@@ -553,6 +678,8 @@ static struct qcom_ice *qcom_ice_create(struct device *dev,
+ 	 * supports.
+ 	 */
+ 	engine->core_clk = devm_clk_get_optional_enabled(dev, "ice_core_clk");
++	if (!engine->core_clk)
++		engine->core_clk = devm_clk_get_optional_enabled(dev, "core_clk_ice");
+ 	if (!engine->core_clk)
+ 		engine->core_clk = devm_clk_get_optional_enabled(dev, "ice");
+ 	if (!engine->core_clk)
+@@ -567,7 +694,7 @@ static struct qcom_ice *qcom_ice_create(struct device *dev,
+ 		return ERR_CAST(engine->iface_clk);
+ 
+ 	if (!qcom_ice_check_supported(engine))
+-		return ERR_PTR(-EOPNOTSUPP);
++		return ERR_PTR(v0 ? -ENODEV : -EOPNOTSUPP);
+ 
+ 	dev_dbg(dev, "Registered Qualcomm Inline Crypto Engine\n");
+ 
+diff --git a/drivers/soc/qcom/llcc-qcom.c b/drivers/soc/qcom/llcc-qcom.c
+index d5ce09d6115f02823dfd47ce240473132f09defc..4159c2e1b3bd94571c8faef136d4c34708e07423 100644
+--- a/drivers/soc/qcom/llcc-qcom.c
++++ b/drivers/soc/qcom/llcc-qcom.c
+@@ -2034,6 +2034,91 @@ static const struct llcc_slice_config sm8350_data[] =  {
+ 	},
+ };
+ 
++static const struct llcc_slice_config ukee_data[] = {
++	{
++		.usecase_id = LLCC_CPUSS,
++		.slice_id = 1,
++		.max_cap = 1792,
++		.priority = 0,
++		.bonus_ways = 0xFF,
++		.retain_on_pc = true,
++		.activate_on_init = true,
++	}, {
++		.usecase_id = LLCC_VIDSC0,
++		.slice_id = 2,
++		.max_cap = 512,
++		.priority = 3,
++		.fixed_size = true,
++		.bonus_ways = 0xFF,
++		.retain_on_pc = true,
++	}, {
++		.usecase_id = LLCC_MDMHPGRW,
++		.slice_id = 7,
++		.max_cap = 512,
++		.priority = 3,
++		.fixed_size = true,
++		.bonus_ways = 0xFF,
++		.retain_on_pc = true,
++	}, {
++		.usecase_id = LLCC_GPUHTW,
++		.slice_id = 11,
++		.max_cap = 256,
++		.priority = 1,
++		.fixed_size = true,
++		.bonus_ways = 0xFF,
++		.retain_on_pc = true,
++	}, {
++		.usecase_id = LLCC_GPU,
++		.slice_id = 12,
++		.max_cap = 1024,
++		.priority = 1,
++		.fixed_size = true,
++		.bonus_ways = 0xFF,
++		.retain_on_pc = true,
++		.write_scid_en = true,
++	}, {
++		.usecase_id = LLCC_MMUHWT,
++		.slice_id = 13,
++		.max_cap = 256,
++		.priority = 1,
++		.fixed_size = true,
++		.bonus_ways = 0xFF,
++		.activate_on_init = true,
++	}, {
++		.usecase_id = LLCC_DISP,
++		.slice_id = 16,
++		.max_cap = 2048,
++		.priority = 1,
++		.fixed_size = true,
++		.bonus_ways = 0xFF,
++		.retain_on_pc = true,
++	}, {
++		.usecase_id = LLCC_MDMPNG,
++		.slice_id = 21,
++		.max_cap = 1024,
++		.priority = 0,
++		.fixed_size = true,
++		.bonus_ways = 0xF0,
++		.retain_on_pc = true,
++	}, {
++		.usecase_id = LLCC_MODPE,
++		.slice_id = 29,
++		.max_cap = 64,
++		.priority = 1,
++		.fixed_size = true,
++		.bonus_ways = 0xF0,
++		.retain_on_pc = true,
++	}, {
++		.usecase_id = LLCC_WRCACHE,
++		.slice_id = 31,
++		.max_cap = 256,
++		.priority = 1,
++		.fixed_size = true,
++		.bonus_ways = 0xFF,
++		.activate_on_init = true,
++	},
++};
++
+ static const struct llcc_slice_config sm8450_data[] =  {
+ 	{
+ 		.usecase_id = LLCC_CPUSS,
+@@ -3684,6 +3769,15 @@ static const struct qcom_llcc_config sm8350_cfg[] = {
+ 	},
+ };
+ 
++static const struct qcom_llcc_config ukee_cfg[] = {
++	{
++		.sct_data = ukee_data,
++		.size = ARRAY_SIZE(ukee_data),
++		.reg_offset = llcc_v2_1_reg_offset,
++		.edac_reg_offset = &llcc_v2_1_edac_reg_offset,
++	},
++};
++
+ static const struct qcom_llcc_config sm8450_cfg[] = {
+ 	{
+ 		.sct_data       = sm8450_data,
+@@ -3816,6 +3910,11 @@ static const struct qcom_sct_config sm8350_cfgs = {
+ 	.num_config	= ARRAY_SIZE(sm8350_cfg),
+ };
+ 
++static const struct qcom_sct_config ukee_cfgs = {
++	.llcc_config = ukee_cfg,
++	.num_config = ARRAY_SIZE(ukee_cfg),
++};
++
+ static const struct qcom_sct_config sm8450_cfgs = {
+ 	.llcc_config	= sm8450_cfg,
+ 	.num_config	= ARRAY_SIZE(sm8450_cfg),
+@@ -3843,6 +3942,139 @@ static const struct qcom_sct_config x1e80100_cfgs = {
+ 
+ static struct llcc_drv_data *drv_data = (void *) -EPROBE_DEFER;
+ 
++#define LLCC_VERSION_5_0_0_0 0x05000000
++#define LLCC_TRP_STAL_ATTR0_CFGn(n)   (0xC + SZ_4K * n)
++#define STALING_TRIGGER_MASK          0x1
++
++#define LLCC_TRP_STAL_ATTR1_CFGn(n)   (0x10 + SZ_4K * n)
++#define NOTIFCN_BASED_INVDTN_EN_SHIFT 12
++#define STALING_ENABLE_MASK           0x1001
++#define FRAME_DISTANCE_SHIFT          4
++#define STALING_NUM_FRAMES_MASK       GENMASK(2 + FRAME_DISTANCE_SHIFT,\
++					FRAME_DISTANCE_SHIFT)
++
++static int llcc_staling_conf_capacity(u32 sid, struct llcc_staling_mode_params *p)
++{
++	u32 notif_staling_reg;
++
++	notif_staling_reg = LLCC_TRP_STAL_ATTR1_CFGn(sid);
++
++	return regmap_update_bits(drv_data->bcast_regmap, notif_staling_reg,
++				 STALING_ENABLE_MASK,
++				 LLCC_STALING_MODE_CAPACITY);
++}
++
++static int llcc_staling_conf_notify(u32 sid, struct llcc_staling_mode_params *p)
++{
++	u32 notif_staling_reg, staling_distance, config;
++	int ret;
++
++	if (p->notify_params.op >= LLCC_NOTIFY_STALING_OPS_MAX)
++		return -EINVAL;
++
++	config = LLCC_STALING_MODE_NOTIFY;
++
++	if (drv_data->version >= LLCC_VERSION_6_0_0_0)
++		config |= p->notify_params.op << NOTIFCN_BASED_INVDTN_EN_SHIFT;
++
++	notif_staling_reg = LLCC_TRP_STAL_ATTR1_CFGn(sid);
++
++	ret = regmap_update_bits(drv_data->bcast_regmap, notif_staling_reg,
++				 STALING_ENABLE_MASK,
++				 config);
++	if (ret)
++		return ret;
++
++	staling_distance = p->notify_params.staling_distance << FRAME_DISTANCE_SHIFT;
++
++	return regmap_update_bits(drv_data->bcast_regmap, notif_staling_reg,
++				  STALING_NUM_FRAMES_MASK, staling_distance);
++}
++
++static int (*staling_mode_ops[LLCC_STALING_MODE_MAX])(u32, struct llcc_staling_mode_params *) = {
++	[LLCC_STALING_MODE_CAPACITY]	= llcc_staling_conf_capacity,
++	[LLCC_STALING_MODE_NOTIFY]	= llcc_staling_conf_notify,
++};
++
++/**
++ * llcc_configure_staling_mode - Configure cache staling mode by setting the
++ *				 staling_mode and corresponding
++ *				 mode-specific params
++ *
++ * @desc: Pointer to llcc slice descriptor
++ * @p: Staling mode-specific params
++ *
++ * Returns: zero on success or negative errno.
++ */
++int llcc_configure_staling_mode(struct llcc_slice_desc *desc,
++				struct llcc_staling_mode_params *p)
++
++{
++	u32 sid;
++	enum llcc_staling_mode m;
++
++	if (IS_ERR(drv_data))
++		return PTR_ERR(drv_data);
++
++	if (drv_data->version < LLCC_VERSION_5_0_0_0)
++		return -EOPNOTSUPP;
++
++	if (IS_ERR_OR_NULL(desc) || !p)
++		return -EINVAL;
++
++	sid = desc->slice_id;
++	m = p->staling_mode;
++	if ((unsigned int)m >= LLCC_STALING_MODE_MAX)
++		return -EINVAL;
++
++	/*
++	 * Look up op corresponding to staling mode and call it
++	 * with the params passed
++	 */
++	return (*staling_mode_ops[m])(sid, p);
++
++}
++EXPORT_SYMBOL(llcc_configure_staling_mode);
++
++/**
++ * llcc_notif_staling_inc_counter - Trigger the staling of the sub-cache frame.
++ *
++ * @desc: Pointer to llcc slice descriptor
++ *
++ * Returns: zero on success or negative errno.
++ */
++int llcc_notif_staling_inc_counter(struct llcc_slice_desc *desc)
++{
++	u32 sid, stale_trigger_reg, discard;
++	int ret;
++
++	if (IS_ERR(drv_data))
++		return PTR_ERR(drv_data);
++
++	if (drv_data->version < LLCC_VERSION_5_0_0_0)
++		return -EOPNOTSUPP;
++
++	if (IS_ERR_OR_NULL(desc))
++		return -EINVAL;
++
++	sid = desc->slice_id;
++	stale_trigger_reg = LLCC_TRP_STAL_ATTR0_CFGn(sid);
++
++	ret = regmap_update_bits(drv_data->bcast_regmap, stale_trigger_reg,
++				 STALING_TRIGGER_MASK, STALING_TRIGGER_MASK);
++	if (ret)
++		return ret;
++
++	/*
++	 * stale_trigger_reg is a self-clearing reg. Read it anyway to ensure
++	 * that the write went through. We don't care about the value being
++	 * read, so discard it.
++	 */
++	return regmap_read(drv_data->bcast_regmap, stale_trigger_reg, &discard);
++}
++EXPORT_SYMBOL(llcc_notif_staling_inc_counter);
++
++
+ /**
+  * llcc_slice_getd - get llcc slice descriptor
+  * @uid: usecase_id for the client
+@@ -4590,6 +4822,7 @@ static const struct of_device_id qcom_llcc_of_match[] = {
+ 	{ .compatible = "qcom,sm8550-llcc", .data = &sm8550_cfgs },
+ 	{ .compatible = "qcom,sm8650-llcc", .data = &sm8650_cfgs },
+ 	{ .compatible = "qcom,sm8750-llcc", .data = &sm8750_cfgs },
++	{ .compatible = "qcom,ukee-llcc", .data = &ukee_cfgs },
+ 	{ .compatible = "qcom,x1e80100-llcc", .data = &x1e80100_cfgs },
+ 	{ }
+ };
+diff --git a/drivers/soc/qcom/llcc_perfmon.c b/drivers/soc/qcom/llcc_perfmon.c
+index 2beb3359ccdb6caba51f2ae41137a745c9f72a73..ae3180db69541faf8050f7362260e0e4b5ac83b8 100644
+--- a/drivers/soc/qcom/llcc_perfmon.c
++++ b/drivers/soc/qcom/llcc_perfmon.c
+@@ -6,6 +6,7 @@
+ 
+ #define pr_fmt(fmt) KBUILD_MODNAME ": " fmt
+ 
++#include <linux/of.h>
+ #include <linux/of_device.h>
+ #include <linux/platform_device.h>
+ #include <linux/mutex.h>
+@@ -2398,8 +2399,7 @@ static int llcc_perfmon_probe(struct platform_device *pdev)
+ 	if (llcc_priv->version >= LLCC_VERSION_5)
+ 		llcc_register_event_port(llcc_priv, &lcp_port_ops, EVENT_PORT_LCP);
+ 
+-	hrtimer_init(&llcc_priv->hrtimer, CLOCK_MONOTONIC, HRTIMER_MODE_REL);
+-	llcc_priv->hrtimer.function = llcc_perfmon_timer_handler;
++	hrtimer_setup(&llcc_priv->hrtimer, llcc_perfmon_timer_handler, CLOCK_MONOTONIC, HRTIMER_MODE_REL);
+ 	llcc_priv->expires = 0;
+ 	llcc_priv->clock_enabled = false;
+ 	offset = LLCC_COMMON_HW_INFO(llcc_priv->version);
+@@ -2410,7 +2410,7 @@ static int llcc_perfmon_probe(struct platform_device *pdev)
+ 	return 0;
+ }
+ 
+-static int llcc_perfmon_remove(struct platform_device *pdev)
++static void llcc_perfmon_remove(struct platform_device *pdev)
+ {
+ 	struct llcc_perfmon_private *llcc_priv = platform_get_drvdata(pdev);
+ 
+@@ -2420,7 +2420,6 @@ static int llcc_perfmon_remove(struct platform_device *pdev)
+ 	mutex_destroy(&llcc_priv->mutex);
+ 	sysfs_remove_group(&pdev->dev.kobj, &llcc_perfmon_group);
+ 	platform_set_drvdata(pdev, NULL);
+-	return 0;
+ }
+ 
+ static const struct of_device_id of_match_llcc_perfmon[] = {
+diff --git a/drivers/soc/qcom/mem_buf/mem-buf-dev.c b/drivers/soc/qcom/mem_buf/mem-buf-dev.c
+index 409a0d11920e00c18440639a61613338a00b1f86..ceb627013ed0b0bd9a193f5e9bdf6fc8c31ccb84 100644
+--- a/drivers/soc/qcom/mem_buf/mem-buf-dev.c
++++ b/drivers/soc/qcom/mem_buf/mem-buf-dev.c
+@@ -240,10 +240,9 @@ static int mem_buf_probe(struct platform_device *pdev)
+ 	return 0;
+ }
+ 
+-static int mem_buf_remove(struct platform_device *pdev)
++static void mem_buf_remove(struct platform_device *pdev)
+ {
+ 	mem_buf_dev = NULL;
+-	return 0;
+ }
+ 
+ static const struct of_device_id mem_buf_match_tbl[] = {
+@@ -275,4 +274,4 @@ module_exit(mem_buf_dev_exit);
+ 
+ MODULE_DESCRIPTION("Qualcomm Technologies, Inc. Memory Buffer Sharing driver");
+ MODULE_LICENSE("GPL");
+-MODULE_IMPORT_NS(DMA_BUF);
++MODULE_IMPORT_NS("DMA_BUF");
+diff --git a/drivers/soc/qcom/mem_buf/mem-buf.c b/drivers/soc/qcom/mem_buf/mem-buf.c
+index a6a451abbfe51a567b33ed215f34918a983f5259..9b3f7085998401f3494fba61e573ebabaa908735 100644
+--- a/drivers/soc/qcom/mem_buf/mem-buf.c
++++ b/drivers/soc/qcom/mem_buf/mem-buf.c
+@@ -365,12 +365,11 @@ err_cdev_add:
+ 	return ret;
+ }
+ 
+-static int mem_buf_msgq_remove(struct platform_device *pdev)
++static void mem_buf_msgq_remove(struct platform_device *pdev)
+ {
+ 	device_destroy(mem_buf_class, mem_buf_dev_no);
+ 	cdev_del(&mem_buf_char_dev);
+ 	mem_buf_msgq_free(&pdev->dev);
+-	return 0;
+ }
+ 
+ static const struct of_device_id mem_buf_msgq_match_tbl[] = {
+@@ -427,4 +426,4 @@ module_exit(mem_buf_exit);
+ 
+ MODULE_DESCRIPTION("Qualcomm Technologies, Inc. Memory Buffer Sharing driver");
+ MODULE_LICENSE("GPL");
+-MODULE_IMPORT_NS(DMA_BUF);
++MODULE_IMPORT_NS("DMA_BUF");
+diff --git a/drivers/soc/qcom/memory_dump_v2.c b/drivers/soc/qcom/memory_dump_v2.c
+index 9105ef4b60bdf2bce599895ca78b5c4af8e53533..a30036b8c8024f2bea4f7b6627013a8a63e1a523 100644
+--- a/drivers/soc/qcom/memory_dump_v2.c
++++ b/drivers/soc/qcom/memory_dump_v2.c
+@@ -18,6 +18,7 @@
+ #include <linux/of_device.h>
+ #include <linux/dma-mapping.h>
+ #include <linux/module.h>
++#include <linux/platform_device.h>
+ #include <linux/of_reserved_mem.h>
+ #include <linux/firmware/qcom/qcom_scm.h>
+ #include <linux/debugfs.h>
+diff --git a/drivers/soc/qcom/memshare/Kconfig b/drivers/soc/qcom/memshare/Kconfig
+index ab7566b465899d3049bee55fa80f91435f864077..97f69de2a71009061b1076ddd102cfd072f826c1 100644
+--- a/drivers/soc/qcom/memshare/Kconfig
++++ b/drivers/soc/qcom/memshare/Kconfig
+@@ -1,7 +1,4 @@
+-# SPDX-License-Identifier: GPL-2.0-only
+-#
+-# Shared Heap for external processors
+-#
++
+ config MEM_SHARE_QMI_SERVICE
+ 	tristate "Shared Heap for external processors"
+ 	select QCOM_QMI_HELPERS
+diff --git a/drivers/soc/qcom/memshare/Makefile b/drivers/soc/qcom/memshare/Makefile
+index 71caf9896b0b360de4be4f8e6cdadebb63475ea1..391cc00280c3b6fcc8ac84bae2b4898be6e43e1f 100644
+--- a/drivers/soc/qcom/memshare/Makefile
++++ b/drivers/soc/qcom/memshare/Makefile
+@@ -1,2 +1,2 @@
+-# SPDX-License-Identifier: GPL-2.0-only
++
+ obj-$(CONFIG_MEM_SHARE_QMI_SERVICE) := heap_mem_ext_v01.o msm_memshare.o
+diff --git a/drivers/soc/qcom/memshare/heap_mem_ext_v01.c b/drivers/soc/qcom/memshare/heap_mem_ext_v01.c
+index 51456ecc9d594cdaad221a681dd3bea4a4a1613a..2af268008cd593be9ea08070ea449cea6d564630 100644
+--- a/drivers/soc/qcom/memshare/heap_mem_ext_v01.c
++++ b/drivers/soc/qcom/memshare/heap_mem_ext_v01.c
+@@ -350,3 +350,5 @@ struct qmi_elem_info mem_query_size_resp_msg_data_v01_ei[] = {
+ EXPORT_SYMBOL_GPL(mem_query_size_resp_msg_data_v01_ei);
+ 
+ MODULE_LICENSE("GPL");
++
++MODULE_DESCRIPTION("heap mem ext v01 for Qualcomm Waipio");
+diff --git a/drivers/soc/qcom/memshare/msm_memshare.c b/drivers/soc/qcom/memshare/msm_memshare.c
+index fb7f69dfad8e70c58f6a672511cc93057ec6b1eb..398b6368df5951ffe8b3da83bf04036eb9e2b593 100644
+--- a/drivers/soc/qcom/memshare/msm_memshare.c
++++ b/drivers/soc/qcom/memshare/msm_memshare.c
+@@ -16,6 +16,7 @@
+ #include <linux/soc/qcom/qmi.h>
+ #include <linux/remoteproc/qcom_rproc.h>
+ #include <linux/rpmsg/qcom_glink.h>
++#include <linux/of_platform.h>
+ #include <linux/firmware/qcom/qcom_scm.h>
+ #include "msm_memshare.h"
+ #include "heap_mem_ext_v01.h"
+@@ -833,17 +834,16 @@ static int memshare_probe(struct platform_device *pdev)
+ 	return 0;
+ }
+ 
+-static int memshare_remove(struct platform_device *pdev)
++static void memshare_remove(struct platform_device *pdev)
+ {
+ 	if (!memsh_drv)
+-		return 0;
++		return;
+ 
+ 	if (mem_share_svc_handle) {
+ 		qmi_handle_release(mem_share_svc_handle);
+ 		kfree(mem_share_svc_handle);
+ 		mem_share_svc_handle = NULL;
+ 	}
+-	return 0;
+ }
+ 
+ static const struct of_device_id memshare_match_table[] = {
+diff --git a/drivers/soc/qcom/minidump_log.c b/drivers/soc/qcom/minidump_log.c
+index d1d2829b22b32deaf7416e0dc33f8cd730062700..320d0dde66979390a93467e1315afe71502916ca 100644
+--- a/drivers/soc/qcom/minidump_log.c
++++ b/drivers/soc/qcom/minidump_log.c
+@@ -1504,6 +1504,7 @@ static void register_pstore_info(void)
+ }
+ #endif
+ 
++int msm_minidump_log_init(void);
+ int msm_minidump_log_init(void)
+ {
+ 	register_kernel_sections();
+diff --git a/drivers/soc/qcom/msm_minidump.c b/drivers/soc/qcom/msm_minidump.c
+index e342a32e5f8f0f1882287d6db30798592d4b464e..16e52b5ae51ef7d62f376ab85de3332c47215724 100644
+--- a/drivers/soc/qcom/msm_minidump.c
++++ b/drivers/soc/qcom/msm_minidump.c
+@@ -231,7 +231,7 @@ static void md_update_elf_header(int entryno, const struct md_region *entry)
+ 	phdr->p_paddr = entry->phys_addr;
+ }
+ 
+-int msm_minidump_clear_headers(const struct md_region *entry)
++static int msm_minidump_clear_headers(const struct md_region *entry)
+ {
+ 	struct elfhdr *hdr = minidump_elfheader.ehdr;
+ 	struct elf_shdr *shdr = NULL, *tshdr = NULL;
+@@ -891,13 +891,12 @@ static int msm_minidump_add_header(void)
+ 	return 0;
+ }
+ 
+-static int msm_minidump_driver_remove(struct platform_device *pdev)
++static void msm_minidump_driver_remove(struct platform_device *pdev)
+ {
+ 	/* TO-DO.
+ 	 *Free the required resources and set the global
+ 	 * variables as minidump is not initialized.
+ 	 */
+-	return 0;
+ }
+ 
+ static int msm_minidump_driver_probe(struct platform_device *pdev)
+@@ -1038,5 +1037,5 @@ static struct platform_driver msm_minidump_driver = {
+ module_platform_driver(msm_minidump_driver);
+ 
+ MODULE_DESCRIPTION("MSM Mini Dump Driver");
+-MODULE_IMPORT_NS(MINIDUMP);
++MODULE_IMPORT_NS("MINIDUMP");
+ MODULE_LICENSE("GPL");
+diff --git a/drivers/soc/qcom/pmic-pon-log.c b/drivers/soc/qcom/pmic-pon-log.c
+index 6f0459931e1a1ac4c59aa70f066ad1dd1b9e0cfb..19e34ef8d1e76e14457de4ffbed0dbd8b989865b 100644
+--- a/drivers/soc/qcom/pmic-pon-log.c
++++ b/drivers/soc/qcom/pmic-pon-log.c
+@@ -725,13 +725,11 @@ static int pmic_pon_log_probe(struct platform_device *pdev)
+ 	return ret;
+ }
+ 
+-static int pmic_pon_log_remove(struct platform_device *pdev)
++static void pmic_pon_log_remove(struct platform_device *pdev)
+ {
+ 	struct pmic_pon_log_dev *pon_dev = platform_get_drvdata(pdev);
+ 
+ 	ipc_log_context_destroy(pon_dev->ipc_log);
+-
+-	return 0;
+ }
+ 
+ static const struct of_device_id pmic_pon_log_of_match[] = {
+diff --git a/drivers/soc/qcom/qcom_cpu_vendor_hooks.c b/drivers/soc/qcom/qcom_cpu_vendor_hooks.c
+index 4bb73ad5928f4487b68fe9e61d5163f0a85ae42b..2ef4b61681d2286fb32434fb48b628bdd8e79cc0 100644
+--- a/drivers/soc/qcom/qcom_cpu_vendor_hooks.c
++++ b/drivers/soc/qcom/qcom_cpu_vendor_hooks.c
+@@ -129,9 +129,9 @@ static void store_kaslr_offset(void)
+ 		return;
+ 
+ 	__raw_writel(0xdead4ead, mem);
+-	__raw_writel((kimage_vaddr - KIMAGE_VADDR) & KASLR_OFFSET_MASK,
++	__raw_writel(kaslr_offset() & KASLR_OFFSET_MASK,
+ 		     mem + 4);
+-	__raw_writel(((kimage_vaddr - KIMAGE_VADDR) >> 32) & KASLR_OFFSET_MASK,
++	__raw_writel((kaslr_offset() >> 32) & KASLR_OFFSET_MASK,
+ 		     mem + 8);
+ 
+ 	iounmap(mem);
+diff --git a/drivers/soc/qcom/qcom_cpucp.c b/drivers/soc/qcom/qcom_cpucp.c
+index 97290962f4c9f731fc957534af6a393fe36d46ce..492c29908e1c43d4a3c135b5a8a53184286a2c15 100644
+--- a/drivers/soc/qcom/qcom_cpucp.c
++++ b/drivers/soc/qcom/qcom_cpucp.c
+@@ -295,13 +295,11 @@ static int qcom_cpucp_probe(struct platform_device *pdev)
+ 	return 0;
+ }
+ 
+-static int qcom_cpucp_remove(struct platform_device *pdev)
++static void qcom_cpucp_remove(struct platform_device *pdev)
+ {
+ 	struct qcom_cpucp_ipc *cpucp_ipc = platform_get_drvdata(pdev);
+ 
+ 	mbox_controller_unregister(&cpucp_ipc->mbox);
+-
+-	return 0;
+ }
+ 
+ static const struct qcom_cpucp_mbox_desc cpucp_mbox_desc = {
+diff --git a/drivers/soc/qcom/qcom_cpuss_sleep_stats.c b/drivers/soc/qcom/qcom_cpuss_sleep_stats.c
+index bd53d5c4a01fccb0d5ddf08fe90f22b82754adf2..50453ff9b790de079e950bf719499ec5a8a552f1 100644
+--- a/drivers/soc/qcom/qcom_cpuss_sleep_stats.c
++++ b/drivers/soc/qcom/qcom_cpuss_sleep_stats.c
+@@ -757,13 +757,11 @@ static int qcom_cpuss_sleep_stats_probe(struct platform_device *pdev)
+ 	return ret;
+ }
+ 
+-static int qcom_cpuss_sleep_stats_remove(struct platform_device *pdev)
++static void qcom_cpuss_sleep_stats_remove(struct platform_device *pdev)
+ {
+ 	struct dentry *root = platform_get_drvdata(pdev);
+ 
+ 	debugfs_remove_recursive(root);
+-
+-	return 0;
+ }
+ 
+ static const struct of_device_id qcom_cpuss_stats_table[] = {
+diff --git a/drivers/soc/qcom/qcom_logbuf_vendor_hooks.c b/drivers/soc/qcom/qcom_logbuf_vendor_hooks.c
+index f25ccac7df767777aa141dd04490672c135cfa5b..b0548a924966f527c7d63976366d50b984152c65 100644
+--- a/drivers/soc/qcom/qcom_logbuf_vendor_hooks.c
++++ b/drivers/soc/qcom/qcom_logbuf_vendor_hooks.c
+@@ -20,7 +20,7 @@
+ #include "../../../kernel/printk/printk_ringbuffer.h"
+ #include "debug_symbol.h"
+ 
+-void register_log_minidump(struct printk_ringbuffer *prb)
++static void register_log_minidump(struct printk_ringbuffer *prb)
+ {
+ 	struct prb_desc_ring descring;
+ 	struct prb_data_ring textdata_ring;
+diff --git a/drivers/soc/qcom/qcom_pd_mapper.c b/drivers/soc/qcom/qcom_pd_mapper.c
+index 6384f271953d40614fec87c04f84464d3c9c6a86..5c376ed12120e921ad8d6615ca6bbb0627308c51 100644
+--- a/drivers/soc/qcom/qcom_pd_mapper.c
++++ b/drivers/soc/qcom/qcom_pd_mapper.c
+@@ -537,6 +537,17 @@ static const struct qcom_pdm_domain_data *sm8550_domains[] = {
+ 	NULL,
+ };
+ 
++static const struct qcom_pdm_domain_data *ukee_domains[] = {
++	&adsp_audio_pd,
++	&adsp_root_pd,
++	&adsp_charger_pd,
++	&cdsp_root_pd,
++	&mpss_root_pd_gps,
++	&slpi_root_pd,
++	&slpi_sensor_pd,
++	NULL,
++};
++
+ static const struct qcom_pdm_domain_data *x1e80100_domains[] = {
+ 	&adsp_audio_pd,
+ 	&adsp_root_pd,
+@@ -585,6 +596,7 @@ static const struct of_device_id qcom_pdm_domains[] __maybe_unused = {
+ 	{ .compatible = "qcom,sm8550", .data = sm8550_domains, },
+ 	{ .compatible = "qcom,sm8650", .data = sm8550_domains, },
+ 	{ .compatible = "qcom,sm8750", .data = sm8550_domains, },
++	{ .compatible = "qcom,ukee", .data = ukee_domains, },
+ 	{ .compatible = "qcom,x1e80100", .data = x1e80100_domains, },
+ 	{ .compatible = "qcom,x1p42100", .data = x1e80100_domains, },
+ 	{},
+diff --git a/drivers/soc/qcom/qcom_ramdump.c b/drivers/soc/qcom/qcom_ramdump.c
+index 8fcca3066c69d8c492616481eac3be1306a593b8..e06395a66ff3aa6f5384e24a8d085c8c8ae2acd5 100644
+--- a/drivers/soc/qcom/qcom_ramdump.c
++++ b/drivers/soc/qcom/qcom_ramdump.c
+@@ -311,7 +311,7 @@ void *qcom_create_ramdump_device(const char *dev_name, struct device *parent)
+ 		return NULL;
+ 
+ 	/* get a minor number */
+-	minor = ida_simple_get(&rd_minor_id, 0, RAMDUMP_NUM_DEVICES,
++	minor = ida_alloc_max(&rd_minor_id, RAMDUMP_NUM_DEVICES - 1,
+ 			GFP_KERNEL);
+ 	if (minor < 0) {
+ 		pr_err("%s: No more minor numbers left! rc:%d\n", __func__,
+@@ -346,7 +346,7 @@ void *qcom_create_ramdump_device(const char *dev_name, struct device *parent)
+ fail_cdev_add:
+ 	device_unregister(rd_dev->dev);
+ fail_return_minor:
+-	ida_simple_remove(&rd_minor_id, minor);
++	ida_free(&rd_minor_id, minor);
+ fail_out_of_minors:
+ 	kfree(rd_dev);
+ 	return ERR_PTR(ret);
+@@ -363,11 +363,10 @@ void qcom_destroy_ramdump_device(void *dev)
+ 
+ 	cdev_del(&rd_dev->cdev);
+ 	device_unregister(rd_dev->dev);
+-	ida_simple_remove(&rd_minor_id, minor);
++	ida_free(&rd_minor_id, minor);
+ 	kfree(rd_dev);
+ }
+ EXPORT_SYMBOL(qcom_destroy_ramdump_device);
+ 
+ MODULE_DESCRIPTION("Qualcomm Technologies, Inc. Ramdump driver");
+ MODULE_LICENSE("GPL");
+-
+diff --git a/drivers/soc/qcom/qcom_stats.c b/drivers/soc/qcom/qcom_stats.c
+index 2e380faf9080354fae120e74f0b9bd1f3786d3e5..993092ef650fd60ab015cb8c3174d722b014cf03 100644
+--- a/drivers/soc/qcom/qcom_stats.c
++++ b/drivers/soc/qcom/qcom_stats.c
+@@ -9,6 +9,7 @@
+ #include <linux/device.h>
+ #include <linux/io.h>
+ #include <linux/module.h>
++#include <soc/qcom/qcom_stats.h>
+ #include <linux/of.h>
+ #include <linux/platform_device.h>
+ #include <linux/seq_file.h>
+@@ -300,8 +301,128 @@ static void qcom_create_subsystem_stat_files(struct dentry *root,
+ 				    &qcom_subsystem_sleep_stats_fops);
+ }
+ 
++/* Snapshot after sys_pm_vx suspend and before its resume callback. */
++struct sleep_monitor {
++	struct dentry *root;
++	struct stats_data *records;
++	size_t count;
++	struct sleep_stats *before;
++	struct sleep_stats smem[ARRAY_SIZE(subsystems)];
++	bool present[ARRAY_SIZE(subsystems)];
++	bool armed;
++};
++
++static DEFINE_MUTEX(sleep_stats_lock);
++static bool monitor_enabled, system_slept, subsystem_slept, debug_aoss;
++
++void subsystem_sleep_debug_enable(bool enable)
++{
++	mutex_lock(&sleep_stats_lock);
++	monitor_enabled = enable;
++	mutex_unlock(&sleep_stats_lock);
++}
++EXPORT_SYMBOL_GPL(subsystem_sleep_debug_enable);
++
++bool has_system_slept(bool *debug)
++{
++	bool slept;
++
++	mutex_lock(&sleep_stats_lock);
++	*debug = debug_aoss;
++	slept = system_slept;
++	mutex_unlock(&sleep_stats_lock);
++	return slept;
++}
++EXPORT_SYMBOL_GPL(has_system_slept);
++
++bool has_subsystem_slept(void)
++{
++	bool slept;
++
++	mutex_lock(&sleep_stats_lock);
++	slept = subsystem_slept;
++	mutex_unlock(&sleep_stats_lock);
++	return slept;
++}
++EXPORT_SYMBOL_GPL(has_subsystem_slept);
++
++static int stats_suspend_late(struct device *dev)
++{
++	struct sleep_monitor *m = dev_get_drvdata(dev);
++	int i;
++
++	mutex_lock(&sleep_stats_lock);
++	m->armed = monitor_enabled;
++	if (!m->armed)
++		goto out;
++
++	for (i = 0; i < m->count; i++)
++		memcpy_fromio(&m->before[i], m->records[i].base, sizeof(*m->before));
++
++	for (i = 0; i < ARRAY_SIZE(subsystems); i++) {
++		size_t size;
++		void *data = qcom_smem_get(subsystems[i].pid, subsystems[i].smem_item, &size);
++
++		m->present[i] = !IS_ERR(data) && size >= sizeof(m->smem[i]);
++		if (m->present[i])
++			memcpy(&m->smem[i], data, sizeof(m->smem[i]));
++	}
++out:
++	mutex_unlock(&sleep_stats_lock);
++	return 0;
++}
++
++static int stats_resume_early(struct device *dev)
++{
++	struct sleep_monitor *m = dev_get_drvdata(dev);
++	bool aosd = false, cxsd = false;
++	struct sleep_stats now;
++	int i;
++
++	mutex_lock(&sleep_stats_lock);
++	if (!m->armed)
++		goto out;
++	m->armed = false;
++	system_slept = true;
++	subsystem_slept = true;
++	for (i = 0; i < m->count; i++) {
++		memcpy_fromio(&now, m->records[i].base, sizeof(now));
++		if (now.count == m->before[i].count) {
++			system_slept = false;
++			continue;
++		}
++		if (!memcmp(&now.stat_type, "aosd", 4))
++			aosd = true;
++		if (!memcmp(&now.stat_type, "cxsd", 4))
++			cxsd = true;
++	}
++	debug_aoss = cxsd && !aosd;
++	for (i = 0; i < ARRAY_SIZE(subsystems); i++) {
++		void *data;
++		size_t size;
++
++		if (!m->present[i])
++			continue;
++		data = qcom_smem_get(subsystems[i].pid, subsystems[i].smem_item, &size);
++		if (IS_ERR(data) || size < sizeof(now))
++			continue;
++		memcpy(&now, data, sizeof(now));
++		if (now.count == m->smem[i].count && now.last_exited_at > now.last_entered_at)
++			subsystem_slept = false;
++	}
++out:
++	mutex_unlock(&sleep_stats_lock);
++	return 0;
++}
++
++static const struct dev_pm_ops stats_pm_ops = {
++	.suspend_late = stats_suspend_late,
++	.resume_early = stats_resume_early,
++};
++
+ static int qcom_stats_probe(struct platform_device *pdev)
+ {
++	struct sleep_monitor *m;
+ 	void __iomem *reg;
+ 	struct dentry *root;
+ 	const struct stats_config *config;
+@@ -321,6 +442,15 @@ static int qcom_stats_probe(struct platform_device *pdev)
+ 	if (!d)
+ 		return -ENOMEM;
+ 
++	m = devm_kzalloc(&pdev->dev, sizeof(*m), GFP_KERNEL);
++	if (!m)
++		return -ENOMEM;
++	m->count = config->num_records;
++	m->records = d;
++	m->before = devm_kcalloc(&pdev->dev, m->count, sizeof(*m->before), GFP_KERNEL);
++	if (!m->before)
++		return -ENOMEM;
++
+ 	for (i = 0; i < config->num_records; i++)
+ 		d[i].appended_stats_avail = config->appended_stats_avail;
+ 	/*
+@@ -345,18 +475,17 @@ static int qcom_stats_probe(struct platform_device *pdev)
+ 	qcom_create_soc_sleep_stat_files(root, reg, d, config);
+ 	qcom_create_ddr_stat_files(root, reg, config);
+ 
+-	platform_set_drvdata(pdev, root);
+-
+-	device_set_pm_not_required(&pdev->dev);
++	m->root = root;
++	platform_set_drvdata(pdev, m);
+ 
+ 	return 0;
+ }
+ 
+ static void qcom_stats_remove(struct platform_device *pdev)
+ {
+-	struct dentry *root = platform_get_drvdata(pdev);
++	struct sleep_monitor *m = platform_get_drvdata(pdev);
+ 
+-	debugfs_remove_recursive(root);
++	debugfs_remove_recursive(m->root);
+ }
+ 
+ static const struct stats_config rpm_data = {
+@@ -400,6 +529,7 @@ static const struct of_device_id qcom_stats_table[] = {
+ 	{ .compatible = "qcom,msm8974-rpm-stats", .data = &rpm_data_dba0 },
+ 	{ .compatible = "qcom,rpm-stats", .data = &rpm_data },
+ 	{ .compatible = "qcom,rpmh-stats", .data = &rpmh_data },
++	{ .compatible = "qcom,rpmh-stats-v3", .data = &rpmh_data },
+ 	{ .compatible = "qcom,sdm845-rpmh-stats", .data = &rpmh_data_sdm845 },
+ 	{ }
+ };
+@@ -411,6 +541,7 @@ static struct platform_driver qcom_stats = {
+ 	.driver = {
+ 		.name = "qcom_stats",
+ 		.of_match_table = qcom_stats_table,
++		.pm = &stats_pm_ops,
+ 	},
+ };
+ 
+diff --git a/drivers/soc/qcom/qcom_wdt_core.c b/drivers/soc/qcom/qcom_wdt_core.c
+index 1abefbb14e2e31ff7e6332cf21f22886b7d6a76a..a74b4c68b24f3db2831f0ae0af312bbea8f274d9 100644
+--- a/drivers/soc/qcom/qcom_wdt_core.c
++++ b/drivers/soc/qcom/qcom_wdt_core.c
+@@ -8,6 +8,7 @@
+ #include <linux/jiffies.h>
+ #include <linux/kernel.h>
+ #include <linux/module.h>
++#include <linux/marble_splash.h>
+ #include <linux/kthread.h>
+ #include <linux/sched.h>
+ #include <linux/interrupt.h>
+@@ -174,13 +175,13 @@ int qcom_wdt_pet_suspend(struct device *dev)
+ 		return 0;
+ 
+ 	if (wdog_data->user_pet_enabled)
+-		del_timer_sync(&wdog_data->user_pet_timer);
++		timer_delete_sync(&wdog_data->user_pet_timer);
+ 
+ 	spin_lock(&wdog_data->freeze_lock);
+ 	wdog_data->freeze_in_progress = true;
+ 	spin_unlock(&wdog_data->freeze_lock);
+ 	wdog_data->ops->reset_wdt(wdog_data);
+-	del_timer_sync(&wdog_data->pet_timer);
++	timer_delete_sync(&wdog_data->pet_timer);
+ 	if (wdog_data->wakeup_irq_enable) {
+ 		if (wdog_data->hibernate || (pm_suspend_target_state == PM_SUSPEND_MEM) ||
+ 				(pm_suspend_target_state == PM_SUSPEND_TO_IDLE)) {
+@@ -327,9 +328,9 @@ static void qcom_wdt_disable(struct msm_watchdog_data *wdog_dd)
+ 						&wdog_dd->panic_blk);
+ 	qcom_wdt_unregister_die_notifier(wdog_dd);
+ 	unregister_restart_handler(&wdog_dd->restart_blk);
+-	del_timer_sync(&wdog_dd->pet_timer);
++	timer_delete_sync(&wdog_dd->pet_timer);
+ 	if (wdog_dd->user_pet_enabled)
+-		del_timer_sync(&wdog_dd->user_pet_timer);
++		timer_delete_sync(&wdog_dd->user_pet_timer);
+ 	wdog_dd->ops->disable_wdt(wdog_dd);
+ 	dev_err(wdog_dd->dev, "QCOM Apps Watchdog deactivated\n");
+ }
+@@ -436,7 +437,7 @@ static ssize_t qcom_wdt_user_pet_enabled_set(struct device *dev,
+ 	unsigned long delay_time = 0;
+ 	bool already_enabled = wdog_dd->user_pet_enabled;
+ 
+-	ret = strtobool(buf, &wdog_dd->user_pet_enabled);
++	ret = kstrtobool(buf, &wdog_dd->user_pet_enabled);
+ 	if (ret) {
+ 		dev_err(wdog_dd->dev, "invalid user input\n");
+ 		return ret;
+@@ -446,7 +447,7 @@ static ssize_t qcom_wdt_user_pet_enabled_set(struct device *dev,
+ 	if (wdog_dd->user_pet_enabled)
+ 		mod_timer(&wdog_dd->user_pet_timer, jiffies + delay_time);
+ 	else if (already_enabled)
+-		del_timer_sync(&wdog_dd->user_pet_timer);
++		timer_delete_sync(&wdog_dd->user_pet_timer);
+ 
+ 	__qcom_wdt_user_pet(wdog_dd);
+ 
+@@ -536,7 +537,7 @@ static void qcom_wdt_ping_other_cpus(struct msm_watchdog_data *wdog_dd)
+ static void qcom_wdt_pet_task_wakeup(struct timer_list *t)
+ {
+ 	struct msm_watchdog_data *wdog_dd =
+-		from_timer(wdog_dd, t, pet_timer);
++		timer_container_of(wdog_dd, t, pet_timer);
+ 	wdog_dd->timer_expired = true;
+ 	wdog_dd->timer_fired = sched_clock();
+ 	wake_up(&wdog_dd->pet_complete);
+@@ -544,7 +545,7 @@ static void qcom_wdt_pet_task_wakeup(struct timer_list *t)
+ static void qcom_wdt_user_pet_bite(struct timer_list *t)
+ {
+ 	struct msm_watchdog_data *wdog_dd =
+-		from_timer(wdog_dd, t, user_pet_timer);
++		timer_container_of(wdog_dd, t, user_pet_timer);
+ 	if (!wdog_dd->user_pet_complete) {
+ 		dev_info(wdog_dd->dev, "QCOM Apps Watchdog user pet timeout!\n");
+ 		qcom_wdt_trigger_bite();
+@@ -632,7 +633,7 @@ static int qcom_wdt_cpu_pm_notify(struct notifier_block *this,
+  *  will be cleaned up and the watchdog device will be removed from memory.
+  *
+  */
+-int qcom_wdt_remove(struct platform_device *pdev)
++void qcom_wdt_remove(struct platform_device *pdev)
+ {
+ 	struct msm_watchdog_data *wdog_dd = platform_get_drvdata(pdev);
+ 
+@@ -649,13 +650,12 @@ int qcom_wdt_remove(struct platform_device *pdev)
+ 		free_percpu((void __percpu *)wdog_dd->wdog_cpu_dd);
+ 	irq_dispose_mapping(wdog_dd->bark_irq);
+ 	dev_info(wdog_dd->dev, "QCOM Apps Watchdog Exit - Deactivated\n");
+-	del_timer_sync(&wdog_dd->pet_timer);
++	timer_delete_sync(&wdog_dd->pet_timer);
+ 	if (wdog_dd->user_pet_enabled)
+-		del_timer_sync(&wdog_dd->user_pet_timer);
++		timer_delete_sync(&wdog_dd->user_pet_timer);
+ 	wdog_dd->timer_expired = true;
+ 	wdog_dd->user_pet_complete = true;
+ 	kthread_stop(wdog_dd->watchdog_task);
+-	return 0;
+ }
+ EXPORT_SYMBOL(qcom_wdt_remove);
+ 
+@@ -695,6 +695,9 @@ static irqreturn_t qcom_wdt_bark_handler(int irq, void *dev_id)
+ 	unsigned long long t = sched_clock();
+ 	unsigned long long tp = wdog_dd->last_pet;
+ 
++#ifdef CONFIG_MARBLE_BOOT_TRACE
++	marble_watchdog("WATCHDOG: QCOM BARK");
++#endif
+ 	nanosec_rem = do_div(t, 1000000000);
+ 	dev_info(wdog_dd->dev, "QCOM Apps Watchdog bark! Now = %lu.%06lu\n",
+ 			(unsigned long) t, nanosec_rem / 1000);
+@@ -819,7 +822,7 @@ static int qcom_wdt_init(struct msm_watchdog_data *wdog_dd,
+ 			free_percpu((void __percpu *)wdog_dd->wdog_cpu_dd);
+ 		}
+ 
+-		del_timer_sync(&wdog_dd->pet_timer);
++		timer_delete_sync(&wdog_dd->pet_timer);
+ 		dev_err(wdog_dd->dev, "Failed Initializing QCOM Apps Watchdog\n");
+ 		return ret;
+ 	}
+diff --git a/drivers/soc/qcom/qsee_ipc_irq_bridge.c b/drivers/soc/qcom/qsee_ipc_irq_bridge.c
+index 0197f5529acdc69f93bced9b5f3b6c7b9fcaaa19..7c1a2f5e6afdab6a16700f0e04936d1bb5873576 100644
+--- a/drivers/soc/qcom/qsee_ipc_irq_bridge.c
++++ b/drivers/soc/qcom/qsee_ipc_irq_bridge.c
+@@ -530,10 +530,9 @@ error:
+ 	return ret;
+ }
+ 
+-static int qsee_ipc_irq_bridge_remove(struct platform_device *pdev)
++static void qsee_ipc_irq_bridge_remove(struct platform_device *pdev)
+ {
+ 	qiib_cleanup();
+-	return 0;
+ }
+ 
+ static const struct of_device_id qsee_ipc_irq_bridge_match_table[] = {
+diff --git a/drivers/soc/qcom/qti_battery_debug.c b/drivers/soc/qcom/qti_battery_debug.c
+index c942392271a3bcfcd4c5b0d99defac2fa645bd1b..65edc152d1c63730121fe03cea78f3edd5e20778 100644
+--- a/drivers/soc/qcom/qti_battery_debug.c
++++ b/drivers/soc/qcom/qti_battery_debug.c
+@@ -661,7 +661,7 @@ static int get_qbg_context_write(void *data, u64 val)
+ }
+ 
+ static ssize_t qbg_blob_write(struct file *filp, struct kobject *kobj,
+-				    struct bin_attribute *attr, char *buf,
++				    const struct bin_attribute *attr, char *buf,
+ 				    loff_t pos, size_t count)
+ {
+ 	int rc;
+@@ -676,7 +676,7 @@ static ssize_t qbg_blob_write(struct file *filp, struct kobject *kobj,
+ }
+ 
+ static ssize_t qbg_blob_read(struct file *filp, struct kobject *kobj,
+-				      struct bin_attribute *attr, char *buf,
++				      const struct bin_attribute *attr, char *buf,
+ 				      loff_t pos, size_t count)
+ {
+ 	struct device *dev = kobj_to_dev(kobj);
+@@ -723,7 +723,7 @@ static struct attribute *battery_dbg_attrs[] = {
+ 	NULL,
+ };
+ 
+-static struct bin_attribute *battery_dbg_bin_attrs[] = {
++static const struct bin_attribute *battery_dbg_bin_attrs[] = {
+ 	&qbg_blob,
+ 	NULL,
+ };
+@@ -789,7 +789,7 @@ out:
+ 	return rc;
+ }
+ 
+-static int battery_dbg_remove(struct platform_device *pdev)
++static void battery_dbg_remove(struct platform_device *pdev)
+ {
+ 	struct battery_dbg_dev *bd = platform_get_drvdata(pdev);
+ 	int rc;
+@@ -799,10 +799,10 @@ static int battery_dbg_remove(struct platform_device *pdev)
+ 	rc = pmic_glink_unregister_client(bd->client);
+ 	if (rc < 0) {
+ 		pr_err("Error unregistering from pmic_glink, rc=%d\n", rc);
+-		return rc;
++		return;
+ 	}
+ 
+-	return 0;
++
+ }
+ 
+ static const struct of_device_id battery_dbg_match_table[] = {
+diff --git a/drivers/soc/qcom/qti_pmic_glink.c b/drivers/soc/qcom/qti_pmic_glink.c
+index a02abcf9634949cfbf6748c6392d2577cf7ddfa5..ba63fd0f11f0fa7612acc6aadbe1db844c3ce24f 100644
+--- a/drivers/soc/qcom/qti_pmic_glink.c
++++ b/drivers/soc/qcom/qti_pmic_glink.c
+@@ -6,6 +6,7 @@
+ 
+ #define pr_fmt(fmt)	"PMIC_GLINK: %s: " fmt, __func__
+ 
++#include <linux/of.h>
+ #include <linux/debugfs.h>
+ #include <linux/delay.h>
+ #include <linux/device.h>
+@@ -723,7 +724,7 @@ error_subsys:
+ 	return rc;
+ }
+ 
+-static int pmic_glink_remove(struct platform_device *pdev)
++static void pmic_glink_remove(struct platform_device *pdev)
+ {
+ 	struct pmic_glink_dev *pgdev = dev_get_drvdata(&pdev->dev);
+ 
+@@ -738,8 +739,6 @@ static int pmic_glink_remove(struct platform_device *pdev)
+ 	of_platform_depopulate(&pdev->dev);
+ 	pgdev->child_probed = false;
+ 	pmic_glink_dev_remove(pgdev);
+-
+-	return 0;
+ }
+ 
+ static const struct of_device_id pmic_glink_of_match[] = {
+diff --git a/drivers/soc/qcom/rpmh-internal.h b/drivers/soc/qcom/rpmh-internal.h
+index e3cf1beff8038827e45334efddceb69a3bf2cf32..00ca10f66a9aab6c7ae9781f6e2f6a277316a9d0 100644
+--- a/drivers/soc/qcom/rpmh-internal.h
++++ b/drivers/soc/qcom/rpmh-internal.h
+@@ -11,7 +11,7 @@
+ #include <linux/wait.h>
+ #include <soc/qcom/tcs.h>
+ 
+-#define TCS_TYPE_NR			4
++#define TCS_TYPE_NR			5
+ #define MAX_CMDS_PER_TCS		16
+ #define MAX_TCS_PER_TYPE		3
+ #define MAX_TCS_NR			(MAX_TCS_PER_TYPE * TCS_TYPE_NR)
+@@ -131,6 +131,8 @@ struct rsc_drv {
+ 	spinlock_t lock;
+ 	wait_queue_head_t tcs_wait;
+ 	struct rpmh_ctrlr client;
++	bool has_solver;
++	bool in_solver_mode;
+ 	struct device *dev;
+ 	struct rsc_ver ver;
+ 	u32 *regs;
+@@ -145,4 +147,8 @@ void rpmh_rsc_write_next_wakeup(struct rsc_drv *drv);
+ void rpmh_tx_done(const struct tcs_request *msg);
+ int rpmh_flush(struct rpmh_ctrlr *ctrlr);
+ 
++int rpmh_rsc_init_fast_path(struct rsc_drv *drv, const struct tcs_request *msg);
++int rpmh_rsc_update_fast_path(struct rsc_drv *drv,
++			      const struct tcs_request *msg,
++			      u32 mask);
+ #endif /* __RPM_INTERNAL_H__ */
+diff --git a/drivers/soc/qcom/rpmh-rsc.c b/drivers/soc/qcom/rpmh-rsc.c
+index c6f7d5c9c493d9e06c048930b8a14a38660df4b1..ea6376600a20ed9a7b66bf565b6616df47b319d9 100644
+--- a/drivers/soc/qcom/rpmh-rsc.c
++++ b/drivers/soc/qcom/rpmh-rsc.c
+@@ -32,6 +32,7 @@
+ #include <soc/qcom/tcs.h>
+ #include <dt-bindings/soc/qcom,rpmh-rsc.h>
+ 
++#include <soc/qcom/rpmh.h>
+ #include "rpmh-internal.h"
+ 
+ #define CREATE_TRACE_POINTS
+@@ -642,7 +643,7 @@ static int claim_tcs_for_req(struct rsc_drv *drv, struct tcs_group *tcs,
+ int rpmh_rsc_send_data(struct rsc_drv *drv, const struct tcs_request *msg)
+ {
+ 	struct tcs_group *tcs;
+-	int tcs_id;
++	int tcs_id = -1;
+ 
+ 	might_sleep();
+ 
+@@ -654,8 +655,13 @@ int rpmh_rsc_send_data(struct rsc_drv *drv, const struct tcs_request *msg)
+ 
+ 	/* Wait forever for a free tcs. It better be there eventually! */
+ 	wait_event_lock_irq(drv->tcs_wait,
++			    drv->in_solver_mode ||
+ 			    (tcs_id = claim_tcs_for_req(drv, tcs, msg)) >= 0,
+ 			    drv->lock);
++	if (drv->in_solver_mode) {
++		spin_unlock_irq(&drv->lock);
++		return -EBUSY;
++	}
+ 
+ 	tcs->req[tcs_id - tcs->offset] = msg;
+ 	set_bit(tcs_id, drv->tcs_in_use);
+@@ -790,6 +796,45 @@ static bool rpmh_rsc_ctrlr_is_busy(struct rsc_drv *drv)
+ 	return set < max;
+ }
+ 
++/* Serialize SDE solver transitions with cache updates and live TCS claims. */
++int rpmh_mode_solver_set(const struct device *dev, bool enable)
++{
++	struct rsc_drv *drv = dev_get_drvdata(dev->parent);
++	unsigned long flags;
++	int ret = -EBUSY;
++
++	if (!drv || !drv->has_solver)
++		return -EINVAL;
++	spin_lock_irqsave(&drv->client.cache_lock, flags);
++	if (spin_trylock(&drv->lock)) {
++		if (!enable || !rpmh_rsc_ctrlr_is_busy(drv)) {
++			drv->in_solver_mode = enable;
++			ret = 0;
++		}
++		spin_unlock(&drv->lock);
++	}
++	spin_unlock_irqrestore(&drv->client.cache_lock, flags);
++	if (!ret && enable)
++		wake_up_all(&drv->tcs_wait);
++	return ret;
++}
++EXPORT_SYMBOL_GPL(rpmh_mode_solver_set);
++
++int rpmh_write_sleep_and_wake(const struct device *dev)
++{
++	struct rsc_drv *drv = dev_get_drvdata(dev->parent);
++
++	if (!drv)
++		return -ENODEV;
++
++	/* A display RSC can reuse a wake TCS for an active transfer. */
++	guard(spinlock_irqsave)(&drv->lock);
++	if (rpmh_rsc_ctrlr_is_busy(drv))
++		return -EBUSY;
++	return rpmh_flush(&drv->client);
++}
++EXPORT_SYMBOL_GPL(rpmh_write_sleep_and_wake);
++
+ /**
+  * rpmh_rsc_write_next_wakeup() - Write next wakeup in CONTROL_TCS.
+  * @drv: The controller
+@@ -957,13 +1002,13 @@ static int rpmh_rsc_pd_attach(struct rsc_drv *drv, struct device *dev)
+ 	return ret;
+ }
+ 
+-static int rpmh_probe_tcs_config(struct platform_device *pdev, struct rsc_drv *drv)
++static int rpmh_probe_tcs_config(struct device_node *dn, struct rsc_drv *drv)
+ {
+ 	struct tcs_type_config {
+ 		u32 type;
+ 		u32 n;
+ 	} tcs_cfg[TCS_TYPE_NR] = { { 0 } };
+-	struct device_node *dn = pdev->dev.of_node;
++	struct device_node *channel __free(device_node) = of_get_child_by_name(dn, "channel");
+ 	u32 config, max_tcs, ncpt, offset;
+ 	int i, ret, n, st = 0;
+ 	struct tcs_group *tcs;
+@@ -982,16 +1027,20 @@ static int rpmh_probe_tcs_config(struct platform_device *pdev, struct rsc_drv *d
+ 	ncpt = config & (DRV_NCPT_MASK << DRV_NCPT_SHIFT);
+ 	ncpt = ncpt >> DRV_NCPT_SHIFT;
+ 
++	if (channel)
++		dn = channel;
+ 	n = of_property_count_u32_elems(dn, "qcom,tcs-config");
+-	if (n != 2 * TCS_TYPE_NR)
++	/* Waipio can supply an extra, dedicated DCVS TCS. */
++	if (n != 2 * (TCS_TYPE_NR - 1) && !(channel && n == 2 * TCS_TYPE_NR))
+ 		return -EINVAL;
+ 
+-	for (i = 0; i < TCS_TYPE_NR; i++) {
++	for (i = 0; i < n / 2; i++) {
+ 		ret = of_property_read_u32_index(dn, "qcom,tcs-config",
+ 						 i * 2, &tcs_cfg[i].type);
+ 		if (ret)
+ 			return ret;
+-		if (tcs_cfg[i].type >= TCS_TYPE_NR)
++		if (tcs_cfg[i].type >= TCS_TYPE_NR ||
++		    (i == FAST_PATH_TCS) != (tcs_cfg[i].type == FAST_PATH_TCS))
+ 			return -EINVAL;
+ 
+ 		ret = of_property_read_u32_index(dn, "qcom,tcs-config",
+@@ -1002,7 +1051,7 @@ static int rpmh_probe_tcs_config(struct platform_device *pdev, struct rsc_drv *d
+ 			return -EINVAL;
+ 	}
+ 
+-	for (i = 0; i < TCS_TYPE_NR; i++) {
++	for (i = 0; i < n / 2; i++) {
+ 		tcs = &drv->tcs[tcs_cfg[i].type];
+ 		if (tcs->drv)
+ 			return -EINVAL;
+@@ -1028,9 +1077,15 @@ static int rpmh_probe_tcs_config(struct platform_device *pdev, struct rsc_drv *d
+ 	return 0;
+ }
+ 
++static void rpmh_depopulate(void *data)
++{
++	of_platform_depopulate(data);
++}
++
+ static int rpmh_rsc_probe(struct platform_device *pdev)
+ {
+ 	struct device_node *dn = pdev->dev.of_node;
++	struct device_node *child __free(device_node) = NULL;
+ 	struct rsc_drv *drv;
+ 	char drv_id[10] = {0};
+ 	int ret, irq;
+@@ -1050,7 +1105,13 @@ static int rpmh_rsc_probe(struct platform_device *pdev)
+ 	if (!drv)
+ 		return -ENOMEM;
+ 
+-	ret = of_property_read_u32(dn, "qcom,drv-id", &drv->id);
++	/* Waipio nests the single AP-visible DRV under the RSC node. */
++	if (IS_ENABLED(CONFIG_ARCH_WAIPIO) && !of_property_present(dn, "qcom,drv-id")) {
++		child = of_get_child_by_name(dn, "drv");
++		if (!child)
++			return -EINVAL;
++	}
++	ret = of_property_read_u32(child ?: dn, "qcom,drv-id", &drv->id);
+ 	if (ret)
+ 		return ret;
+ 
+@@ -1074,7 +1135,7 @@ static int rpmh_rsc_probe(struct platform_device *pdev)
+ 	else
+ 		drv->regs = rpmh_rsc_reg_offset_ver_2_7;
+ 
+-	ret = rpmh_probe_tcs_config(pdev, drv);
++	ret = rpmh_probe_tcs_config(child ?: dn, drv);
+ 	if (ret)
+ 		return ret;
+ 
+@@ -1100,6 +1161,7 @@ static int rpmh_rsc_probe(struct platform_device *pdev)
+ 	solver_config = readl_relaxed(drv->base + drv->regs[DRV_SOLVER_CONFIG]);
+ 	solver_config &= DRV_HW_SOLVER_MASK << DRV_HW_SOLVER_SHIFT;
+ 	solver_config = solver_config >> DRV_HW_SOLVER_SHIFT;
++	drv->has_solver = !!solver_config;
+ 	if (!solver_config) {
+ 		if (pdev->dev.pm_domain) {
+ 			ret = rpmh_rsc_pd_attach(drv, &pdev->dev);
+@@ -1122,7 +1184,13 @@ static int rpmh_rsc_probe(struct platform_device *pdev)
+ 	dev_set_drvdata(&pdev->dev, drv);
+ 	drv->dev = &pdev->dev;
+ 
+-	ret = devm_of_platform_populate(&pdev->dev);
++	if (child) {
++		ret = devm_add_action_or_reset(&pdev->dev, rpmh_depopulate, &pdev->dev);
++		if (!ret)
++			ret = of_platform_populate(child, NULL, NULL, &pdev->dev);
++	} else {
++		ret = devm_of_platform_populate(&pdev->dev);
++	}
+ 	if (ret && pdev->dev.pm_domain) {
+ 		dev_pm_genpd_remove_notifier(&pdev->dev);
+ 		pm_runtime_disable(&pdev->dev);
+@@ -1154,3 +1222,71 @@ core_initcall(rpmh_driver_init);
+ 
+ MODULE_DESCRIPTION("Qualcomm Technologies, Inc. RPMh Driver");
+ MODULE_LICENSE("GPL v2");
++
++int rpmh_rsc_init_fast_path(struct rsc_drv *drv, const struct tcs_request *msg)
++{
++	int tcs_id;
++
++	if (!msg->num_cmds || msg->num_cmds > drv->tcs[FAST_PATH_TCS].ncpt)
++		return -EINVAL;
++	if (!drv->tcs[FAST_PATH_TCS].num_tcs)
++		return -ENODEV;
++
++	tcs_id = drv->tcs[FAST_PATH_TCS].offset;
++
++	/* We won't use the AMC IRQ to confirm if the TCS is free */
++	enable_tcs_irq(drv, tcs_id, false);
++
++	__tcs_buffer_write(drv, tcs_id, 0, msg);
++
++	return 0;
++}
++
++int rpmh_rsc_update_fast_path(struct rsc_drv *drv,
++			      const struct tcs_request *msg,
++			      u32 mask)
++{
++	int i;
++	u32 sts;
++	int tcs_id;
++	const struct tcs_cmd *cmd;
++	int retry = 5;
++
++	if (!msg->num_cmds || msg->num_cmds > drv->tcs[FAST_PATH_TCS].ncpt)
++		return -EINVAL;
++	if (!drv->tcs[FAST_PATH_TCS].num_tcs)
++		return -ENODEV;
++
++	tcs_id = drv->tcs[FAST_PATH_TCS].offset;
++
++	/* Ensure the TCS is free before writing to the TCS */
++	do {
++		sts = read_tcs_reg(drv, drv->regs[RSC_DRV_STATUS], tcs_id);
++		if (!sts) {
++			retry--;
++			/* Report and bail, if it took too many attempts */
++			if (!retry) {
++				pr_err("Fast-path TCS is too busy\n");
++				return -EBUSY;
++			}
++			udelay(1);
++		}
++	} while (!sts);
++
++	/*
++	 * We only update the data, everything else remains the same.
++	 * The number of commands and the addresses do not change with
++	 * updates.
++	 */
++	for (i = 0; i < msg->num_cmds; i++) {
++		if (!(mask & BIT(i)))
++			continue;
++		cmd = &msg->cmds[i];
++		write_tcs_cmd(drv, drv->regs[RSC_DRV_CMD_DATA], tcs_id, i, cmd->data);
++	}
++
++	/* Trigger the TCS to send the request */
++	__tcs_set_trigger(drv, tcs_id, true);
++
++	return 0;
++}
+diff --git a/drivers/soc/qcom/rpmh.c b/drivers/soc/qcom/rpmh.c
+index 8903ed956312d0a2ac7f673d86ef504947e9b119..0fa96184b170f5c42c2a04e7fb626920e0cf9ef1 100644
+--- a/drivers/soc/qcom/rpmh.c
++++ b/drivers/soc/qcom/rpmh.c
+@@ -500,3 +500,32 @@ void rpmh_invalidate(const struct device *dev)
+ 	spin_unlock_irqrestore(&ctrlr->cache_lock, flags);
+ }
+ EXPORT_SYMBOL_GPL(rpmh_invalidate);
++
++int rpmh_init_fast_path(const struct device *dev,
++			struct tcs_cmd *cmd, int n)
++{
++	struct rpmh_ctrlr *ctrlr = get_rpmh_ctrlr(dev);
++	struct tcs_request req = { };
++
++	req.cmds = cmd;
++	req.num_cmds = n;
++	req.wait_for_compl = 0;
++
++	return rpmh_rsc_init_fast_path(ctrlr_to_drv(ctrlr), &req);
++}
++EXPORT_SYMBOL(rpmh_init_fast_path);
++
++int rpmh_update_fast_path(const struct device *dev,
++			  struct tcs_cmd *cmd, int n, u32 update_mask)
++{
++	struct rpmh_ctrlr *ctrlr = get_rpmh_ctrlr(dev);
++	struct tcs_request req = { };
++
++	req.cmds = cmd;
++	req.num_cmds = n;
++	req.wait_for_compl = 0;
++
++	return rpmh_rsc_update_fast_path(ctrlr_to_drv(ctrlr), &req,
++					 update_mask);
++}
++EXPORT_SYMBOL(rpmh_update_fast_path);
+diff --git a/drivers/soc/qcom/secure_buffer.c b/drivers/soc/qcom/secure_buffer.c
+index b99a1ed1e9cde6f3bcc0a46a266b31b072fdbe87..4f2e48d7828a17c8dcea9d5f10742a7240570b43 100644
+--- a/drivers/soc/qcom/secure_buffer.c
++++ b/drivers/soc/qcom/secure_buffer.c
+@@ -464,7 +464,7 @@ static inline void set_each_page_of_sg(struct sg_table *table, u64 flag)
+ 		if (sg->length % PAGE_SIZE)
+ 			npages++;
+ 		while (npages--)
+-			set_page_private(nth_page(sg_page(sg), npages), flag);
++			set_page_private(pfn_to_page(page_to_pfn(sg_page(sg)) + npages), flag);
+ 	}
+ }
+ 
+@@ -711,3 +711,4 @@ static void __exit qcom_secure_buffer_exit(void)
+ module_exit(qcom_secure_buffer_exit);
+ 
+ MODULE_LICENSE("GPL");
++MODULE_DESCRIPTION("Qualcomm secure buffer ownership");
+diff --git a/drivers/soc/qcom/sensors_ssc.c b/drivers/soc/qcom/sensors_ssc.c
+index 390a3b8dbb3fd696298f024d6d2a71d78ef5887a..eda8fd2006d18329e15fff94bd7ea86da4612bcd 100644
+--- a/drivers/soc/qcom/sensors_ssc.c
++++ b/drivers/soc/qcom/sensors_ssc.c
+@@ -253,14 +253,14 @@ error_return:
+ 	return ret;
+ }
+ 
+-static int slpi_loader_remove(struct platform_device *pdev)
++static void slpi_loader_remove(struct platform_device *pdev)
+ {
+ 	struct slpi_loader_private *priv = NULL;
+ 
+ 	priv = platform_get_drvdata(pdev);
+ 
+ 	if (!priv)
+-		return 0;
++		return;
+ 
+ 	if (priv->pil_h) {
+ 		rproc_shutdown(priv->pil_h);
+@@ -272,8 +272,6 @@ static int slpi_loader_remove(struct platform_device *pdev)
+ 		kobject_del(priv->boot_slpi_obj);
+ 		priv->boot_slpi_obj = NULL;
+ 	}
+-
+-	return 0;
+ }
+ 
+ /*
+@@ -424,7 +422,7 @@ class_create_err:
+ 	return -ENODEV;
+ }
+ 
+-static int sensors_ssc_remove(struct platform_device *pdev)
++static void sensors_ssc_remove(struct platform_device *pdev)
+ {
+ 	slpi_loader_remove(pdev);
+ 	cdev_del(sns_ctl.cdev);
+@@ -433,8 +431,6 @@ static int sensors_ssc_remove(struct platform_device *pdev)
+ 	device_destroy(sns_ctl.dev_class, sns_ctl.dev_num);
+ 	unregister_chrdev_region(sns_ctl.dev_num, 1);
+ 	class_destroy(sns_ctl.dev_class);
+-
+-	return 0;
+ }
+ 
+ static const struct of_device_id msm_ssc_sensors_dt_match[] = {
+diff --git a/drivers/soc/qcom/socinfo.c b/drivers/soc/qcom/socinfo.c
+index 963772f45489d4d0e15d4893ac40d64502fe90bd..39b8df504bfb2be0fa19c87fbc482fbce648655e 100644
+--- a/drivers/soc/qcom/socinfo.c
++++ b/drivers/soc/qcom/socinfo.c
+@@ -5,6 +5,8 @@
+  */
+ 
+ #include <linux/debugfs.h>
++#include <linux/unaligned.h>
++#include <soc/qcom/socinfo.h>
+ #include <linux/err.h>
+ #include <linux/module.h>
+ #include <linux/platform_device.h>
+@@ -783,6 +785,185 @@ static void socinfo_debugfs_init(struct qcom_socinfo *qcom_socinfo,
+ static void socinfo_debugfs_exit(struct qcom_socinfo *qcom_socinfo) {  }
+ #endif /* CONFIG_DEBUG_FS */
+ 
++/* SMEM v16 stores the GPU identity in a variable-offset part table. */
++static const struct socinfo *marble_info;
++static u32 socinfo_format;
++static struct {
++	u32 gpu_chip_id;
++	u32 vulkan_id;
++	char part_name[32];
++} gpu_part;
++
++static void socinfo_parse_gpu(const struct socinfo *info, size_t size)
++{
++	const size_t stride = 3 * sizeof(u32) + sizeof(gpu_part.part_name);
++	const u8 *entry;
++	u32 count, offset;
++
++	if (size < offsetofend(struct socinfo, nnum_partname_mapping) ||
++	    le32_to_cpu(info->fmt) < 16)
++		return;
++
++	marble_info = info;
++	socinfo_format = le32_to_cpu(info->fmt);
++	count = le32_to_cpu(info->nnum_partname_mapping);
++	offset = le32_to_cpu(info->npartnamemap_offset);
++	if (offset > size || count > SOCINFO_PART_MAX_PARTTYPE ||
++	    count > (size - offset) / stride)
++		return;
++
++	entry = (const u8 *)info + offset;
++	for (; count; count--, entry += stride) {
++		if (get_unaligned_le32(entry) != SOCINFO_PART_GPU)
++			continue;
++		gpu_part.gpu_chip_id = get_unaligned_le32(entry + 4);
++		gpu_part.vulkan_id = get_unaligned_le32(entry + 8);
++		strscpy(gpu_part.part_name, (const char *)entry + 12, sizeof(gpu_part.part_name));
++		break;
++	}
++}
++
++static uint32_t socinfo_get_feature_code_id(void)
++{
++	uint32_t fc_id;
++
++	if (!marble_info || socinfo_format < 16)
++		return SOCINFO_FC_UNKNOWN;
++
++	fc_id = le32_to_cpu(marble_info->feature_code);
++	if (fc_id <= SOCINFO_FC_UNKNOWN || fc_id >= SOCINFO_FC_INT_RESERVE)
++		return SOCINFO_FC_UNKNOWN;
++
++	return fc_id;
++}
++
++static uint32_t socinfo_get_pcode_id(void)
++{
++	uint32_t pcode;
++
++	if (!marble_info || socinfo_format < 16)
++		return SOCINFO_PCODE_RESERVE;
++
++	pcode = le32_to_cpu(marble_info->pcode);
++	if (pcode <= SOCINFO_PCODE_UNKNOWN || pcode >= SOCINFO_PCODE_RESERVE)
++		return SOCINFO_PCODE_UNKNOWN;
++
++	return pcode;
++}
++
++int socinfo_get_feature_code(void)
++{
++	if (socinfo_format < 16) {
++		pr_warn("socinfo: Feature code is not supported by bootloaders\n");
++		return -EINVAL;
++	}
++
++	return socinfo_get_feature_code_id();
++}
++EXPORT_SYMBOL(socinfo_get_feature_code);
++
++int socinfo_get_pcode(void)
++{
++	if (socinfo_format < 16) {
++		pr_warn("socinfo: pcode is not supported by bootloaders\n");
++		return -EINVAL;
++	}
++
++	return socinfo_get_pcode_id();
++}
++EXPORT_SYMBOL(socinfo_get_pcode);
++
++char *socinfo_get_partinfo_part_name(unsigned int part_id)
++{
++	if (socinfo_format < 16 || part_id >= SOCINFO_PART_MAX_PARTTYPE)
++		return NULL;
++
++	switch (part_id) {
++	case SOCINFO_PART_GPU:
++		return gpu_part.part_name;
++	default:
++		break;
++	}
++
++	return NULL;
++}
++EXPORT_SYMBOL(socinfo_get_partinfo_part_name);
++
++uint32_t socinfo_get_partinfo_chip_id(unsigned int part_id)
++{
++	uint32_t chip_id;
++
++	if (socinfo_format < 16 || part_id >= SOCINFO_PART_MAX_PARTTYPE)
++		return 0;
++
++	switch (part_id) {
++	case SOCINFO_PART_GPU:
++		chip_id = gpu_part.gpu_chip_id;
++		break;
++	default:
++		chip_id = 0;
++		break;
++	}
++
++	return chip_id;
++}
++EXPORT_SYMBOL(socinfo_get_partinfo_chip_id);
++
++uint32_t socinfo_get_partinfo_vulkan_id(unsigned int part_id)
++{
++	if (socinfo_format < 16 || part_id != SOCINFO_PART_GPU)
++		return  0;
++
++	return gpu_part.vulkan_id;
++}
++EXPORT_SYMBOL(socinfo_get_partinfo_vulkan_id);
++
++/* Waipio SMEM exposes one availability mask per part. */
++int socinfo_get_part_count(enum subset_part_type part)
++{
++	if (part <= PART_UNKNOWN || part >= NUM_PARTS_MAX)
++		return -EINVAL;
++
++	return 1;
++}
++EXPORT_SYMBOL(socinfo_get_part_count);
++
++int socinfo_get_subpart_info(enum subset_part_type part, u32 *part_info, u32 num_parts)
++{
++	struct socinfo_v21 {
++		struct socinfo base;
++		__le32 raw_package_type;
++		__le32 nsubpart_feat_array_offset;
++	};
++	const struct socinfo_v21 *info;
++	size_t size;
++	u32 offset;
++
++	if (!part_info || !num_parts || socinfo_get_part_count(part) < 0)
++		return -EINVAL;
++
++	info = qcom_smem_get(QCOM_SMEM_HOST_ANY, SMEM_HW_SW_BUILD_ID, &size);
++	if (IS_ERR(info))
++		return PTR_ERR(info);
++	if (size < offsetofend(struct socinfo, nsubset_parts_array_offset) ||
++	    le32_to_cpu(info->base.fmt) < 14 || !info->base.num_subset_parts)
++		return -EINVAL;
++
++	if (le32_to_cpu(info->base.fmt) >= 21) {
++		if (size < sizeof(*info))
++			return -EINVAL;
++		offset = le32_to_cpu(info->nsubpart_feat_array_offset);
++	} else {
++		offset = le32_to_cpu(info->base.nsubset_parts_array_offset);
++	}
++
++	if (!offset || offset > size || part >= (size - offset) / sizeof(u32))
++		return -EINVAL;
++	*part_info = get_unaligned_le32((const u8 *)info + offset + part * sizeof(u32));
++	return 0;
++}
++EXPORT_SYMBOL(socinfo_get_subpart_info);
++
+ static int qcom_socinfo_probe(struct platform_device *pdev)
+ {
+ 	struct qcom_socinfo *qs;
+@@ -800,6 +981,7 @@ static int qcom_socinfo_probe(struct platform_device *pdev)
+ 	if (!qs)
+ 		return -ENOMEM;
+ 
++	socinfo_parse_gpu(info, item_size);
+ 	qs->attr.family = "Snapdragon";
+ 	qs->attr.machine = socinfo_machine(&pdev->dev,
+ 					   le32_to_cpu(info->id));
+diff --git a/drivers/soc/qcom/sps/sps.c b/drivers/soc/qcom/sps/sps.c
+index 6111a9c8437bcca7f6eacca4f6b43e5dc7e4a6ac..f39f77f75bc70b73f4c1c762bf60b8f9612cc0f3 100644
+--- a/drivers/soc/qcom/sps/sps.c
++++ b/drivers/soc/qcom/sps/sps.c
+@@ -2867,7 +2867,7 @@ alloc_chrdev_region_err:
+ 	return ret;
+ }
+ 
+-static int msm_sps_remove(struct platform_device *pdev)
++static void msm_sps_remove(struct platform_device *pdev)
+ {
+ 	SPS_DBG3(sps, "sps: Enter\n");
+ 
+@@ -2881,7 +2881,6 @@ static int msm_sps_remove(struct platform_device *pdev)
+ 		clk_put(sps->pmem_clk);
+ 	clk_put(sps->bamdma_clk);
+ 
+-	return 0;
+ }
+ 
+ static struct platform_driver msm_sps_driver = {
+diff --git a/drivers/soc/qcom/sys_pm_vx.c b/drivers/soc/qcom/sys_pm_vx.c
+index 18895970cedd0c8f6becb26c530b45d7ae989fa7..1b609fa99420856b87e1b04e5a05b749fa8ffe45 100644
+--- a/drivers/soc/qcom/sys_pm_vx.c
++++ b/drivers/soc/qcom/sys_pm_vx.c
+@@ -544,6 +544,9 @@ DEFINE_DEBUGFS_ATTRIBUTE(trigger_dump_enable_fops,
+ 			trigger_dump_enable_set,
+ 			"%lld\n");
+ 
++void trigger_dump_enable(void);
++void trigger_dump_disable(void);
++
+ void trigger_dump_enable(void)
+ {
+ 	mutex_lock(&g_pd->lock);
+@@ -677,7 +680,7 @@ fail_create_debug_time:
+ 	return ret;
+ }
+ 
+-static int vx_remove(struct platform_device *pdev)
++static void vx_remove(struct platform_device *pdev)
+ {
+ 	struct vx_platform_data *pd = platform_get_drvdata(pdev);
+ 
+@@ -687,8 +690,6 @@ static int vx_remove(struct platform_device *pdev)
+ 	device_remove_file(&pdev->dev, &dev_attr_set_timer_ms);
+ 	qmp_put(pd->qmp);
+ 	subsystem_sleep_debug_enable(false);
+-
+-	return 0;
+ }
+ 
+ static int vx_suspend(struct device *dev)
+diff --git a/drivers/soc/qcom/sysmon_subsystem_stats.c b/drivers/soc/qcom/sysmon_subsystem_stats.c
+index 30e299d098e42cbf29d794bbfd4ab688751216ce..9bda032085eb752c743edaa8320d46ab3ea1d846 100644
+--- a/drivers/soc/qcom/sysmon_subsystem_stats.c
++++ b/drivers/soc/qcom/sysmon_subsystem_stats.c
+@@ -904,7 +904,7 @@ EXPORT_SYMBOL_GPL(sysmon_stats_query_q6_votes);
+ /*Checks for DSP power collapse and resets the q6 average
+  *load to zero if dsp is power collapsed.
+  */
+-u32 sysmon_read_q6_load(enum dsp_id_t dsp_id)
++static u32 sysmon_read_q6_load(enum dsp_id_t dsp_id)
+ {
+ 	struct sysmon_smem_q6_load_stats sysmon_q6_load;
+ 	u64 last_q6load_update_at = 0;
+diff --git a/drivers/soc/qcom/tmecom/tme_hwkm_master.c b/drivers/soc/qcom/tmecom/tme_hwkm_master.c
+index 6878a6a6927e105c584172378e3f8c50969f1e06..bf96a222119fbc57293377a15012b053e015eb5b 100644
+--- a/drivers/soc/qcom/tmecom/tme_hwkm_master.c
++++ b/drivers/soc/qcom/tmecom/tme_hwkm_master.c
+@@ -7,26 +7,13 @@
+ #include <linux/err.h>
+ #include <linux/module.h>
+ #include <linux/slab.h>
++#include <linux/tme_hwkm_master.h>
+ 
+ #include "tme_hwkm_master_intf.h"
+ #include "tmecom.h"
+ 
+-#define TME_MSG_CBOR_TAG_HWKM   (303)
+-
+-#define TME_CLEAR_KEY_CBOR_TAG     0x482F01D9 /* _be32 0xD9012F48 */
+-#define TME_DERIVE_KEY_CBOR_TAG    0x582F01D9 /* _be32 0xD9012F58 */
+-#define TME_GENERATE_KEY_CBOR_TAG  0x542F01D9 /* _be32 0xD9012F54 */
+-#define TME_IMPORT_KEY_CBOR_TAG    0x582F01D9 /* _be32 0xD9012F58 */
+-#define TME_WRAP_KEY_CBOR_TAG      0x502F01D9 /* _be32 0xD9012F50 */
+-#define TME_UNWRAP_KEY_CBOR_TAG    0x582F01D9 /* _be32 0xD9012F58 */
+ #define TME_BORADCAST_KEY_CBOR_TAG 0x442F01D9 /* _be32 0xD9012F44 */
+ 
+-/*
+- * Static alloc for wrapped key
+- * Protected by tmecom dev mutex
+- */
+-static struct wrap_key_resp gwrpk_response = {0};
+-
+ static inline uint32_t update_ext_err(
+ 		struct tme_ext_err_info *err_info,
+ 		struct tme_response_sts *result)
+@@ -44,318 +31,9 @@ static inline uint32_t update_ext_err(
+ 		err_info->seq_kp_err_status0 ||
+ 		err_info->seq_kp_err_status1;
+ 
+-	print_hex_dump_bytes("err_info decoded bytes : ",
+-			DUMP_PREFIX_ADDRESS, (void *)err_info,
+-			sizeof(*err_info));
+-
+-	return  is_failure ? 1 : 0;
++	return is_failure ? -EIO : 0;
+ }
+ 
+-uint32_t tme_hwkm_master_clearkey(uint32_t key_id,
+-		struct tme_ext_err_info *err_info)
+-{
+-	struct clear_key_req *request = NULL;
+-	struct tme_response_sts *response = NULL;
+-	uint32_t ret = 0;
+-	size_t response_len = sizeof(*response);
+-
+-	if (!err_info)
+-		return -EINVAL;
+-
+-	request = kzalloc(sizeof(*request), GFP_KERNEL);
+-	response = kzalloc(response_len, GFP_KERNEL);
+-
+-	if (!request || !response) {
+-		ret = -ENOMEM;
+-		goto err_exit;
+-	}
+-
+-	request->cmd.code    = TME_HWKM_CMD_CLEAR_KEY;
+-	request->key_id      = key_id;
+-	request->cbor_header = TME_CLEAR_KEY_CBOR_TAG;
+-
+-	ret = tmecom_process_request(request, sizeof(*request), response,
+-			&response_len);
+-
+-	if (ret != 0) {
+-		pr_err("HWKM clear key request failed for %d\n", key_id);
+-		goto err_exit;
+-	}
+-
+-	if (response_len != sizeof(*response)) {
+-		pr_err("HWKM response failed with invalid length: %zu, %zu\n",
+-				response_len, sizeof(response));
+-		ret = -EBADMSG;
+-		goto err_exit;
+-	}
+-
+-	ret = update_ext_err(err_info, response);
+-
+-err_exit:
+-	kfree(request);
+-	kfree(response);
+-	return ret;
+-}
+-EXPORT_SYMBOL(tme_hwkm_master_clearkey);
+-
+-uint32_t tme_hwkm_master_generatekey(uint32_t key_id,
+-		struct tme_key_policy *policy,
+-		uint32_t cred_slot,
+-		struct tme_ext_err_info *err_info)
+-{
+-	struct gen_key_req *request = NULL;
+-	struct tme_response_sts *response = NULL;
+-	uint32_t ret = 0;
+-	size_t response_len = sizeof(*response);
+-
+-	if (!err_info || !policy)
+-		return -EINVAL;
+-
+-	request = kzalloc(sizeof(*request), GFP_KERNEL);
+-	response = kzalloc(response_len, GFP_KERNEL);
+-
+-	if (!request || !response) {
+-		ret = -ENOMEM;
+-		goto err_exit;
+-	}
+-
+-	request->cmd.code    = TME_HWKM_CMD_GENERATE_KEY;
+-	request->key_id      = key_id;
+-	request->cred_slot   = cred_slot;
+-	request->cbor_header = TME_GENERATE_KEY_CBOR_TAG;
+-	memcpy(&request->key_policy, policy, sizeof(*policy));
+-
+-	ret = tmecom_process_request(request, sizeof(*request), response,
+-			&response_len);
+-
+-	if (ret != 0) {
+-		pr_err("HWKM generate key request failed for %d\n", key_id);
+-		goto err_exit;
+-	}
+-
+-	if (response_len != sizeof(*response)) {
+-		pr_err("HWKM response failed with invalid length: %zu, %zu\n",
+-				response_len, sizeof(response));
+-		ret = -EBADMSG;
+-		goto err_exit;
+-	}
+-
+-	ret = update_ext_err(err_info, response);
+-
+-err_exit:
+-	kfree(request);
+-	kfree(response);
+-	return ret;
+-}
+-EXPORT_SYMBOL(tme_hwkm_master_generatekey);
+-
+-uint32_t tme_hwkm_master_derivekey(uint32_t key_id,
+-		struct tme_kdf_spec *kdf_info,
+-		uint32_t cred_slot,
+-		struct tme_ext_err_info *err_info)
+-{
+-	struct derive_key_req *request = NULL;
+-	struct tme_response_sts *response = NULL;
+-	uint32_t ret = 0;
+-	size_t response_len = sizeof(*response);
+-
+-	if (!kdf_info || !err_info)
+-		return -EINVAL;
+-
+-	request = kzalloc(sizeof(*request), GFP_KERNEL);
+-	response = kzalloc(response_len, GFP_KERNEL);
+-
+-	if (!request || !response) {
+-		ret = -ENOMEM;
+-		goto err_exit;
+-	}
+-
+-	request->cmd.code    = TME_HWKM_CMD_DERIVE_KEY;
+-	request->key_id      = key_id;
+-	request->cred_slot   = cred_slot;
+-	request->cbor_header = TME_DERIVE_KEY_CBOR_TAG;
+-	memcpy(&request->kdf_info, kdf_info, sizeof(*kdf_info));
+-
+-	ret = tmecom_process_request(request, sizeof(*request), response,
+-			&response_len);
+-
+-	if (ret != 0) {
+-		pr_err("HWKM derive key request failed for %d\n", key_id);
+-		goto err_exit;
+-	}
+-
+-	if (response_len != sizeof(*response)) {
+-		pr_err("HWKM response failed with invalid length: %zu, %zu\n",
+-				response_len, sizeof(response));
+-		ret = -EBADMSG;
+-		goto err_exit;
+-	}
+-
+-	ret = update_ext_err(err_info, response);
+-
+-err_exit:
+-	kfree(request);
+-	kfree(response);
+-	return ret;
+-}
+-EXPORT_SYMBOL(tme_hwkm_master_derivekey);
+-
+-uint32_t tme_hwkm_master_wrapkey(uint32_t key_id,
+-		uint32_t targetkey_id,
+-		uint32_t cred_slot,
+-		struct tme_wrapped_key *wrapped,
+-		struct tme_ext_err_info *err_info)
+-{
+-	struct wrap_key_req *request = NULL;
+-	struct wrap_key_resp *wrpk_response = NULL;
+-	uint32_t ret = 0;
+-	size_t response_len = sizeof(*wrpk_response);
+-
+-	if (!wrapped || !err_info)
+-		return -EINVAL;
+-
+-	request = kzalloc(sizeof(*request), GFP_KERNEL);
+-	wrpk_response = &gwrpk_response;
+-
+-	if (!request)
+-		return -ENOMEM;
+-
+-	request->cmd.code       = TME_HWKM_CMD_WRAP_KEY;
+-	request->key_id         = key_id;
+-	request->target_key_id  = targetkey_id;
+-	request->cbor_header    = TME_WRAP_KEY_CBOR_TAG;
+-
+-	ret = tmecom_process_request(request, sizeof(*request), wrpk_response,
+-			&response_len);
+-
+-	if (ret != 0) {
+-		pr_err("HWKM wrap key request failed for %d\n", key_id);
+-		goto err_exit;
+-	}
+-
+-	if (response_len != sizeof(*wrpk_response)) {
+-		pr_err("HWKM response failed with invalid length: %zu, %zu\n",
+-				response_len, sizeof(wrpk_response));
+-		ret = -EBADMSG;
+-		goto err_exit;
+-	}
+-
+-	ret = update_ext_err(err_info, &wrpk_response->status);
+-
+-	if (!ret)
+-		memcpy(wrapped, &wrpk_response->wrapped_key, sizeof(*wrapped));
+-
+-err_exit:
+-	kfree(request);
+-	return ret;
+-}
+-EXPORT_SYMBOL(tme_hwkm_master_wrapkey);
+-
+-uint32_t tme_hwkm_master_unwrapkey(uint32_t key_id,
+-		uint32_t kwkey_id,
+-		uint32_t cred_slot,
+-		struct tme_wrapped_key *wrapped,
+-		struct tme_ext_err_info *err_info)
+-{
+-	struct unwrap_key_req *request = NULL;
+-	struct tme_response_sts *response = NULL;
+-	uint32_t ret = 0;
+-	size_t response_len = sizeof(*response);
+-
+-	if (!wrapped || !err_info)
+-		return -EINVAL;
+-
+-	request = kzalloc(sizeof(*request), GFP_KERNEL);
+-	response = kzalloc(response_len, GFP_KERNEL);
+-
+-	if (!request || !response) {
+-		ret = -ENOMEM;
+-		goto err_exit;
+-	}
+-
+-	request->cmd.code    = TME_HWKM_CMD_UNWRAP_KEY;
+-	request->key_id      = key_id;
+-	request->kw_key_id   = kwkey_id;
+-	request->cbor_header = TME_UNWRAP_KEY_CBOR_TAG;
+-	memcpy(&request->wrapped, wrapped, sizeof(*wrapped));
+-
+-	ret = tmecom_process_request(request, sizeof(*request), response,
+-			&response_len);
+-
+-	if (ret != 0) {
+-		pr_err("HWKM unwrap key request failed for %d\n", key_id);
+-		goto err_exit;
+-	}
+-
+-	if (response_len != sizeof(*response)) {
+-		pr_err("HWKM response failed with invalid length: %zu, %zu\n",
+-				response_len, sizeof(response));
+-		ret = -EBADMSG;
+-		goto err_exit;
+-	}
+-
+-	ret = update_ext_err(err_info, response);
+-
+-err_exit:
+-	kfree(request);
+-	kfree(response);
+-	return ret;
+-}
+-EXPORT_SYMBOL(tme_hwkm_master_unwrapkey);
+-
+-uint32_t tme_hwkm_master_importkey(uint32_t key_id,
+-		struct tme_key_policy *policy,
+-		struct tme_plaintext_key *key_material,
+-		uint32_t cred_slot,
+-		struct tme_ext_err_info *err_info)
+-{
+-	struct import_key_req *request = NULL;
+-	struct tme_response_sts *response = NULL;
+-	uint32_t ret = 0;
+-	size_t response_len = sizeof(*response);
+-
+-	if (!key_material || !err_info || !policy)
+-		return -EINVAL;
+-
+-	request = kzalloc(sizeof(*request), GFP_KERNEL);
+-	response = kzalloc(response_len, GFP_KERNEL);
+-
+-	if (!request || !response) {
+-		ret = -ENOMEM;
+-		goto err_exit;
+-	}
+-
+-	request->cmd.code     = TME_HWKM_CMD_IMPORT_KEY;
+-	request->key_id       = key_id;
+-	request->cred_slot    = cred_slot;
+-	request->cbor_header  = TME_IMPORT_KEY_CBOR_TAG;
+-	memcpy(&request->key_policy, policy, sizeof(*policy));
+-	memcpy(&request->key_material, key_material, sizeof(*key_material));
+-
+-	ret = tmecom_process_request(request, sizeof(*request), response,
+-			&response_len);
+-
+-	if (ret != 0) {
+-		pr_err("HWKM import key request failed for %d\n", key_id);
+-		goto err_exit;
+-	}
+-
+-	if (response_len != sizeof(*response)) {
+-		pr_err("HWKM response failed with invalid length: %zu, %zu\n",
+-				response_len, sizeof(response));
+-		ret = -EBADMSG;
+-		goto err_exit;
+-	}
+-
+-	ret = update_ext_err(err_info, response);
+-
+-err_exit:
+-	kfree(request);
+-	kfree(response);
+-	return ret;
+-}
+-EXPORT_SYMBOL(tme_hwkm_master_importkey);
+-
+ uint32_t tme_hwkm_master_broadcast_transportkey(
+ 		struct tme_ext_err_info *err_info)
+ {
+@@ -382,13 +60,12 @@ uint32_t tme_hwkm_master_broadcast_transportkey(
+ 			&response_len);
+ 
+ 	if (ret != 0) {
+-		pr_err("HWKM broadcast TP key request failed\n");
+ 		goto err_exit;
+ 	}
+ 
+ 	if (response_len != sizeof(*response)) {
+ 		pr_err("HWKM response failed with invalid length: %zu, %zu\n",
+-				response_len, sizeof(response));
++				response_len, sizeof(*response));
+ 		ret = -EBADMSG;
+ 		goto err_exit;
+ 	}
+@@ -401,4 +78,3 @@ err_exit:
+ 	return ret;
+ }
+ EXPORT_SYMBOL(tme_hwkm_master_broadcast_transportkey);
+-
+diff --git a/drivers/soc/qcom/tmecom/tme_hwkm_master_intf.h b/drivers/soc/qcom/tmecom/tme_hwkm_master_intf.h
+index d9bca7fc947e88d3aa67e9e23d4eb7c9baac9f05..55671c0c6e2af428ca1c52cf97156313f575ba42 100644
+--- a/drivers/soc/qcom/tmecom/tme_hwkm_master_intf.h
++++ b/drivers/soc/qcom/tmecom/tme_hwkm_master_intf.h
+@@ -129,4 +129,3 @@ struct broadcast_tpkey_req {
+ 
+ 
+ #endif /* _TME_HWKM_MASTER_INTERFACE_H_ */
+-
+diff --git a/drivers/soc/qcom/tmecom/tmecom.c b/drivers/soc/qcom/tmecom/tmecom.c
+index 04ecf8e0c2aa895f15f128c47e9170f65d17cd83..ddacc31324d29a28b995324558f599806ba6597a 100644
+--- a/drivers/soc/qcom/tmecom/tmecom.c
++++ b/drivers/soc/qcom/tmecom/tmecom.c
+@@ -7,47 +7,30 @@
+ 
+ #include <linux/module.h>
+ #include <linux/kernel.h>
+-#include <linux/init.h>
+ #include <linux/mailbox_client.h>
+-#include <linux/seq_file.h>
+-#include <linux/debugfs.h>
+ #include <linux/platform_device.h>
+ #include <linux/mailbox/qmp.h>
+-#include <linux/uaccess.h>
+-#include <linux/mailbox_controller.h>
++
++#include <linux/of.h>
++#include <linux/slab.h>
+ 
+ #include "tmecom.h"
+ 
+ struct tmecom {
+-	struct device *dev;
+ 	struct mbox_client cl;
+ 	struct mbox_chan *chan;
+ 	struct mutex lock;
+-	struct qmp_pkt pkt;
++	spinlock_t rx_lock;
+ 	wait_queue_head_t waitq;
+-	void *txbuf;
+ 	bool rx_done;
++	u32 rx_size;
++	u8 rxbuf[MBOX_MAX_MSG_LEN] __aligned(4);
++	u8 txbuf[MBOX_MAX_MSG_LEN] __aligned(4);
+ };
+ 
+-#if IS_ENABLED(CONFIG_DEBUG_FS) && IS_ENABLED(CONFIG_QTI_HW_KEY_MANAGER)
+-#include <linux/tme_hwkm_master_defs.h>
+-#include <linux/tme_hwkm_master.h>
+-
+-char dpkt[MBOX_MAX_MSG_LEN + 1];
+-struct dentry *debugfs_file;
+-#endif /* CONFIG_DEBUG_FS */
+-
++static DEFINE_MUTEX(tme_device_lock);
+ static struct tmecom *tmedev;
+ 
+-/**
+- * tmecom_msg_hdr - Request/Response message header between HLOS and TME.
+- *
+- * This header is proceeding any request specific parameters.
+- * The transaction id is used to match request with response.
+- *
+- * Note: glink/QMP layer provides the rx/tx data size, so user payload size
+- * is calculated by reducing the header size.
+- */
+ struct tmecom_msg_hdr {
+ 	unsigned int reserved; /* for future use */
+ 	unsigned int txnid;    /* transaction id */
+@@ -56,253 +39,106 @@ struct tmecom_msg_hdr {
+ #define CBOR_NUM_BYTES (sizeof(unsigned int))
+ #define TMECOM_RX_HDR_SIZE (TMECOM_TX_HDR_SIZE + CBOR_NUM_BYTES)
+ 
+-/*
+- * CBOR encode emulation
+- * Prepend tmecom_msg_hdr space
+- * CBOR tag is prepended in request
+- */
+-static inline size_t tmecom_encode(struct tmecom *tdev, const void *reqbuf,
+-		size_t size)
+-{
+-	unsigned int *msg = tdev->txbuf + TMECOM_TX_HDR_SIZE;
+-	unsigned int *src = (unsigned int *)reqbuf;
+-
+-	memcpy(msg, src, size);
+-	return (size + TMECOM_TX_HDR_SIZE);
+-}
+-
+-/*
+- * CBOR decode emulation
+- * Strip tmecom_msg_hdr & CBOR tag
+- */
+-static inline size_t tmecom_decode(struct tmecom *tdev, void *respbuf)
+-{
+-	unsigned int *msg = tdev->pkt.data + TMECOM_RX_HDR_SIZE;
+-	unsigned int *rbuf = (unsigned int *)respbuf;
+-
+-	memcpy(rbuf, msg, (tdev->pkt.size - TMECOM_RX_HDR_SIZE));
+-	return (tdev->pkt.size - TMECOM_RX_HDR_SIZE);
+-}
+-
+-static bool tmecom_check_rx_done(struct tmecom *tdev)
++int tmecom_process_request(const void *reqbuf, size_t reqsize,
++			   void *respbuf, size_t *respsize)
+ {
+-	return  tdev->rx_done;
+-}
+-
+-int tmecom_process_request(const void *reqbuf, size_t reqsize, void *respbuf,
+-		size_t *respsize)
+-{
+-	struct tmecom *tdev = tmedev;
+-	long time_left = 0;
+-	int ret = 0;
+-
+-	/*
+-	 * Check to handle if probe is not successful or not completed yet
+-	 */
+-	if (!tdev) {
+-		pr_err("%s: tmecom dev is NULL\n", __func__);
+-		return -ENODEV;
+-	}
+-
+-	if (!reqbuf || !reqsize || (reqsize > MBOX_MAX_MSG_LEN)) {
+-		dev_err(tdev->dev, "invalid reqbuf or reqsize\n");
+-		return -EINVAL;
+-	}
+-
+-	if (!respbuf || !respsize || (*respsize > MBOX_MAX_MSG_LEN)) {
+-		dev_err(tdev->dev, "invalid respbuf or respsize\n");
+-		return -EINVAL;
+-	}
+-
+-	mutex_lock(&tdev->lock);
+-
+-	tdev->rx_done = false;
+-	tdev->pkt.size = tmecom_encode(tdev, reqbuf, reqsize);
+-	/*
+-	 * Controller expects a 4 byte aligned buffer
+-	 */
+-	tdev->pkt.size = (tdev->pkt.size + 0x3) & ~0x3;
+-	tdev->pkt.data = tdev->txbuf;
+-
+-	pr_debug("tmecom encoded request size = %u\n", tdev->pkt.size);
+-	print_hex_dump_bytes("tmecom sending bytes : ",
+-			DUMP_PREFIX_ADDRESS, tdev->pkt.data, tdev->pkt.size);
+-
+-	if (mbox_send_message(tdev->chan, &tdev->pkt) < 0) {
+-		dev_err(tdev->dev, "failed to send qmp message\n");
+-		ret = -EAGAIN;
+-		goto err_exit;
+-	}
+-
+-	time_left = wait_event_interruptible_timeout(tdev->waitq,
+-			tmecom_check_rx_done(tdev), tdev->cl.tx_tout);
+-
+-	if (!time_left) {
+-		dev_err(tdev->dev, "request timed out\n");
+-		ret = -ETIMEDOUT;
+-		goto err_exit;
+-	}
+-
+-	dev_info(tdev->dev, "response received\n");
+-
+-	pr_debug("tmecom received size = %u\n", tdev->pkt.size);
+-	print_hex_dump_bytes("tmecom received bytes : ",
+-			DUMP_PREFIX_ADDRESS, tdev->pkt.data, tdev->pkt.size);
+-
+-	if (tdev->pkt.size <= TMECOM_RX_HDR_SIZE) {
+-		dev_err(tdev->dev, "invalid pkt.size received\n");
+-		ret = -EPROTO;
+-		goto err_exit;
+-	}
+-
+-	*respsize = tmecom_decode(tdev, respbuf);
+-
+-	tdev->rx_done = false;
+-	ret = 0;
+-
+-err_exit:
+-	mutex_unlock(&tdev->lock);
+-	return ret;
+-}
+-EXPORT_SYMBOL_GPL(tmecom_process_request);
+-
+-#if IS_ENABLED(CONFIG_DEBUG_FS) && IS_ENABLED(CONFIG_QTI_HW_KEY_MANAGER)
+-static ssize_t tmecom_debugfs_write(struct file *file,
+-		const char __user *userstr, size_t len, loff_t *pos)
+-{
+-	int ret = 0;
+-	size_t rxlen = 0;
+-	struct tme_ext_err_info *err_info = (struct tme_ext_err_info *)dpkt;
++	struct qmp_pkt pkt;
++	struct tmecom *tdev;
++	long left;
++	int ret;
+ 
+-	if (!len || (len > MBOX_MAX_MSG_LEN)) {
+-		pr_err("invalid message length\n");
++	if (!reqbuf || !reqsize || reqsize > MBOX_MAX_MSG_LEN - TMECOM_TX_HDR_SIZE ||
++	    !respbuf || !respsize)
+ 		return -EINVAL;
+-	}
+-
+-	memset(dpkt, 0, sizeof(*dpkt));
+-	ret = copy_from_user(dpkt, userstr, len);
+-	if (ret) {
+-		pr_err("%s copy from user failed, ret=%d\n", __func__, ret);
+-		return len;
+-	}
+-
+-	tmecom_process_request(dpkt, len, dpkt, &rxlen);
+-
+-	print_hex_dump_bytes("tmecom decoded bytes : ",
+-			DUMP_PREFIX_ADDRESS, dpkt, rxlen);
+ 
+-	pr_debug("calling TME_HWKM_CMD_BROADCAST_TP_KEY api\n");
+-	ret = tme_hwkm_master_broadcast_transportkey(err_info);
+-
+-	if (ret == 0)
+-		pr_debug("%s successful\n", __func__);
++	/* Keep the channel and its devm buffers live through the reply. */
++	guard(mutex)(&tme_device_lock);
++	tdev = tmedev;
++	if (!tdev)
++		return -ENODEV;
+ 
+-	return len;
++	guard(mutex)(&tdev->lock);
++	pkt.data = tdev->txbuf;
++	pkt.size = ALIGN(reqsize + TMECOM_TX_HDR_SIZE, 4);
++	memset(tdev->txbuf, 0, pkt.size);
++	memcpy(tdev->txbuf + TMECOM_TX_HDR_SIZE, reqbuf, reqsize);
++	scoped_guard(spinlock_irq, &tdev->rx_lock)
++		WRITE_ONCE(tdev->rx_done, false);
++
++	ret = mbox_send_message(tdev->chan, &pkt);
++	if (ret < 0)
++		return ret == -EBUSY ? -EAGAIN : ret;
++
++	left = wait_event_interruptible_timeout(tdev->waitq, READ_ONCE(tdev->rx_done),
++					       msecs_to_jiffies(tdev->cl.tx_tout));
++	if (left <= 0)
++		return left ? left : -ETIMEDOUT;
++
++	guard(spinlock_irq)(&tdev->rx_lock);
++	if (tdev->rx_size <= TMECOM_RX_HDR_SIZE ||
++	    tdev->rx_size - TMECOM_RX_HDR_SIZE > *respsize)
++		return -EPROTO;
++	*respsize = tdev->rx_size - TMECOM_RX_HDR_SIZE;
++	memcpy(respbuf, tdev->rxbuf + TMECOM_RX_HDR_SIZE, *respsize);
++	return 0;
+ }
+ 
+-static const struct file_operations tmecom_debugfs_ops = {
+-	.open = simple_open,
+-	.write = tmecom_debugfs_write,
+-};
+-#endif /* CONFIG_DEBUG_FS */
+-
+ static void tmecom_receive_message(struct mbox_client *client, void *message)
+ {
+-	struct tmecom *tdev = dev_get_drvdata(client->dev);
+-	struct qmp_pkt *pkt = NULL;
+-
+-	if (!message) {
+-		dev_err(tdev->dev, "spurious message received\n");
+-		goto tmecom_receive_end;
+-	}
+-
+-	if (tdev->rx_done) {
+-		dev_err(tdev->dev, "tmecom response pending\n");
+-		goto tmecom_receive_end;
++	struct tmecom *tdev = container_of(client, struct tmecom, cl);
++	const struct qmp_pkt *pkt = message;
++
++	/* QMP owns the packet only until this callback returns. */
++	scoped_guard(spinlock_irqsave, &tdev->rx_lock) {
++		if (tdev->rx_done)
++			return;
++		tdev->rx_size = 0;
++		if (pkt && pkt->data && pkt->size <= sizeof(tdev->rxbuf)) {
++			memcpy(tdev->rxbuf, pkt->data, pkt->size);
++			tdev->rx_size = pkt->size;
++		}
++		WRITE_ONCE(tdev->rx_done, true);
+ 	}
+-	pkt = (struct qmp_pkt *)message;
+-	tdev->pkt.size = pkt->size;
+-	tdev->pkt.data = pkt->data;
+-	tdev->rx_done = true;
+-tmecom_receive_end:
+ 	wake_up_interruptible(&tdev->waitq);
+ }
+ 
+ static int tmecom_probe(struct platform_device *pdev)
+ {
+ 	struct tmecom *tdev;
+-	const char *label;
+-	char name[32];
+ 
+ 	tdev = devm_kzalloc(&pdev->dev, sizeof(*tdev), GFP_KERNEL);
+ 	if (!tdev)
+ 		return -ENOMEM;
+-
++	mutex_init(&tdev->lock);
++	spin_lock_init(&tdev->rx_lock);
++	init_waitqueue_head(&tdev->waitq);
+ 	tdev->cl.dev = &pdev->dev;
+ 	tdev->cl.tx_block = true;
+ 	tdev->cl.tx_tout = 500;
+-	tdev->cl.knows_txdone = false;
+ 	tdev->cl.rx_callback = tmecom_receive_message;
+-
+-	label = of_get_property(pdev->dev.of_node, "mbox-names", NULL);
+-	if (!label)
+-		return -EINVAL;
+-	snprintf(name, 32, "%s_send_message", label);
+-
++	guard(mutex)(&tme_device_lock);
++	if (tmedev)
++		return -EBUSY;
+ 	tdev->chan = mbox_request_channel(&tdev->cl, 0);
+ 	if (IS_ERR(tdev->chan)) {
+-		dev_err(&pdev->dev, "failed to get mbox channel\n");
+-		return PTR_ERR(tdev->chan);
+-	}
+-
+-	mutex_init(&tdev->lock);
++		int ret = PTR_ERR(tdev->chan);
+ 
+-	if (tdev->chan) {
+-		tdev->txbuf =
+-			devm_kzalloc(&pdev->dev, MBOX_MAX_MSG_LEN, GFP_KERNEL);
+-		if (!tdev->txbuf) {
+-			dev_err(&pdev->dev, "message buffer alloc faile\n");
+-			return -ENOMEM;
+-		}
++		if (ret == -EAGAIN || ret == -ETIME)
++			ret = -EPROBE_DEFER;
++		return dev_err_probe(&pdev->dev, ret, "TME mailbox unavailable\n");
+ 	}
+-
+-	init_waitqueue_head(&tdev->waitq);
+-
+-#if IS_ENABLED(CONFIG_DEBUG_FS) && IS_ENABLED(CONFIG_QTI_HW_KEY_MANAGER)
+-	debugfs_file = debugfs_create_file(name, 0220, NULL, tdev,
+-			&tmecom_debugfs_ops);
+-	if (!debugfs_file)
+-		goto err;
+-#endif /* CONFIG_DEBUG_FS */
+-
+-	tdev->rx_done = false;
+-	tdev->dev = &pdev->dev;
+-	dev_set_drvdata(&pdev->dev, tdev);
+-
++	platform_set_drvdata(pdev, tdev);
+ 	tmedev = tdev;
+-
+-	dev_info(&pdev->dev, "tmecom probe success\n");
+ 	return 0;
+-#if IS_ENABLED(CONFIG_DEBUG_FS) && IS_ENABLED(CONFIG_QTI_HW_KEY_MANAGER)
+-err:
+-	mbox_free_channel(tdev->chan);
+-	return -ENOMEM;
+-#endif /* CONFIG_DEBUG_FS */
+ }
+ 
+-static int tmecom_remove(struct platform_device *pdev)
++static void tmecom_remove(struct platform_device *pdev)
+ {
+ 	struct tmecom *tdev = platform_get_drvdata(pdev);
+ 
+-#if IS_ENABLED(CONFIG_DEBUG_FS) && IS_ENABLED(CONFIG_QTI_HW_KEY_MANAGER)
+-	debugfs_remove(debugfs_file);
+-#endif /* CONFIG_DEBUG_FS */
+-
+-	if (tdev->chan)
+-		mbox_free_channel(tdev->chan);
+-
+-	dev_info(&pdev->dev, "tmecom remove success\n");
+-	return 0;
++	guard(mutex)(&tme_device_lock);
++	tmedev = NULL;
++	mbox_free_channel(tdev->chan);
+ }
+ 
+ static const struct of_device_id tmecom_match_tbl[] = {
+@@ -321,5 +157,6 @@ static struct platform_driver tmecom_driver = {
+ };
+ module_platform_driver(tmecom_driver);
+ 
++MODULE_SOFTDEP("pre: msm_qmp");
+ MODULE_DESCRIPTION("MSM TMECom QTI mailbox protocol client");
+ MODULE_LICENSE("GPL");
+diff --git a/drivers/soc/qcom/tmecom/tmelog.c b/drivers/soc/qcom/tmecom/tmelog.c
+index e8766069b88550d75b97c9845bf5a920dfd84a9c..c39d863d27cd530362e0cac8630bd120ea21564e 100644
+--- a/drivers/soc/qcom/tmecom/tmelog.c
++++ b/drivers/soc/qcom/tmecom/tmelog.c
+@@ -32,7 +32,7 @@ int tmelog_process_request(uint32_t buf, uint32_t buf_capacity, uint32_t *buf_si
+ {
+ 	struct tmelog_get_req_t *request;
+ 	struct tmelog_get_rsp_t *response;
+-	size_t response_len = 0;
++	size_t response_len = sizeof(*response);
+ 	int ret = 0;
+ 
+ 	if (!buf || !buf_size) {
+@@ -65,7 +65,7 @@ int tmelog_process_request(uint32_t buf, uint32_t buf_capacity, uint32_t *buf_si
+ 
+ 	if (response_len != sizeof(*response)) {
+ 		pr_err("Tme Log failed with invalid length: %zu, %ld\n",
+-				response_len, sizeof(response));
++				response_len, sizeof(*response));
+ 		ret = -EBADMSG;
+ 		goto err_exit;
+ 	}
+diff --git a/drivers/soc/qcom/trace_cpucp.h b/drivers/soc/qcom/trace_cpucp.h
+index 501abbebab333d3a7ac5ad59fe8bda8db323967b..55e0c905d946b6020cf35d27090f41b8251dca81 100644
+--- a/drivers/soc/qcom/trace_cpucp.h
++++ b/drivers/soc/qcom/trace_cpucp.h
+@@ -23,7 +23,7 @@ TRACE_EVENT(cpucp_log,
+ 	),
+ 
+ 	TP_fast_assign(
+-		__assign_str(str, str);
++		__assign_str(str);
+ 	),
+ 
+ 	TP_printk("%s\n", __get_str(str))
+@@ -40,7 +40,7 @@ TRACE_EVENT(pdp0_log,
+ 	),
+ 
+ 	TP_fast_assign(
+-		__assign_str(str, str);
++		__assign_str(str);
+ 	),
+ 
+ 	TP_printk("%s\n", __get_str(str))
+@@ -57,7 +57,7 @@ TRACE_EVENT(pdp1_log,
+ 	),
+ 
+ 	TP_fast_assign(
+-		__assign_str(str, str);
++		__assign_str(str);
+ 	),
+ 
+ 	TP_printk("%s\n", __get_str(str))
+diff --git a/drivers/soc/qcom/usb_bam.c b/drivers/soc/qcom/usb_bam.c
+index 893c773d9adf1fc3ccd47281cb98eddc61d92290..6b4f8b13ba7c28a39940498bcc3412d457bd311b 100644
+--- a/drivers/soc/qcom/usb_bam.c
++++ b/drivers/soc/qcom/usb_bam.c
+@@ -1460,7 +1460,7 @@ static struct notifier_block usb_bam_panic_blk = {
+ 	.notifier_call  = usb_bam_panic_notifier,
+ };
+ 
+-void usb_bam_register_panic_hdlr(void)
++static void usb_bam_register_panic_hdlr(void)
+ {
+ 	atomic_notifier_chain_register(&panic_notifier_list, &usb_bam_panic_blk);
+ }
+@@ -1660,15 +1660,13 @@ int msm_usb_bam_enable(enum usb_ctrl bam, bool bam_enable)
+ }
+ EXPORT_SYMBOL_GPL(msm_usb_bam_enable);
+ 
+-static int usb_bam_remove(struct platform_device *pdev)
++static void usb_bam_remove(struct platform_device *pdev)
+ {
+ 	struct usb_bam_ctx_type *ctx = dev_get_drvdata(&pdev->dev);
+ 
+ 	usb_bam_unregister_panic_hdlr();
+ 	sps_deregister_bam_device(ctx->h_bam);
+ 	destroy_workqueue(ctx->usb_bam_wq);
+-
+-	return 0;
+ }
+ 
+ static const struct of_device_id usb_bam_dt_match[] = {

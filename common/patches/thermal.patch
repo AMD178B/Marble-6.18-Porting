@@ -1,0 +1,1196 @@
+diff --git a/drivers/thermal/Kconfig b/drivers/thermal/Kconfig
+index a09c188b9ad11377afe232d89c60504eb7000417..74a3fd70b3381df1485557c087a1037a4aa462fd 100644
+--- a/drivers/thermal/Kconfig
++++ b/drivers/thermal/Kconfig
+@@ -518,3 +518,23 @@ config LOONGSON2_THERMAL
+ 	  temperature threshold, the interrupt will occur.
+ 
+ endif
++
++config MI_THERMAL_INTERFACE
++	tristate "xiaomi thermal control interface"
++	depends on THERMAL
++	default n
++	help
++	  This is xiaomi thermal control interface.
++
++config MI_THERMAL_MULTI_CHARGE
++	tristate "enable multi charge thermal interface"
++	depends on MI_THERMAL_INTERFACE != n
++	help
++	  Enable multi charge function in kernel, add two sysfs nodes in
++	  thermal_message.
++
++config  HAVE_CHARGE_TEMP
++	tristate "enable have charge temp node in thermal interface"
++	depends on MI_THERMAL_INTERFACE != n
++	help
++		Enable display charge temp node in kernel, add one node in thermal_message
+diff --git a/drivers/thermal/Makefile b/drivers/thermal/Makefile
+index d7718978db245faffba98ff95a07c7bcbc776fd2..de8f8bbef260b5cb13ce56fe194970c5eb69c159 100644
+--- a/drivers/thermal/Makefile
++++ b/drivers/thermal/Makefile
+@@ -68,3 +68,5 @@ obj-$(CONFIG_SPRD_THERMAL)	+= sprd_thermal.o
+ obj-$(CONFIG_KHADAS_MCU_FAN_THERMAL)	+= khadas_mcu_fan.o
+ obj-$(CONFIG_LOONGSON2_THERMAL)	+= loongson2_thermal.o
+ obj-$(CONFIG_THERMAL_CORE_TESTING)	+= testing/
++
++obj-$(CONFIG_MI_THERMAL_INTERFACE)	+= mi_thermal_interface.o
+diff --git a/drivers/thermal/mi_thermal_interface.c b/drivers/thermal/mi_thermal_interface.c
+index 4a405966b5d76315be9c70d2d22aafa8ef3ad238..345bc37dfba9213be52e0757b0a6e92090ba2dc0 100644
+--- a/drivers/thermal/mi_thermal_interface.c
++++ b/drivers/thermal/mi_thermal_interface.c
+@@ -16,10 +16,8 @@
+ #include <linux/pm_qos.h>
+ #include <linux/cpufreq.h>
+ #include <linux/kobject.h>
+-#include <linux/kernfs.h>
+ #include <linux/workqueue.h>
+ #include <linux/power_supply.h>
+-#include "../base/base.h"
+ 
+ #include "thermal_core.h"
+ 
+@@ -28,11 +26,6 @@ static struct drm_panel *prim_panel;
+ #endif
+ #define BOOST_BUFFER_SIZE 128
+ #define BOARD__BUFFER_SIZE 128
+-struct mi_thermal_device {
+-	struct device *dev;
+-	const struct class *class;
+-	struct attribute_group attrs;
+-};
+ 
+ struct freq_table {
+ 	u32 frequency;
+@@ -55,18 +48,19 @@ struct usb_monitor {
+ 	int usb_online;
+ };
+ static struct usb_monitor usb_state;
++static bool usb_notifier_registered;
+ static atomic_t charger_mode = ATOMIC_INIT(-1);
+ #endif
+ 
+-static struct mi_thermal_device mi_thermal_dev;
+-static int screen_state = 1;
+-static int screen_light = 1;
++static struct device *mi_thermal_dev;
++static int screen_state = 0;
++static int screen_light = 0;
+ #if IS_ENABLED(CONFIG_HAVE_MULTI_SCREEN)
+ static void *cookie_sec = NULL;
+ static struct drm_panel *sec_panel;
+ static int retry_count_sec = 10;
+ #endif
+-static int screen_last_status = 1;
++static int screen_last_status = 0;
+ static void *cookie = NULL;
+ 
+ static atomic_t temp_state = ATOMIC_INIT(0);
+@@ -113,7 +107,7 @@ static int cpufreq_set_level(struct cpufreq_device *cdev, unsigned long state)
+ 				       cdev->freq_table[state].frequency);
+ }
+ 
+-void cpu_limits_set_level(unsigned int cpu, unsigned int max_freq)
++static void cpu_limits_set_level(unsigned int cpu, unsigned int max_freq)
+ {
+ 	struct cpufreq_device *cpufreq_dev;
+ 	unsigned int level = 0;
+@@ -171,12 +165,15 @@ static int cpu_thermal_init(void)
+ 			pr_debug(
+ 				"%s: CPUFreq table not found or has no valid entries\n",
+ 				__func__);
++			cpufreq_cpu_put(policy);
+ 			return -ENODEV;
+ 		}
+ 
+ 		cpufreq_dev = kzalloc(sizeof(*cpufreq_dev), GFP_KERNEL);
+-		if (!cpufreq_dev)
++		if (!cpufreq_dev) {
++			cpufreq_cpu_put(policy);
+ 			return -ENOMEM;
++		}
+ 
+ 		cpufreq_dev->policy = policy;
+ 		cpufreq_dev->qos_req = req;
+@@ -186,8 +183,11 @@ static int cpu_thermal_init(void)
+ 
+ 		cpufreq_dev->freq_table = kmalloc_array(
+ 			i, sizeof(*cpufreq_dev->freq_table), GFP_KERNEL);
+-		if (!cpufreq_dev->freq_table)
++		if (!cpufreq_dev->freq_table) {
++			kfree(cpufreq_dev);
++			cpufreq_cpu_put(policy);
+ 			return -ENOMEM;
++		}
+ 
+ 		/* Fill freq-table in descending order of frequencies */
+ 		for (i = 0, freq = -1; i <= cpufreq_dev->max_level; i++) {
+@@ -208,6 +208,9 @@ static int cpu_thermal_init(void)
+ 		if (ret < 0) {
+ 			pr_err("%s: Failed to add freq constraint (%d)\n",
+ 			       __func__, ret);
++			kfree(cpufreq_dev->freq_table);
++			kfree(cpufreq_dev);
++			cpufreq_cpu_put(policy);
+ 			return ret;
+ 		}
+ 		mutex_lock(&cpufreq_list_lock);
+@@ -217,11 +220,12 @@ static int cpu_thermal_init(void)
+ 	return ret;
+ }
+ 
+-static void destory_thermal_cpu(void)
++static void destroy_thermal_cpu(void)
+ {
+ 	struct cpufreq_device *priv, *tmp;
+ 	list_for_each_entry_safe (priv, tmp, &cpufreq_dev_list, node) {
+ 		freq_qos_remove_request(priv->qos_req);
++		cpufreq_cpu_put(priv->policy);
+ 		list_del(&priv->node);
+ 		kfree(priv->freq_table);
+ 		kfree(priv);
+@@ -305,14 +309,15 @@ static ssize_t thermal_sconfig_store(struct device *dev,
+ static ssize_t thermal_boost_show(struct device *dev,
+ 				  struct device_attribute *attr, char *buf)
+ {
+-	return snprintf(buf, PAGE_SIZE, "%s", boost_buf);
++	return sysfs_emit(buf, "%s", boost_buf);
+ }
+ 
+ static ssize_t thermal_boost_store(struct device *dev,
+ 				   struct device_attribute *attr,
+ 				   const char *buf, size_t len)
+ {
+-	snprintf(boost_buf, BOOST_BUFFER_SIZE, "%s", buf);
++	int ret;
++	ret = snprintf(boost_buf, BOOST_BUFFER_SIZE, "%s", buf);
+ 	return len;
+ }
+ 
+@@ -384,7 +389,7 @@ static ssize_t thermal_board_sensor_temp_show(struct device *dev,
+ 					      struct device_attribute *attr,
+ 					      char *buf)
+ {
+-	return snprintf(buf, PAGE_SIZE, "%s", board_sensor_temp);
++	return sysfs_emit(buf, "%s", board_sensor_temp);
+ }
+ 
+ static ssize_t thermal_board_sensor_temp_store(struct device *dev,
+@@ -441,7 +446,7 @@ static ssize_t
+ thermal_board_sensor_second_temp_show(struct device *dev,
+ 				      struct device_attribute *attr, char *buf)
+ {
+-	return snprintf(buf, PAGE_SIZE, "%s", board_sensor_second_temp);
++	return sysfs_emit(buf, "%s", board_sensor_second_temp);
+ }
+ 
+ static ssize_t
+@@ -462,7 +467,7 @@ static ssize_t
+ thermal_board_sensor_other_temp_show(struct device *dev,
+ 				     struct device_attribute *attr, char *buf)
+ {
+-	return snprintf(buf, PAGE_SIZE, "%s", board_sensor_other_temp);
++	return sysfs_emit(buf, "%s", board_sensor_other_temp);
+ }
+ 
+ static ssize_t
+@@ -491,7 +496,7 @@ static ssize_t thermal_ambient_sensor_temp_show(struct device *dev,
+ 						struct device_attribute *attr,
+ 						char *buf)
+ {
+-	return snprintf(buf, PAGE_SIZE, "%s", ambient_sensor_temp);
++	return sysfs_emit(buf, "%s", ambient_sensor_temp);
+ }
+ 
+ static ssize_t thermal_ambient_sensor_temp_store(struct device *dev,
+@@ -510,7 +515,7 @@ static ssize_t
+ thermal_board_sensor_charge_temp_show(struct device *dev,
+ 				      struct device_attribute *attr, char *buf)
+ {
+-	return snprintf(buf, PAGE_SIZE, "%s", board_sensor_charge_temp);
++	return sysfs_emit(buf, "%s", board_sensor_charge_temp);
+ }
+ 
+ static ssize_t
+@@ -707,25 +712,25 @@ static int usb_online_callback(struct notifier_block *nb, unsigned long val,
+ 
+ static void usb_online_work(struct work_struct *work)
+ {
+-	static struct power_supply *usb_psy;
++	struct power_supply *usb_psy;
+ 	union power_supply_propval ret = {
+ 		0,
+ 	};
+ 	int err = 0;
+ 
+-	if (!usb_psy)
+-		usb_psy = power_supply_get_by_name("usb");
++	usb_psy = power_supply_get_by_name("usb");
+ 
+ 	if (usb_psy) {
+ 		err = power_supply_get_property(usb_psy,
+ 						POWER_SUPPLY_PROP_ONLINE, &ret);
++		power_supply_put(usb_psy);
+ 		if (err) {
+ 			pr_err("usb online read error:%d\n", err);
+ 			return;
+ 		}
+ 		usb_state.usb_online = ret.intval;
+-		if (mi_thermal_dev.dev)
+-			sysfs_notify(&mi_thermal_dev.dev->kobj, NULL,
++		if (mi_thermal_dev)
++			sysfs_notify(&mi_thermal_dev->kobj, NULL,
+ 				     "usb_online");
+ 	}
+ }
+@@ -733,9 +738,8 @@ static void usb_online_work(struct work_struct *work)
+ 
+ static int of_parse_thermal_message(void)
+ {
+-	struct device_node *np;
++	struct device_node *np __free(device_node) = of_find_node_by_name(NULL, "thermal-message");
+ 
+-	np = of_find_node_by_name(NULL, "thermal-message");
+ 	if (!np)
+ 		return -EINVAL;
+ 
+@@ -856,7 +860,7 @@ screen_state_for_thermal_callback(enum panel_event_notifier_tag tag,
+ 		       __func__, screen_light, screen_state, board_sensor_temp);
+ 	}
+ 	if (screen_last_status != screen_state) {
+-		sysfs_notify(&mi_thermal_dev.dev->kobj, NULL, "screen_state");
++		sysfs_notify(&mi_thermal_dev->kobj, NULL, "screen_state");
+ 		screen_last_status = screen_state;
+ 	}
+ }
+@@ -926,78 +930,21 @@ out:
+ 	return 0;
+ }
+ 
+-static void create_thermal_message_node(void)
+-{
+-	int ret = 0;
+-	struct kernfs_node *sysfs_sd = NULL;
+-	struct kernfs_node *thermal_sd = NULL;
+-	struct kernfs_node *class_sd = NULL;
+-	const struct class *cls = NULL;
+-	struct subsys_private *cp = NULL;
+-	struct kobject *kobj_tmp = NULL;
+-
+-	sysfs_sd = kernel_kobj->sd->parent;
+-	if (!sysfs_sd) {
+-		printk(KERN_ERR "%s: sysfs_sd is NULL\n", __func__);
+-	} else {
+-		class_sd = kernfs_find_and_get(sysfs_sd, "class");
+-		if (!class_sd) {
+-			printk(KERN_ERR "%s:can not find class_sd\n", __func__);
+-		} else {
+-			thermal_sd = kernfs_find_and_get(class_sd, "thermal");
+-			if (thermal_sd) {
+-				kobj_tmp = (struct kobject *)thermal_sd->priv;
+-				if (kobj_tmp) {
+-					cp = to_subsys_private(kobj_tmp);
+-					cls = cp->class;
+-				} else {
+-					printk(KERN_ERR
+-					       "%s:can not find thermal kobj\n",
+-					       __func__);
+-				}
+-			} else {
+-				printk(KERN_ERR "%s:can not find thermal_sd\n",
+-				       __func__);
+-			}
+-		}
+-	}
+-	if (!mi_thermal_dev.class && cls) {
+-		mi_thermal_dev.class = cls;
+-		mi_thermal_dev.dev =
+-			device_create(mi_thermal_dev.class, NULL, 'H', NULL,
+-				      "thermal_message");
+-		if (!mi_thermal_dev.dev) {
+-			pr_err("%s create device dev err\n", __func__);
+-			return;
+-		}
+-		mi_thermal_dev.attrs.attrs = mi_thermal_dev_attr_group;
+-		ret = sysfs_create_group(&mi_thermal_dev.dev->kobj,
+-					 &mi_thermal_dev.attrs);
+-		if (ret) {
+-			pr_err("%s ERROR: Cannot create sysfs structure!:%d\n",
+-			       __func__, ret);
+-			return;
+-		}
+-	}
+-}
++static const struct attribute_group mi_thermal_group = {
++	.attrs = mi_thermal_dev_attr_group,
++};
+ 
+-static void destroy_thermal_message_node(void)
+-{
+-	printk(KERN_ERR "%s:destroy_thermal_message_node", __func__);
+-	sysfs_remove_group(&mi_thermal_dev.dev->kobj, &mi_thermal_dev.attrs);
+-	if (NULL != mi_thermal_dev.class) {
+-		device_destroy(mi_thermal_dev.class, 'H');
+-		mi_thermal_dev.class = NULL;
+-	}
+-}
++static const struct attribute_group *mi_thermal_groups[] = {
++	&mi_thermal_group,
++	NULL,
++};
+ 
+ static void screen_state_check(struct work_struct *work)
+ {
+ #if defined(CONFIG_OF) && defined(CONFIG_DRM_PANEL)
+ 	struct device_node *node;
+ 	void *pvt_data = NULL;
+-	int error = 0;
+-	static int retry_count = 15;
++	static int retry_count = 10;
+ 
+ 	node = of_find_node_by_name(NULL, "thermal-screen");
+ 	if (!node) {
+@@ -1005,47 +952,42 @@ static void screen_state_check(struct work_struct *work)
+ 		return;
+ 	}
+ 
+-	error = thermal_check_panel(node);
++	thermal_check_panel(node);
+ 	of_node_put(node);
+ 	if (prim_panel) {
+-		if (!cookie) {
++		if (IS_ERR_OR_NULL(cookie)) {
+ 			cookie = panel_event_notifier_register(
+ 				PANEL_EVENT_NOTIFICATION_PRIMARY,
+ 				PANEL_EVENT_NOTIFIER_CLIENT_THERMAL, prim_panel,
+ 				screen_state_for_thermal_callback, pvt_data);
+-			if (IS_ERR(cookie)) {
+-				printk(KERN_ERR
+-				       "%s:Failed to register for prim_panel events\n",
+-				       __func__);
+-				cookie = NULL;
++			if (IS_ERR_OR_NULL(cookie)) {
++				pr_err("thermal: primary panel registration failed\n");
+ 				if (retry_count > 0) {
+ 					retry_count--;
+ 					queue_delayed_work(screen_state_wq,
+-							   &screen_state_dw,
+-							   1 * HZ);
++							   &screen_state_dw, 5 * HZ);
+ 				}
+-			} else {
++			} else
+ 				printk(KERN_ERR
+ 				       "%s:prim_panel_event_notifier_register register succeed\n",
+ 				       __func__);
+-			}
+ 		}
+ 	} else if (retry_count > 0) {
+ 		printk(KERN_ERR
+ 		       "%s:prim_panel is NULL Failed to register for panel events\n",
+ 		       __func__);
+ 		retry_count--;
+-		queue_delayed_work(screen_state_wq, &screen_state_dw, 1 * HZ);
++		queue_delayed_work(screen_state_wq, &screen_state_dw, 5 * HZ);
+ 	}
+ #if IS_ENABLED(CONFIG_HAVE_MULTI_SCREEN)
+ 	if (sec_panel) {
+-		if (!cookie_sec) {
++		if (IS_ERR_OR_NULL(cookie_sec)) {
+ 			cookie_sec = panel_event_notifier_register(
+ 				PANEL_EVENT_NOTIFICATION_SECONDARY,
+ 				PANEL_EVENT_NOTIFIER_CLIENT_THERMAL_SECOND,
+ 				sec_panel, screen_state_for_thermal_callback,
+ 				pvt_data);
+-			if (IS_ERR(cookie_sec))
++			if (IS_ERR_OR_NULL(cookie_sec))
+ 				printk(KERN_ERR
+ 				       "%s:Failed to register for sec_panel events\n",
+ 				       __func__);
+@@ -1065,39 +1007,39 @@ static void screen_state_check(struct work_struct *work)
+ #endif
+ }
+ 
+-#ifdef CONFIG_MI_THERMAL_MULTI_CHARGE
+-static bool usb_notifier_registered;
+-#endif
+-
+ static int __init mi_thermal_interface_init(void)
+ {
+ 	int result;
+ 
++	result = cpu_thermal_init();
++	if (result < 0)
++		pr_warn("thermal_message: CPU limits partially available (%d)\n", result);
++	result = of_parse_thermal_message();
++	if (result)
++		pr_warn("thermal_message: board sensor unavailable (%d)\n", result);
++
++	mi_thermal_dev = mi_thermal_message_register(mi_thermal_groups);
++	if (IS_ERR(mi_thermal_dev)) {
++		destroy_thermal_cpu();
++		return PTR_ERR(mi_thermal_dev);
++	}
++
+ #if defined(CONFIG_OF) && defined(CONFIG_DRM_PANEL)
+ 	screen_state_wq = create_singlethread_workqueue("screen_state_wq");
+ 	if (screen_state_wq) {
+ 		INIT_DELAYED_WORK(&screen_state_dw, screen_state_check);
+-		queue_delayed_work(screen_state_wq, &screen_state_dw, 1 * HZ);
++		queue_delayed_work(screen_state_wq, &screen_state_dw, 5 * HZ);
+ 	}
+ #endif
+ 
+-	cpu_thermal_init();
+-	result = of_parse_thermal_message();
+-	if (result)
+-		printk(KERN_ERR
+-		       "%s:Thermal: Can not parse thermal message node, return %d\n",
+-		       __func__, result);
+-	create_thermal_message_node();
+-
+ #ifdef CONFIG_MI_THERMAL_MULTI_CHARGE
+ 	INIT_WORK(&usb_state.usb_state_work, usb_online_work);
+ 	usb_state.psy_nb.notifier_call = usb_online_callback;
+ 	result = power_supply_reg_notifier(&usb_state.psy_nb);
++	usb_notifier_registered = !result;
+ 	if (result < 0) {
+ 		pr_err("usb online notifier registration error. return: %d\n",
+ 		       result);
+-	} else {
+-		usb_notifier_registered = true;
+ 	}
+ #endif
+ 
+@@ -1106,39 +1048,35 @@ static int __init mi_thermal_interface_init(void)
+ 
+ static void __exit mi_thermal_interface_exit(void)
+ {
+-#ifdef CONFIG_MI_THERMAL_MULTI_CHARGE
+-	if (usb_notifier_registered) {
+-		power_supply_unreg_notifier(&usb_state.psy_nb);
+-		usb_notifier_registered = false;
+-	}
+-	cancel_work_sync(&usb_state.usb_state_work);
+-#endif
+ #if defined(CONFIG_OF) && defined(CONFIG_DRM_PANEL)
+ 	if (screen_state_wq) {
+ 		cancel_delayed_work_sync(&screen_state_dw);
+ 		destroy_workqueue(screen_state_wq);
+ 	}
+ 
+-	if (prim_panel && !IS_ERR_OR_NULL(cookie)) {
++	if (!IS_ERR_OR_NULL(cookie)) {
+ 		panel_event_notifier_unregister(cookie);
+-		cookie = NULL;
+ 	} else {
+ 		printk(KERN_ERR
+ 		       "%s:prim_panel_event_notifier_unregister falt\n",
+ 		       __func__);
+ 	}
+ #if IS_ENABLED(CONFIG_HAVE_MULTI_SCREEN)
+-	if (sec_panel && !IS_ERR_OR_NULL(cookie_sec)) {
++	if (!IS_ERR_OR_NULL(cookie_sec)) {
+ 		panel_event_notifier_unregister(cookie_sec);
+-		cookie_sec = NULL;
+ 	} else {
+ 		printk(KERN_ERR "%s:sec_panel_event_notifier_unregister falt\n",
+ 		       __func__);
+ 	}
+ #endif
+ #endif
+-	destroy_thermal_message_node();
+-	destory_thermal_cpu();
++#ifdef CONFIG_MI_THERMAL_MULTI_CHARGE
++	if (usb_notifier_registered)
++		power_supply_unreg_notifier(&usb_state.psy_nb);
++	cancel_work_sync(&usb_state.usb_state_work);
++#endif
++	device_unregister(mi_thermal_dev);
++	destroy_thermal_cpu();
+ }
+ 
+ module_init(mi_thermal_interface_init);
+diff --git a/drivers/thermal/qcom/Kconfig b/drivers/thermal/qcom/Kconfig
+index a6bb01082ec6978afb5df32464cf591e4670549e..fe2bc0a072228ee275fb67b1aa4329d150009942 100644
+--- a/drivers/thermal/qcom/Kconfig
++++ b/drivers/thermal/qcom/Kconfig
+@@ -42,3 +42,127 @@ config QCOM_LMH
+ 	  input from temperature and current sensors.  On many newer Qualcomm SoCs
+ 	  LMh is configured in the firmware and this feature need not be enabled.
+ 	  However, on certain SoCs like sdm845 LMh has to be configured from kernel.
++
++config QTI_BCL_PMIC5
++	tristate "BCL driver for BCL peripherals in PMIC5"
++	depends on SPMI && THERMAL
++	help
++	  This driver provides routines to configure and monitor the BCL
++	  PMIC peripheral. This driver registers the battery current and
++	  voltage sensors with the thermal core framework and can take
++	  threshold input and notify the thermal core when the threshold is
++	  reached.
++
++config QTI_BCL_SOC_DRIVER
++	tristate "QTI Battery state of charge sensor driver"
++	depends on THERMAL && POWER_SUPPLY
++	help
++	  This driver registers battery state of charge as a sensor with
++	  thermal framework. This sensor can monitor for state of charge
++	  thresholds and notify the thermal framework when the thresholds
++	  are reached and cleared. This will help to monitor and apply any
++	  mitigation when state of charge goes below a certain threshold.
++
++config QTI_CPU_HOTPLUG_COOLING_DEVICE
++	tristate "QTI CPU Hotplug cooling devices"
++	depends on THERMAL && HOTPLUG_CPU
++	help
++	   This enables the QTI CPU Hotplug cooling devices. These cooling
++	   devices will be used by QTI chipset to hotplug a CPU to achieve
++	   thermal cooling. CPU Hotplug will be done after core isolation,
++	   to prevent any process from waking the mitigated CPU.
++
++config QTI_CPU_VOLTAGE_COOLING_DEVICE
++	tristate "QTI CPU VOLTAGE cooling devices"
++	depends on CPU_FREQ && THERMAL
++	help
++	    This enables the QTI CPU Voltage cooling devices. This cooling
++	    device will allow the CPUs with different frequency plan in a
++	    cluster to be mitigated together based on the voltages. This will
++	    decrease or increase the voltages in a cluster based on thermal
++	    conditions.
++
++config QTI_DDR_COOLING_DEVICE
++	tristate "QTI DDR cooling devices"
++	depends on THERMAL && INTERCONNECT
++	help
++	   This enables the QTI DDR cooling devices. These cooling
++	   devices will be used by QTI chipset to place a DDR state request
++	   to meet the performance requirement under thermally constrained
++	   conditions.
++
++config QTI_THERMAL_LIMITS_DCVS
++	tristate "QTI LMH DCVS Driver"
++	depends on THERMAL && CPU_THERMAL
++	help
++	  This enables the driver for Limits Management Hardware - DCVS block
++	  for the application processors. The h/w block that is available for
++	  each cluster can be used to perform quick thermal mitigations by
++	  tracking temperatures of the CPUs and taking thermal action in the
++	  hardware without s/w intervention.
++
++config QTI_CPUFREQ_CDEV
++	tristate "QTI CPU frequency cooling device"
++	depends on CPU_FREQ && THERMAL && PM_OPP
++	help
++	   This enables the QTI cpufreq cooling device, which
++	   will help register the cpu freq devices with thermal
++	   framework and allow limiting the cpu frequency by
++	   userspace.
++
++config QTI_DEVFREQ_CDEV
++	tristate "QTI Devfreq cooling device"
++	depends on PM_DEVFREQ && THERMAL && PM_OPP
++	help
++	   This enables the QTI devfreq cooling device, which
++	   will help register the devfreq cooling devices with
++	   thermal framework and allow limiting the devfreq
++	   frequency.
++
++config QTI_QMI_COOLING_DEVICE
++	tristate "QTI QMI cooling devices"
++	depends on QCOM_QMI_HELPERS && THERMAL
++	help
++	   This enables the QTI remote subsystem cooling devices. These cooling
++	   devices will be used by QTI chipset to place various remote
++	   subsystem mitigations like remote processor passive mitigation,
++	   remote subsystem voltage restriction at low temperatures etc.
++	   The QMI cooling device will interface with remote subsystem
++	   using QTI QMI interface.
++
++config QTI_QMI_SENSOR_V2
++	tristate "QTI QMI TS V2 sensor driver"
++	depends on THERMAL_OF
++	select QCOM_QMI_HELPERS
++	help
++	   This enables to list the QTI remote subsystem temperature sensors
++	   with QMI TS V2 interface. This driver can read the temperature of
++	   the remote sensor. These sensors can take thresholds and notify the
++	   thermal framework when the threshold is reached.
++
++config QTI_USERSPACE_CDEV
++	tristate "QTI Userspace cooling device"
++	depends on THERMAL_OF
++	help
++	   This enables the QTI userspace cooling device, which will help
++	   send the mitigation notification via thermal framework netlink
++	   socket, so that userspace cooling device can perform a mitigation
++	   action.
++
++config QTI_POLICY_ENGINE_SENSOR
++	tristate "QTI Policy Engine Sensor device"
++	depends on THERMAL
++	help
++	    This enables the QTI Policy Engine sensor device. This driver will
++	    register the policy engine recommendation with thermal framework as
++	    a sensor. This will enable to provide configuration to mitigate
++	    cooling devices when a recommendation is sent from hardware.
++
++config QTI_SDPM_CLOCK_MONITOR
++	tristate "QTI SDPM Clock Monitor"
++	depends on COMMON_CLK && CPU_FREQ
++	help
++	    This enables the QTI SDPM Clock Monitor. This driver can register
++	    for different clock rate change notifications and write the clock
++	    rate into the SDPM CSR register. This driver will receive the clock
++	    list and the CSR details from devicetree.
+diff --git a/drivers/thermal/qcom/Makefile b/drivers/thermal/qcom/Makefile
+index 0fa2512042e7822df8af1b64e5cd686d9b246242..9075105459735ada8a2b082d19cf1f9f26a8a33c 100644
+--- a/drivers/thermal/qcom/Makefile
++++ b/drivers/thermal/qcom/Makefile
+@@ -6,3 +6,35 @@ qcom_tsens-y			+= tsens.o tsens-v2.o tsens-v1.o tsens-v0_1.o \
+ obj-$(CONFIG_QCOM_SPMI_ADC_TM5)	+= qcom-spmi-adc-tm5.o
+ obj-$(CONFIG_QCOM_SPMI_TEMP_ALARM)	+= qcom-spmi-temp-alarm.o
+ obj-$(CONFIG_QCOM_LMH)		+= lmh.o
++
++obj-$(CONFIG_QTI_BCL_PMIC5) += bcl_pmic5.o
++
++bcl_pmic5-y := qti_bcl_pmic5.o qti_bcl_stats.o
++
++obj-$(CONFIG_QTI_BCL_SOC_DRIVER) += bcl_soc.o
++
++obj-$(CONFIG_QTI_CPU_HOTPLUG_COOLING_DEVICE) += cpu_hotplug.o
++
++obj-$(CONFIG_QTI_CPU_VOLTAGE_COOLING_DEVICE) += cpu_voltage_cooling.o
++
++obj-$(CONFIG_QTI_DDR_COOLING_DEVICE) += ddr_cdev.o
++
++obj-$(CONFIG_QTI_THERMAL_LIMITS_DCVS) += msm_lmh_dcvs.o
++
++obj-$(CONFIG_QTI_CPUFREQ_CDEV) += qti_cpufreq_cdev.o
++
++obj-$(CONFIG_QTI_DEVFREQ_CDEV) += qti_devfreq_cdev.o
++
++obj-$(CONFIG_QTI_QMI_COOLING_DEVICE) += qti_qmi_cdev.o
++
++qti_qmi_cdev-y := thermal_mitigation_device_service_v01.o qmi_cooling.o
++
++obj-$(CONFIG_QTI_QMI_SENSOR_V2) += qti_qmi_sensor_v2.o
++
++qti_qmi_sensor_v2-y := thermal_sensor_service_v02.o qmi_sensors_v2.o
++
++obj-$(CONFIG_QTI_USERSPACE_CDEV) += qti_userspace_cdev.o
++
++obj-$(CONFIG_QTI_POLICY_ENGINE_SENSOR) += policy_engine.o
++
++obj-$(CONFIG_QTI_SDPM_CLOCK_MONITOR) += sdpm_clk.o
+diff --git a/drivers/thermal/qcom/bcl_soc.c b/drivers/thermal/qcom/bcl_soc.c
+index 7da9eccef8b1d555f5f009b90d2fed9fa9d2fd0b..6eb6bee895f7913efe9821f2cd4c0746ae52f3db 100644
+--- a/drivers/thermal/qcom/bcl_soc.c
++++ b/drivers/thermal/qcom/bcl_soc.c
+@@ -35,11 +35,6 @@ struct bcl_soc_device {
+ static struct bcl_soc_device *bcl_soc;
+ 
+ /* WA to add writable trip_temp_*_hyst sysfs node till core has proper fix */
+-static int bcl_soc_set_trip_hyst(
+-		struct thermal_zone_device *tz, int trip, int hysteresis)
+-{
+-	return 0;
+-};
+ 
+ static int bcl_soc_get_trend(struct thermal_zone_device *tz,
+ 			const struct thermal_trip *trip,
+@@ -148,12 +143,10 @@ static int battery_supply_callback(struct notifier_block *nb,
+ 	return NOTIFY_OK;
+ }
+ 
+-static int bcl_soc_remove(struct platform_device *pdev)
++static void bcl_soc_remove(struct platform_device *pdev)
+ {
+ 	power_supply_unreg_notifier(&bcl_soc->psy_nb);
+ 	flush_work(&bcl_soc->soc_eval_work);
+-
+-	return 0;
+ }
+ 
+ static int bcl_soc_probe(struct platform_device *pdev)
+@@ -168,7 +161,6 @@ static int bcl_soc_probe(struct platform_device *pdev)
+ 	bcl_soc->dev = &pdev->dev;
+ 	bcl_soc->ops.get_temp = bcl_read_soc;
+ 	bcl_soc->ops.set_trips = bcl_set_soc;
+-	bcl_soc->ops.set_trip_hyst = bcl_soc_set_trip_hyst;
+ 	bcl_soc->ops.get_trend = bcl_soc_get_trend;
+ 	bcl_soc->ops.change_mode = qti_tz_change_mode;
+ 	INIT_WORK(&bcl_soc->soc_eval_work, bcl_evaluate_soc);
+@@ -219,3 +211,5 @@ static struct platform_driver bcl_driver = {
+ 
+ module_platform_driver(bcl_driver);
+ MODULE_LICENSE("GPL");
++
++MODULE_DESCRIPTION("bcl soc for Qualcomm Waipio");
+diff --git a/drivers/thermal/qcom/cpu_hotplug.c b/drivers/thermal/qcom/cpu_hotplug.c
+index 0bb93d72d70670fc7cbf426f2cf6e25140da10b8..71f9b141f0d19a101cbf878144cc18ecb0fc3f82 100644
+--- a/drivers/thermal/qcom/cpu_hotplug.c
++++ b/drivers/thermal/qcom/cpu_hotplug.c
+@@ -250,7 +250,7 @@ static int cpu_hot_probe(struct platform_device *pdev)
+ 	return 0;
+ }
+ 
+-static int cpu_hot_remove(struct platform_device *pdev)
++static void cpu_hot_remove(struct platform_device *pdev)
+ {
+ 	struct cpu_hot_cdev *cpu_hot_cdev = NULL, *next = NULL;
+ 	int ret = 0;
+@@ -276,8 +276,6 @@ loop_skip:
+ 		list_del(&cpu_hot_cdev->node);
+ 	}
+ 	mutex_unlock(&cpu_hot_lock);
+-
+-	return 0;
+ }
+ 
+ static const struct of_device_id cpu_hot_match[] = {
+diff --git a/drivers/thermal/qcom/cpu_voltage_cooling.c b/drivers/thermal/qcom/cpu_voltage_cooling.c
+index c77bef23baa842f0c95dd8ed764911da52099695..f8e89e6da3ff974ce85d601063a33aec64e89e51 100644
+--- a/drivers/thermal/qcom/cpu_voltage_cooling.c
++++ b/drivers/thermal/qcom/cpu_voltage_cooling.c
+@@ -462,7 +462,7 @@ static int cc_cooling_probe(struct platform_device *pdev)
+ 	return ret;
+ }
+ 
+-static int cc_cooling_remove(struct platform_device *pdev)
++static void cc_cooling_remove(struct platform_device *pdev)
+ {
+ 	struct cc_limits_data *cc_cdev, *cc_next;
+ 	int idx = 0;
+@@ -476,7 +476,6 @@ static int cc_cooling_remove(struct platform_device *pdev)
+ 		kfree(cc_cdev);
+ 	}
+ 	mutex_unlock(&cc_list_lock);
+-	return 0;
+ }
+ 
+ static const struct of_device_id cc_cooling_device_match[] = {
+diff --git a/drivers/thermal/qcom/ddr_cdev.c b/drivers/thermal/qcom/ddr_cdev.c
+index 001693246074d3b976e397d0607a2967d8396dc3..bc4e72a9ebcf0c33f3bfa266fbd519c9cfebb5a6 100644
+--- a/drivers/thermal/qcom/ddr_cdev.c
++++ b/drivers/thermal/qcom/ddr_cdev.c
+@@ -1,4 +1,5 @@
+ // SPDX-License-Identifier: GPL-2.0-only
++#include <linux/platform_device.h>
+ /*
+  * Copyright (c) 2020-2021, The Linux Foundation. All rights reserved.
+  * Copyright (c) 2021-2023, Qualcomm Innovation Center, Inc. All rights reserved.
+@@ -195,7 +196,7 @@ err_exit:
+ 	return ret;
+ }
+ 
+-static int ddr_cdev_remove(struct platform_device *pdev)
++static void ddr_cdev_remove(struct platform_device *pdev)
+ {
+ 	struct ddr_cdev *ddr_cdev =
+ 		(struct ddr_cdev *)dev_get_drvdata(&pdev->dev);
+@@ -205,8 +206,6 @@ static int ddr_cdev_remove(struct platform_device *pdev)
+ 		icc_put(ddr_cdev->icc_path);
+ 		ddr_cdev->icc_path = NULL;
+ 	}
+-
+-	return 0;
+ }
+ 
+ static const struct of_device_id ddr_cdev_match[] = {
+@@ -224,3 +223,5 @@ static struct platform_driver ddr_cdev_driver = {
+ };
+ module_platform_driver(ddr_cdev_driver);
+ MODULE_LICENSE("GPL");
++
++MODULE_DESCRIPTION("ddr cdev for Qualcomm Waipio");
+diff --git a/drivers/thermal/qcom/msm_lmh_dcvs.c b/drivers/thermal/qcom/msm_lmh_dcvs.c
+index b5af169bcf941770d7473002a3221918bc941659..3cb853af26d66bf89987f813b40aff3831ecd334 100644
+--- a/drivers/thermal/qcom/msm_lmh_dcvs.c
++++ b/drivers/thermal/qcom/msm_lmh_dcvs.c
+@@ -176,7 +176,7 @@ static unsigned long limits_mitigation_notify(struct limits_dcvs_hw *hw)
+ 	if (capacity > max_capacity)
+ 		capacity = max_capacity;
+ 
+-	arch_update_thermal_pressure(&hw->core_map, freq_val);
++	arch_update_hw_pressure(&hw->core_map, freq_val);
+ 
+ 	pr_debug("CPU:%d capacity:%lu max_capacity:%lu lmh_limit:%lu cluster_fmax:%lu\n",
+ 			cpumask_first(&hw->core_map), capacity, max_capacity,
+@@ -441,3 +441,5 @@ static struct platform_driver limits_dcvs_driver = {
+ };
+ builtin_platform_driver(limits_dcvs_driver);
+ MODULE_LICENSE("GPL");
++
++MODULE_DESCRIPTION("msm lmh dcvs for Qualcomm Waipio");
+diff --git a/drivers/thermal/qcom/policy_engine.c b/drivers/thermal/qcom/policy_engine.c
+index 3f85d3fa592171c78f8bf75f3570b47feedb3629..28ba3803b32d252135ae7a7cb47896a7c2312cc8 100644
+--- a/drivers/thermal/qcom/policy_engine.c
++++ b/drivers/thermal/qcom/policy_engine.c
+@@ -191,14 +191,12 @@ static int pe_sens_device_probe(struct platform_device *pdev)
+ 	return 0;
+ }
+ 
+-static int pe_sens_device_remove(struct platform_device *pdev)
++static void pe_sens_device_remove(struct platform_device *pdev)
+ {
+ 	struct pe_sensor_data *pe_sens =
+ 		(struct pe_sensor_data *)dev_get_drvdata(&pdev->dev);
+ 
+ 	devm_thermal_of_zone_unregister(pe_sens->dev, pe_sens->tz_dev);
+-
+-	return 0;
+ }
+ 
+ static const struct of_device_id pe_sens_device_match[] = {
+@@ -217,3 +215,5 @@ static struct platform_driver pe_sens_device_driver = {
+ 
+ module_platform_driver(pe_sens_device_driver);
+ MODULE_LICENSE("GPL");
++
++MODULE_DESCRIPTION("policy engine for Qualcomm Waipio");
+diff --git a/drivers/thermal/qcom/qmi_cooling.c b/drivers/thermal/qcom/qmi_cooling.c
+index 5b44a7bcb9fee0af4fe93a7e5675585b1fa3df9a..6761c0d23ecbec9d102736b380eb62858269af13 100644
+--- a/drivers/thermal/qcom/qmi_cooling.c
++++ b/drivers/thermal/qcom/qmi_cooling.c
+@@ -588,11 +588,9 @@ probe_err:
+ 	return ret;
+ }
+ 
+-static int qmi_device_remove(struct platform_device *pdev)
++static void qmi_device_remove(struct platform_device *pdev)
+ {
+ 	qmi_tmd_cleanup();
+-
+-	return 0;
+ }
+ 
+ static const struct of_device_id qmi_device_match[] = {
+diff --git a/drivers/thermal/qcom/qmi_sensors_v2.c b/drivers/thermal/qcom/qmi_sensors_v2.c
+index e0779ed11c3ece19454e7547259f7fe3248119b3..d3bb448522eb40362437db1bee694d49ae32b558 100644
+--- a/drivers/thermal/qcom/qmi_sensors_v2.c
++++ b/drivers/thermal/qcom/qmi_sensors_v2.c
+@@ -116,7 +116,7 @@ static void qmi_ts_update_temperature(struct qmi_ts_instance *ts,
+ 	}
+ }
+ 
+-void qmi_ts_ind_cb_v02(struct qmi_handle *qmi, struct sockaddr_qrtr *sq,
++static void qmi_ts_ind_cb_v02(struct qmi_handle *qmi, struct sockaddr_qrtr *sq,
+ 				   struct qmi_txn *txn, const void *decoded)
+ {
+ 	const struct ts_temp_report_ind_msg_v02 *ind_msg = decoded;
+@@ -262,16 +262,10 @@ static int qmi_sensor_set_trips(struct thermal_zone_device *tz, int low, int hig
+ }
+ 
+ /* WA to add writable trip_temp_*_hyst sysfs node till core has proper fix */
+-static int qmi_sensor_set_trip_hyst(struct thermal_zone_device *tz,
+-			int trip, int hysteresis)
+-{
+-	return 0;
+-};
+ 
+ static struct thermal_zone_device_ops qmi_sensor_ops = {
+ 	.get_temp = qmi_sensor_read,
+ 	.set_trips = qmi_sensor_set_trips,
+-	.set_trip_hyst = qmi_sensor_set_trip_hyst,
+ 	.change_mode = qti_tz_change_mode,
+ 	.get_trend = qti_tz_get_trend,
+ };
+@@ -634,12 +628,10 @@ probe_err:
+ 	return ret;
+ }
+ 
+-static int qmi_sens_device_remove(struct platform_device *pdev)
++static void qmi_sens_device_remove(struct platform_device *pdev)
+ {
+ 	qmi_ts_cleanup();
+ 	unregister_pm_notifier(&qmi_sensor_pm_nb);
+-
+-	return 0;
+ }
+ 
+ static const struct of_device_id qmi_sens_device_match[] = {
+@@ -658,3 +650,5 @@ static struct platform_driver qmi_sens_device_driver = {
+ 
+ module_platform_driver(qmi_sens_device_driver);
+ MODULE_LICENSE("GPL");
++
++MODULE_DESCRIPTION("qti qmi sensor v2 for Qualcomm Waipio");
+diff --git a/drivers/thermal/qcom/qti_bcl_pmic5.c b/drivers/thermal/qcom/qti_bcl_pmic5.c
+index b01613e84e7e216218ecb555c5f5b5dacbecc4d1..ec5ab33c725b0cf1c208a695b0fc2a0e35b48a25 100644
+--- a/drivers/thermal/qcom/qti_bcl_pmic5.c
++++ b/drivers/thermal/qcom/qti_bcl_pmic5.c
+@@ -149,12 +149,12 @@ static struct bcl_device *bcl_devices[MAX_PERPH_COUNT];
+ static int bcl_device_ct;
+ static BLOCKING_NOTIFIER_HEAD(bcl_pmic5_notifier);
+ 
+-void bcl_pmic5_notifier_register(struct notifier_block *n)
++static void bcl_pmic5_notifier_register(struct notifier_block *n)
+ {
+ 	blocking_notifier_chain_register(&bcl_pmic5_notifier, n);
+ }
+ 
+-void bcl_pmic5_notifier_unregister(struct notifier_block *n)
++static void bcl_pmic5_notifier_unregister(struct notifier_block *n)
+ {
+ 	blocking_notifier_chain_unregister(&bcl_pmic5_notifier, n);
+ }
+@@ -531,8 +531,9 @@ static int bcl_config_vph_cb(struct notifier_block *nb,
+ }
+ 
+ static int bcl_write_vbat_tz(struct thermal_zone_device *tzd,
+-					int trip_id, int temp)
++					const struct thermal_trip *trip, int temp)
+ {
++	int trip_id = trip_to_trip_desc(trip) - tzd->trips;
+ 	int ret = 0, val = 0;
+ 	struct bcl_peripheral_data *bat_data =
+ 		(struct bcl_peripheral_data *)tzd->devdata;
+@@ -1132,7 +1133,7 @@ static void bcl_configure_bcl_peripheral(struct bcl_device *bcl_perph)
+ 	}
+ }
+ 
+-static int bcl_remove(struct platform_device *pdev)
++static void bcl_remove(struct platform_device *pdev)
+ {
+ 	int i = 0;
+ 	struct bcl_device *bcl_perph =
+@@ -1145,8 +1146,6 @@ static int bcl_remove(struct platform_device *pdev)
+ 
+ 	if (!bcl_perph->desc->vbat_zone_enabled)
+ 		bcl_pmic5_notifier_unregister(&bcl_perph->nb);
+-
+-	return 0;
+ }
+ 
+ static int bcl_probe(struct platform_device *pdev)
+@@ -1286,3 +1285,5 @@ static struct platform_driver bcl_driver = {
+ 
+ module_platform_driver(bcl_driver);
+ MODULE_LICENSE("GPL");
++
++MODULE_DESCRIPTION("bcl pmic5 for Qualcomm Waipio");
+diff --git a/drivers/thermal/qcom/qti_cpufreq_cdev.c b/drivers/thermal/qcom/qti_cpufreq_cdev.c
+index 96f83e67a6b3b5252365a789c68b3db35e8bf32e..3c6f3e0e692b5904aea80b4772560aed06553312 100644
+--- a/drivers/thermal/qcom/qti_cpufreq_cdev.c
++++ b/drivers/thermal/qcom/qti_cpufreq_cdev.c
+@@ -230,7 +230,7 @@ static int cpufreq_cdev_probe(struct platform_device *pdev)
+ 	return 0;
+ }
+ 
+-static int cpufreq_cdev_remove(struct platform_device *pdev)
++static void cpufreq_cdev_remove(struct platform_device *pdev)
+ {
+ 	struct cpufreq_cdev_device *cdev_data;
+ 
+@@ -250,7 +250,6 @@ static int cpufreq_cdev_remove(struct platform_device *pdev)
+ 		kfree(cdev_data->freq_table);
+ 	}
+ 	mutex_unlock(&qti_cpufreq_cdev_lock);
+-	return 0;
+ }
+ 
+ static const struct of_device_id cpufreq_cdev_match[] = {
+diff --git a/drivers/thermal/qcom/qti_devfreq_cdev.c b/drivers/thermal/qcom/qti_devfreq_cdev.c
+index 37f32cb2cd413e8cb84592c62839519ebdb1a3fb..2296fb09d948a65a7a4e9c0bf625a76096e9b061 100644
+--- a/drivers/thermal/qcom/qti_devfreq_cdev.c
++++ b/drivers/thermal/qcom/qti_devfreq_cdev.c
+@@ -169,7 +169,7 @@ static int devfreq_cdev_probe(struct platform_device *pdev)
+ 	return 0;
+ }
+ 
+-static int devfreq_cdev_remove(struct platform_device *pdev)
++static void devfreq_cdev_remove(struct platform_device *pdev)
+ {
+ 	if (devfreq_cdev->cdev) {
+ 		thermal_cooling_device_unregister(devfreq_cdev->cdev);
+@@ -177,8 +177,6 @@ static int devfreq_cdev_remove(struct platform_device *pdev)
+ 		kfree(devfreq_cdev->freq_table);
+ 		devfreq_cdev->cdev = NULL;
+ 	}
+-
+-	return 0;
+ }
+ 
+ static const struct of_device_id devfreq_cdev_match[] = {
+diff --git a/drivers/thermal/qcom/qti_userspace_cdev.c b/drivers/thermal/qcom/qti_userspace_cdev.c
+index a4a7764cdfb13689dca002172334a6a98a67f2b0..07253012fb85018ac66f64ffcf13029e32f4ef95 100644
+--- a/drivers/thermal/qcom/qti_userspace_cdev.c
++++ b/drivers/thermal/qcom/qti_userspace_cdev.c
+@@ -113,9 +113,9 @@ static int userspace_device_probe(struct platform_device *pdev)
+ 						&cdev_instances[idx],
+ 						&userspace_cdev_ops);
+ 		if (IS_ERR(cdev_instances[idx].cdev)) {
+-			dev_err(dev, "Error registering cdev:%s err:%ld\n",
+-					cdev_instances[idx].cdev_name,
+-					PTR_ERR(cdev_instances[idx].cdev));
++			ret = PTR_ERR(cdev_instances[idx].cdev);
++			dev_err_probe(dev, ret, "Error registering cdev:%s\n",
++				      cdev_instances[idx].cdev_name);
+ 			cdev_instances[idx].cdev = NULL;
+ 			goto probe_error;
+ 		}
+@@ -124,12 +124,10 @@ static int userspace_device_probe(struct platform_device *pdev)
+ 				cdev_instances[idx].max_level);
+ 		idx++;
+ 	}
+-	of_node_put(np);
+ 
+ 	return 0;
+ probe_error:
+ 	of_node_put(subsys_np);
+-	of_node_put(np);
+ 	return ret;
+ }
+ 
+diff --git a/drivers/thermal/qcom/sdpm_clk.c b/drivers/thermal/qcom/sdpm_clk.c
+index dde73df55650be8060992d93889f8115995fd9c7..f24c61c9e9f90e4b2d094a19ebfa9dfc4b7cc6bf 100644
+--- a/drivers/thermal/qcom/sdpm_clk.c
++++ b/drivers/thermal/qcom/sdpm_clk.c
+@@ -228,7 +228,7 @@ static int sdpm_clk_device_probe(struct platform_device *pdev)
+ 	return 0;
+ }
+ 
+-static int sdpm_clk_device_remove(struct platform_device *pdev)
++static void sdpm_clk_device_remove(struct platform_device *pdev)
+ {
+ 	struct sdpm_clk_instance *sdpm_clk =
+ 		(struct sdpm_clk_instance *)dev_get_drvdata(&pdev->dev);
+@@ -242,8 +242,6 @@ static int sdpm_clk_device_remove(struct platform_device *pdev)
+ 		regulator_unregister_notifier(sdpm_clk->clk_data[idx].reg,
+ 					&sdpm_clk->clk_data[idx].reg_nb);
+ 	}
+-
+-	return 0;
+ }
+ 
+ static const struct of_device_id sdpm_clk_device_match[] = {
+@@ -262,3 +260,5 @@ static struct platform_driver sdpm_clk_device_driver = {
+ 
+ module_platform_driver(sdpm_clk_device_driver);
+ MODULE_LICENSE("GPL");
++
++MODULE_DESCRIPTION("sdpm clk for Qualcomm Waipio");
+diff --git a/drivers/thermal/qcom/thermal_mitigation_device_service_v01.c b/drivers/thermal/qcom/thermal_mitigation_device_service_v01.c
+index 192bc449e61b215f853083d81682496b6e9fc9aa..07dbab1ca86c180b07cb75903c6aa65d1ffb0ffd 100644
+--- a/drivers/thermal/qcom/thermal_mitigation_device_service_v01.c
++++ b/drivers/thermal/qcom/thermal_mitigation_device_service_v01.c
+@@ -383,4 +383,3 @@ struct qmi_elem_info tmd_mitigation_level_report_ind_msg_v01_ei[] = {
+ 		.tlv_type       = QMI_COMMON_TLV_TYPE,
+ 	},
+ };
+-
+diff --git a/drivers/thermal/qcom/thermal_sensor_service_v02.c b/drivers/thermal/qcom/thermal_sensor_service_v02.c
+index 1fc3fcaab2320115885e047ea39ca4d5bb08caad..a9db4044214e50f875f00763284ba3c39c75fa6e 100644
+--- a/drivers/thermal/qcom/thermal_sensor_service_v02.c
++++ b/drivers/thermal/qcom/thermal_sensor_service_v02.c
+@@ -283,4 +283,3 @@ struct qmi_elem_info ts_temp_report_ind_msg_v02_ei[] = {
+ 		.tlv_type       = QMI_COMMON_TLV_TYPE,
+ 	},
+ };
+-
+diff --git a/drivers/thermal/qcom/thermal_zone_internal.h b/drivers/thermal/qcom/thermal_zone_internal.h
+index 7c38f3339b539e36438ef46e33d55d1218752d3f..007ecfa5e722be3b1463c6717d181ed2252e9204 100644
+--- a/drivers/thermal/qcom/thermal_zone_internal.h
++++ b/drivers/thermal/qcom/thermal_zone_internal.h
+@@ -13,6 +13,7 @@
+ static inline __maybe_unused int qti_tz_change_mode(struct thermal_zone_device *tz,
+ 		enum thermal_device_mode mode)
+ {
++	struct thermal_trip_desc *td;
+ 	struct thermal_instance *instance;
+ 
+ 	if (!tz)
+@@ -22,12 +23,14 @@ static inline __maybe_unused int qti_tz_change_mode(struct thermal_zone_device *
+ 	tz->temperature = THERMAL_TEMP_INVALID;
+ 	tz->prev_low_trip = -INT_MAX;
+ 	tz->prev_high_trip = INT_MAX;
+-	list_for_each_entry(instance, &tz->thermal_instances, tz_node) {
+-		instance->initialized = false;
+-		if (mode == THERMAL_DEVICE_DISABLED) {
+-			instance->target = THERMAL_NO_TARGET;
+-			instance->cdev->updated = false;
+-			thermal_cdev_update(instance->cdev);
++	for_each_trip_desc(tz, td) {
++		list_for_each_entry(instance, &td->thermal_instances, trip_node) {
++			instance->initialized = false;
++			if (mode == THERMAL_DEVICE_DISABLED) {
++				instance->target = THERMAL_NO_TARGET;
++				instance->cdev->updated = false;
++				thermal_cdev_update(instance->cdev);
++			}
+ 		}
+ 	}
+ 
+@@ -36,15 +39,15 @@ static inline __maybe_unused int qti_tz_change_mode(struct thermal_zone_device *
+ 
+ static inline __maybe_unused int qti_update_tz_ops(struct thermal_zone_device *tz, bool enable)
+ {
+-	if (!tz || !tz->ops)
++	if (!tz)
+ 		return -EINVAL;
+ 
+ 	mutex_lock(&tz->lock);
+ 	if (enable) {
+-		if (!tz->ops->change_mode)
+-			tz->ops->change_mode = qti_tz_change_mode;
++		if (!tz->ops.change_mode)
++			tz->ops.change_mode = qti_tz_change_mode;
+ 	} else {
+-		tz->ops->change_mode = NULL;
++		tz->ops.change_mode = NULL;
+ 	}
+ 	mutex_unlock(&tz->lock);
+ 	return 0;
+@@ -74,10 +77,7 @@ static __maybe_unused inline int qti_tz_get_trend(
+ 	 * then only treat this trip as monitor trip and consider hysterisis for
+ 	 * clear condition
+ 	 */
+-	list_for_each_entry(instance, &tz->thermal_instances, tz_node) {
+-		if (trip != instance->trip)
+-			continue;
+-
++	list_for_each_entry(instance, &trip_to_trip_desc(trip)->thermal_instances, trip_node) {
+ 		if (instance->lower != instance->upper)
+ 			return -EINVAL;
+ 
+diff --git a/drivers/thermal/thermal_core.c b/drivers/thermal/thermal_core.c
+index 80db951dc595a3eae31e600dd128a54edfd23926..9a9fd20f8236526679836da2413c29642f29275b 100644
+--- a/drivers/thermal/thermal_core.c
++++ b/drivers/thermal/thermal_core.c
+@@ -982,6 +982,19 @@ static void thermal_release(struct device *dev)
+ 
+ static struct class *thermal_class;
+ 
++#if IS_ENABLED(CONFIG_MI_THERMAL_INTERFACE)
++/* Keep the class private and publish the complete HyperOS attribute set. */
++struct device *mi_thermal_message_register(const struct attribute_group **groups)
++{
++	if (!thermal_class)
++		return ERR_PTR(-ENODEV);
++
++	return device_create_with_groups(thermal_class, NULL, 'H', NULL, groups,
++					 "thermal_message");
++}
++EXPORT_SYMBOL_GPL(mi_thermal_message_register);
++#endif
++
+ static inline
+ void print_bind_err_msg(struct thermal_zone_device *tz,
+ 			const struct thermal_trip_desc *td,
+diff --git a/drivers/thermal/thermal_core.h b/drivers/thermal/thermal_core.h
+index bdadd141aa24cf3c0afaf8d4c274e62bd796a4e9..3096d280839463d0e471e45b7f8615762c304319 100644
+--- a/drivers/thermal/thermal_core.h
++++ b/drivers/thermal/thermal_core.h
+@@ -17,6 +17,10 @@
+ #include "thermal_thresholds.h"
+ #include "thermal_debugfs.h"
+ 
++#if IS_ENABLED(CONFIG_MI_THERMAL_INTERFACE)
++struct device *mi_thermal_message_register(const struct attribute_group **groups);
++#endif
++
+ struct thermal_attr {
+ 	struct device_attribute attr;
+ 	char name[THERMAL_NAME_LENGTH];

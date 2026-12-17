@@ -1,0 +1,271 @@
+diff --git a/drivers/phy/qualcomm/Kconfig b/drivers/phy/qualcomm/Kconfig
+index 60a0ead127fa9f08749e1bc686e15cc5eb341c28..3255ba0e825ede6ef99708bed6c80f67fdf9e1e2 100644
+--- a/drivers/phy/qualcomm/Kconfig
++++ b/drivers/phy/qualcomm/Kconfig
+@@ -232,3 +232,31 @@ config PHY_QCOM_SGMII_ETH
+ 	help
+ 	  Enable this to support the internal SerDes/SGMII PHY on various
+ 	  Qualcomm chipsets.
++
++config PHY_QCOM_UFS
++	tristate "Qualcomm Technologies, Inc. UFS PHY driver"
++	depends on OF && ARCH_QCOM
++	select GENERIC_PHY
++	help
++	  Enables support for UFS PHY on Qualcomm Technologies, Inc.
++	  chipsets.
++	  This driver together with the UFS PHY controller specific
++	  driver enables the UFS PHY support for Qualcomm Technologies, Inc.
++	  chips.
++
++config PHY_QCOM_UFS_V4_WAIPIO
++	tristate "Qualcomm Technologies, Inc. UFS V4 WAIPIO"
++	depends on PHY_QCOM_UFS
++	help
++	  Support for UFS phy present on QCOM Waipio chipsets is essential
++	  for enabling UFS on Waipio chipsets.
++	  To compile this driver as a module, users can choose "M" to have
++	  the flexibility of loading and unloading the driver as needed.
++	  By incorporating support for UFS phy on Waipio chipsets, users
++	  can take advantage of the benefits offered by WAIPIO UFS PHY.
++
++config PHY_QCOM_UFS_V4_CAPE
++	tristate "Qualcomm UFS QMP V4 Cape PHY"
++	depends on PHY_QCOM_UFS && ARCH_WAIPIO
++	help
++	  Support the Cape UFS PHY selected by the Xiaomi SM7475 device tree.
+diff --git a/drivers/phy/qualcomm/Makefile b/drivers/phy/qualcomm/Makefile
+index b71a6a0bed3f1489b1d07664ecd728f1db145986..37d9db14db5ed60d0dab994a47a7544803adec2b 100644
+--- a/drivers/phy/qualcomm/Makefile
++++ b/drivers/phy/qualcomm/Makefile
+@@ -25,3 +25,9 @@ obj-$(CONFIG_PHY_QCOM_USB_SS)		+= phy-qcom-usb-ss.o
+ obj-$(CONFIG_PHY_QCOM_USB_SNPS_FEMTO_V2)+= phy-qcom-snps-femto-v2.o
+ obj-$(CONFIG_PHY_QCOM_IPQ806X_USB)	+= phy-qcom-ipq806x-usb.o
+ obj-$(CONFIG_PHY_QCOM_SGMII_ETH)	+= phy-qcom-sgmii-eth.o
++
++obj-$(CONFIG_PHY_QCOM_UFS)		+= phy-qcom-ufs.o
++
++obj-$(CONFIG_PHY_QCOM_UFS_V4_WAIPIO)	+= phy-qcom-ufs-qmp-v4-waipio.o
++
++obj-$(CONFIG_PHY_QCOM_UFS_V4_CAPE) += phy-qcom-ufs-qmp-v4-cape.o
+diff --git a/drivers/phy/qualcomm/phy-qcom-ufs-qmp-v4-cape.c b/drivers/phy/qualcomm/phy-qcom-ufs-qmp-v4-cape.c
+index 9e9f450fbc181fea924576a3b7dcfd4d86120c39..f91dcab676ce9afebda1fbf31dbef8c40eb5d257 100644
+--- a/drivers/phy/qualcomm/phy-qcom-ufs-qmp-v4-cape.c
++++ b/drivers/phy/qualcomm/phy-qcom-ufs-qmp-v4-cape.c
+@@ -93,8 +93,8 @@ static int ufs_qcom_phy_qmp_v4_init(struct phy *generic_phy)
+ 		goto out;
+ 	}
+ 
+-	/* Optional */
+-	ufs_qcom_phy_get_reset(phy_common);
++	if (of_property_present(phy_common->dev->of_node, "resets"))
++		err = ufs_qcom_phy_get_reset(phy_common);
+ 
+ out:
+ 	return err;
+@@ -293,7 +293,7 @@ static int ufs_qcom_phy_qmp_v4_probe(struct platform_device *pdev)
+ 
+ 	phy_set_drvdata(generic_phy, phy);
+ 
+-	strlcpy(phy->common_cfg.name, UFS_PHY_NAME,
++	strscpy(phy->common_cfg.name, UFS_PHY_NAME,
+ 		sizeof(phy->common_cfg.name));
+ 
+ out:
+diff --git a/drivers/phy/qualcomm/phy-qcom-ufs.c b/drivers/phy/qualcomm/phy-qcom-ufs.c
+index aa183d47281bdce34b0602584c30d123742793b1..25df6c1f43de3d04f25db8d664dbece3c8068ecc 100644
+--- a/drivers/phy/qualcomm/phy-qcom-ufs.c
++++ b/drivers/phy/qualcomm/phy-qcom-ufs.c
+@@ -320,28 +320,29 @@ EXPORT_SYMBOL(ufs_qcom_phy_init_clks);
+ 
+ static int ufs_qcom_phy_init_vreg(struct device *dev,
+ 				  struct ufs_qcom_phy_vreg *vreg,
+-				  const char *name)
++				  const char *name, bool optional)
+ {
+-	int err = 0;
+-
+ 	char prop_name[MAX_PROP_NAME];
++	struct regulator *reg;
++	int err = 0;
+ 
+ 	if (dev->of_node) {
+-		snprintf(prop_name, MAX_PROP_NAME, "%s-supply", name);
+-		if (!of_parse_phandle(dev->of_node, prop_name, 0)) {
+-			dev_dbg(dev, "No vreg data found for %s\n", prop_name);
+-			return -ENODATA;
+-		}
++		snprintf(prop_name, sizeof(prop_name), "%s-supply", name);
++		if (!of_property_present(dev->of_node, prop_name))
++			return optional ? 0 : -ENODEV;
+ 	}
+ 
+-	vreg->name = name;
+-	vreg->reg = devm_regulator_get(dev, name);
+-	if (IS_ERR(vreg->reg)) {
+-		err = PTR_ERR(vreg->reg);
+-		dev_err(dev, "failed to get %s, %d\n", name, err);
+-		goto out;
++	/* Do not substitute a dummy regulator for a declared supply. */
++	reg = devm_regulator_get_optional(dev, name);
++	if (IS_ERR_OR_NULL(reg)) {
++		err = reg ? PTR_ERR(reg) : -ENODEV;
++		if (!dev->of_node && optional && err == -ENODEV)
++			return 0;
++		return dev_err_probe(dev, err, "Failed to get %s\n", name);
+ 	}
+ 
++	vreg->name = name;
++	vreg->reg = reg;
+ 	if (dev->of_node) {
+ 		snprintf(prop_name, MAX_PROP_NAME, "%s-max-microamp", name);
+ 		err = of_property_read_u32(dev->of_node,
+@@ -395,33 +396,30 @@ out:
+ 
+ int ufs_qcom_phy_init_vregulators(struct ufs_qcom_phy *phy_common)
+ {
++	struct device *dev = phy_common->dev;
+ 	int err;
+ 
+-	err = ufs_qcom_phy_init_vreg(phy_common->dev, &phy_common->vdda_pll,
+-		"vdda-pll");
++	err = ufs_qcom_phy_init_vreg(dev, &phy_common->vdda_pll, "vdda-pll", false);
+ 	if (err)
+-		goto out;
+-
+-	err = ufs_qcom_phy_init_vreg(phy_common->dev, &phy_common->vdda_phy,
+-		"vdda-phy");
++		return err;
+ 
++	err = ufs_qcom_phy_init_vreg(dev, &phy_common->vdda_phy, "vdda-phy", false);
+ 	if (err)
+-		goto out;
+-
+-	ufs_qcom_phy_init_vreg(phy_common->dev, &phy_common->vddp_ref_clk,
+-				     "vddp-ref-clk");
++		return err;
+ 
+-	ufs_qcom_phy_init_vreg(phy_common->dev, &phy_common->vdd_phy_gdsc,
+-			       "vdd-phy-gdsc");
++	err = ufs_qcom_phy_init_vreg(dev, &phy_common->vddp_ref_clk, "vddp-ref-clk", true);
++	if (err)
++		return err;
+ 
+-	ufs_qcom_phy_init_vreg(phy_common->dev, &phy_common->vdda_qref,
+-			       "vdda-qref");
++	err = ufs_qcom_phy_init_vreg(dev, &phy_common->vdd_phy_gdsc, "vdd-phy-gdsc", true);
++	if (err)
++		return err;
+ 
+-	ufs_qcom_phy_init_vreg(phy_common->dev, &phy_common->vdda_refgen,
+-			       "vdda-refgen");
++	err = ufs_qcom_phy_init_vreg(dev, &phy_common->vdda_qref, "vdda-qref", true);
++	if (err)
++		return err;
+ 
+-out:
+-	return err;
++	return ufs_qcom_phy_init_vreg(dev, &phy_common->vdda_refgen, "vdda-refgen", true);
+ }
+ EXPORT_SYMBOL(ufs_qcom_phy_init_vregulators);
+ 
+@@ -465,7 +463,10 @@ static int ufs_qcom_phy_enable_vreg(struct device *dev,
+ {
+ 	int ret = 0;
+ 
+-	if (!vreg || vreg->enabled)
++	if (!vreg || IS_ERR_OR_NULL(vreg->reg))
++		return vreg && vreg->reg ? PTR_ERR(vreg->reg) : -ENODEV;
++
++	if (vreg->enabled)
+ 		goto out;
+ 
+ 	ret = ufs_qcom_phy_cfg_vreg(dev, vreg, true);
+@@ -477,6 +478,7 @@ static int ufs_qcom_phy_enable_vreg(struct device *dev,
+ 
+ 	ret = regulator_enable(vreg->reg);
+ 	if (ret) {
++		ufs_qcom_phy_cfg_vreg(dev, vreg, false);
+ 		dev_err(dev, "%s: enable failed, err=%d\n",
+ 				__func__, ret);
+ 		goto out;
+@@ -495,8 +497,9 @@ static int ufs_qcom_phy_enable_ref_clk(struct ufs_qcom_phy *phy)
+ 		goto out;
+ 
+ 	/* qref clk signal is optional */
+-	if (phy->qref_clk)
+-		clk_prepare_enable(phy->qref_clk);
++	ret = clk_prepare_enable(phy->qref_clk);
++	if (ret)
++		return ret;
+ 	/*
+ 	 * reference clock is propagated in a daisy-chained manner from
+ 	 * source to phy, so ungate them at each stage.
+@@ -505,7 +508,7 @@ static int ufs_qcom_phy_enable_ref_clk(struct ufs_qcom_phy *phy)
+ 	if (ret) {
+ 		dev_err(phy->dev, "%s: ref_clk_src enable failed %d\n",
+ 				__func__, ret);
+-		goto out;
++		goto out_disable_qref;
+ 	}
+ 
+ 	/*
+@@ -559,6 +562,8 @@ out_disable_parent:
+ 		clk_disable_unprepare(phy->ref_clk_parent);
+ out_disable_src:
+ 	clk_disable_unprepare(phy->ref_clk_src);
++out_disable_qref:
++	clk_disable_unprepare(phy->qref_clk);
+ out:
+ 	return ret;
+ }
+@@ -804,7 +809,7 @@ int ufs_qcom_phy_power_on(struct phy *generic_phy)
+ 		if (err) {
+ 			dev_err(dev, "%s enable vdda_qref failed, err=%d\n",
+ 				__func__, err);
+-			goto out;
++			goto out_disable_gdsc;
+ 		}
+ 	}
+ 
+@@ -813,7 +818,7 @@ int ufs_qcom_phy_power_on(struct phy *generic_phy)
+ 		if (err) {
+ 			dev_err(dev, "%s enable vdda_refgen failed, err=%d\n",
+ 				__func__, err);
+-			goto out;
++			goto out_disable_qref;
+ 		}
+ 	}
+ 
+@@ -821,7 +826,7 @@ int ufs_qcom_phy_power_on(struct phy *generic_phy)
+ 	if (err) {
+ 		dev_err(dev, "%s enable vdda_phy failed, err=%d\n",
+ 			__func__, err);
+-		goto out;
++		goto out_disable_refgen;
+ 	}
+ 
+ 	phy_common->phy_spec_ops->power_control(phy_common, true);
+@@ -868,7 +873,14 @@ out_disable_iface_clk:
+ out_disable_pll:
+ 	ufs_qcom_phy_disable_vreg(dev, &phy_common->vdda_pll);
+ out_disable_phy:
++	phy_common->phy_spec_ops->power_control(phy_common, false);
+ 	ufs_qcom_phy_disable_vreg(dev, &phy_common->vdda_phy);
++out_disable_refgen:
++	ufs_qcom_phy_disable_vreg(dev, &phy_common->vdda_refgen);
++out_disable_qref:
++	ufs_qcom_phy_disable_vreg(dev, &phy_common->vdda_qref);
++out_disable_gdsc:
++	ufs_qcom_phy_disable_vreg(dev, &phy_common->vdd_phy_gdsc);
+ out:
+ 	return err;
+ }
+@@ -892,6 +904,7 @@ int ufs_qcom_phy_power_off(struct phy *generic_phy)
+ 		ufs_qcom_phy_disable_vreg(phy_common->dev, &phy_common->vdda_qref);
+ 	if (phy_common->vdda_refgen.reg)
+ 		ufs_qcom_phy_disable_vreg(phy_common->dev, &phy_common->vdda_refgen);
++	ufs_qcom_phy_disable_vreg(phy_common->dev, &phy_common->vdd_phy_gdsc);
+ 	return 0;
+ }
+ EXPORT_SYMBOL(ufs_qcom_phy_power_off);

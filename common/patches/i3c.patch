@@ -1,0 +1,103 @@
+diff --git a/drivers/i3c/master/Kconfig b/drivers/i3c/master/Kconfig
+index 82cf330778d5a789c0df7c10bd527a45549c1594..4dbb884d98c086b82315d3776d3e0e1d318eb894 100644
+--- a/drivers/i3c/master/Kconfig
++++ b/drivers/i3c/master/Kconfig
+@@ -85,3 +85,15 @@ config RENESAS_I3C
+ 
+ 	  This driver can also be built as a module. If so, the module will be
+ 	  called renesas-i3c.
++
++config I3C_MASTER_MSM_GENI
++	tristate "Qualcomm Technologies Inc GENI based I3C controller"
++	depends on ARCH_QCOM
++	depends on I3C
++	depends on QCOM_GENI_SE
++	help
++	  If you say yes to this option, support will be included for the
++	  built-in I3C interface on the Qualcomm Technologies Inc SoCs.
++
++	  This driver can also be built as a module.  If so, the module
++	  will be called i3c-master-msm-geni.
+diff --git a/drivers/i3c/master/Makefile b/drivers/i3c/master/Makefile
+index 816a227b6f7acf0a99971e385fdef6a405e20040..b60fa447a7ead57cf96dae89af2d42f91c8d8520 100644
+--- a/drivers/i3c/master/Makefile
++++ b/drivers/i3c/master/Makefile
+@@ -6,3 +6,5 @@ obj-$(CONFIG_AST2600_I3C_MASTER)	+= ast2600-i3c-master.o
+ obj-$(CONFIG_SVC_I3C_MASTER)		+= svc-i3c-master.o
+ obj-$(CONFIG_MIPI_I3C_HCI)		+= mipi-i3c-hci/
+ obj-$(CONFIG_RENESAS_I3C)		+= renesas-i3c.o
++
++obj-$(CONFIG_I3C_MASTER_MSM_GENI)	+= i3c-master-msm-geni.o
+diff --git a/drivers/i3c/master/i3c-master-msm-geni.c b/drivers/i3c/master/i3c-master-msm-geni.c
+index 9ba0da92a3290202367f3878771c759dc019aefa..403ba81202a350369e3ee69ede632878fa5b13d2 100644
+--- a/drivers/i3c/master/i3c-master-msm-geni.c
++++ b/drivers/i3c/master/i3c-master-msm-geni.c
+@@ -485,7 +485,7 @@ if (dev) \
+ #include "i3c-qup-trace.h"
+ 
+ /* FTRACE Logging */
+-void i3c_trace_log(struct device *dev, const char *fmt, ...)
++static void i3c_trace_log(struct device *dev, const char *fmt, ...)
+ {
+ 	struct va_format vaf = {
+ 		.fmt = fmt,
+@@ -570,7 +570,7 @@ static void geni_i3c_ibi_test_bus_dump_regs(struct geni_i3c_dev *gi3c,
+  *
+  * Return:	None
+  */
+-void geni_i3c_se_dump_dbg_regs(struct geni_se *se, void __iomem *base,
++static void geni_i3c_se_dump_dbg_regs(struct geni_se *se, void __iomem *base,
+ 				void *ipc)
+ {
+ 	u32 m_cmd0 = 0;
+@@ -2229,7 +2229,7 @@ geni_i3c_master_priv_xfers(struct i3c_dev_desc *dev, struct i3c_priv_xfer *xfers
+  *
+  * Return: 0 on success, error code on failure
+  */
+-static int geni_i3c_master_i2c_xfers(struct i2c_dev_desc *dev, const struct i2c_msg *msgs, int num)
++static int geni_i3c_master_i2c_xfers(struct i2c_dev_desc *dev, struct i2c_msg *msgs, int num)
+ {
+ 	struct i3c_master_controller *m = i2c_dev_get_master(dev);
+ 	struct geni_i3c_dev *gi3c = to_geni_i3c_master(m);
+@@ -4007,7 +4007,7 @@ static int geni_i3c_wait_for_hotjoin(struct geni_i3c_dev *gi3c)
+ 	return 0;
+ }
+ 
+-static int geni_i3c_remove(struct platform_device *pdev)
++static void geni_i3c_remove(struct platform_device *pdev)
+ {
+ 	struct geni_i3c_dev *gi3c = platform_get_drvdata(pdev);
+ 	int ret = 0, i;
+@@ -4038,8 +4038,6 @@ static int geni_i3c_remove(struct platform_device *pdev)
+ 	for (i = 0; i < i3c_nos; i++)
+ 		i3c_geni_dev[i] = NULL;
+ 	i3c_nos = 0;
+-
+-	return 0;
+ }
+ 
+ static int geni_i3c_resume_early(struct device *dev)
+@@ -4311,3 +4309,5 @@ module_exit(i3c_dev_exit);
+ 
+ MODULE_LICENSE("GPL");
+ MODULE_ALIAS("platform:geni_i3c_master");
++
++MODULE_DESCRIPTION("i3c master msm geni for Qualcomm Waipio");
+diff --git a/drivers/i3c/master/i3c-qup-trace.h b/drivers/i3c/master/i3c-qup-trace.h
+index 16f7c1adb868b3bc62167d28bf1ca0055da618e2..f96939cf6c31dfacd0bed926b4d5ec4856adcc37 100644
+--- a/drivers/i3c/master/i3c-qup-trace.h
++++ b/drivers/i3c/master/i3c-qup-trace.h
+@@ -27,7 +27,7 @@ TRACE_EVENT(i3c_log_info,
+ 		),
+ 
+ 		TP_fast_assign(
+-			__assign_str(name, name);
++			__assign_str(name);
+ 			WARN_ON_ONCE(vsnprintf(__get_dynamic_array(msg),
+ 									MAX_MSG_LEN, vaf->fmt,
+ 									*vaf->va) >= MAX_MSG_LEN);
+@@ -43,4 +43,3 @@ TRACE_EVENT(i3c_log_info,
+ #define TRACE_INCLUDE_PATH .
+ #define TRACE_INCLUDE_FILE i3c-qup-trace
+ #include <trace/define_trace.h>
+-

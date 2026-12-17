@@ -1,0 +1,39 @@
+diff --git a/drivers/mfd/Kconfig b/drivers/mfd/Kconfig
+index 55a9fea95195bc34d2356fa385d66878bc7de93b..5dd766cdd946d475b15f0c0fde3d3dcefcc34ea7 100644
+--- a/drivers/mfd/Kconfig
++++ b/drivers/mfd/Kconfig
+@@ -2573,3 +2573,14 @@ config MFD_MAX7360
+ 
+ endmenu
+ endif
++
++config MFD_I2C_PMIC
++	tristate "QTI I2C PMIC support"
++	depends on I2C && OF
++	select IRQ_DOMAIN
++	select REGMAP_I2C
++	help
++	  This enables support for controlling Qualcomm Technologies, Inc.
++	  PMICs over I2C. The driver controls interrupts, and provides register
++	  access for all of the device's peripherals.  Some QTI PMIC chips
++	  support communication over both I2C and SPMI.
+diff --git a/drivers/mfd/Makefile b/drivers/mfd/Makefile
+index 865e9f12faff02723c74541481840c6e3b4471e5..e3d3200ba5b8afa8cca9ffcc8094058707a96172 100644
+--- a/drivers/mfd/Makefile
++++ b/drivers/mfd/Makefile
+@@ -303,3 +303,5 @@ obj-$(CONFIG_MFD_RSMU_SPI)	+= rsmu_spi.o rsmu_core.o
+ obj-$(CONFIG_MFD_UPBOARD_FPGA)	+= upboard-fpga.o
+ 
+ obj-$(CONFIG_MFD_LOONGSON_SE)	+= loongson-se.o
++
++obj-$(CONFIG_MFD_I2C_PMIC)     += qcom-i2c-pmic.o
+diff --git a/drivers/mfd/qcom-i2c-pmic.c b/drivers/mfd/qcom-i2c-pmic.c
+index 2011ead9d25bfd6ef328e348d45e1e621f4d9c52..57bc64508b3dc9d992203dc3b03564277d59ad50 100644
+--- a/drivers/mfd/qcom-i2c-pmic.c
++++ b/drivers/mfd/qcom-i2c-pmic.c
+@@ -804,3 +804,5 @@ module_i2c_driver(i2c_pmic_driver);
+ 
+ MODULE_LICENSE("GPL");
+ MODULE_ALIAS("i2c:i2c_pmic");
++
++MODULE_DESCRIPTION("qcom i2c pmic for Qualcomm Waipio");

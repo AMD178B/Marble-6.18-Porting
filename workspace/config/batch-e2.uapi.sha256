@@ -1,0 +1,15 @@
+40063e5a7e741fe57779912f87c48b233a0cb031d99342671b06e45fe78e425b  nxp/opensource/driver/include/uapi/linux/nfc/nfcinfo.h
+886526dbbdabf4c36ab628d3930fee889e85912edfb366f9b379b87f061ed2b6  nxp/opensource/driver/include/uapi/linux/nfc/sn_uapi.h
+ea53aa5142a40c57cfeffbfd50f9d72ccb6e725dfecb58e4b210b7162eb6fba5  qcom/opensource/dataipa/drivers/platform/msm/include/uapi/linux/ipa_qmi_service_v01.h
+6cd97a07a45b6159cef9ba3395e490eda063ac355828a56659dcbfd424cacc1b  qcom/opensource/dataipa/drivers/platform/msm/include/uapi/linux/msm_ipa.h
+3ab4b1302d4f075af3aca58c92bc73720d776af06fdc4a83c21fdcf8d124bd92  qcom/opensource/dataipa/drivers/platform/msm/include/uapi/linux/rmnet_ipa_fd_ioctl.h
+d8039eaa106990f1dcd38485a929eebbc369aaac852cc736ca910832bcc81cb0  qcom/opensource/wlan/qca-wifi-host-cmn/os_if/linux/qca_vendor.h
+1728559b42f71530f96b6cafdc140034beac36e282d9130425971df4ce883a29  qcom/opensource/wlan/qcacld-3.0/core/hdd/src/wlan_hdd_cfg80211.h
+3de237ea2bf3509016141f0b084b986298d06922e39f29b39d6e25b3c1ca0fbc  qcom/opensource/wlan/qcacld-3.0/uapi/linux/a_debug.h
+9aadd7a560a527a169371ac285779009ba3827405ee90b46f9da596258c3ca4b  qcom/opensource/wlan/qcacld-3.0/uapi/linux/a_types.h
+e0f2b8bbb1666af7d6a7b83080bd276fb5bc1e85d31ce09de077969411999ead  qcom/opensource/wlan/qcacld-3.0/uapi/linux/athstartpack.h
+61fb72823f679fd90f8958ac4ce7faaee49c816b7aab51174fc1247dd79d8619  qcom/opensource/wlan/qcacld-3.0/uapi/linux/dbglog_common.h
+24683ebbf34cd2a761178747730042ca87a3b43f9df225b3306a6f3c0ff3ef8a  qcom/opensource/wlan/qcacld-3.0/uapi/linux/debug_linux.h
+22219351b7da74029a5dfb60b32eea8792f2fe60172db54ad56aea0b542ab6df  qcom/opensource/wlan/qcacld-3.0/uapi/linux/osapi_linux.h
+3b753e8dfad6f8d9f35af50f69e38f8213c59a8496ad3a1f5976ac0b18370d52  qcom/opensource/wlan/qcacld-3.0/uapi/linux/pktlog_ac_fmt.h
+dc0480013a6e153fcf6e053ddb7d7e9b3583cbde71c5eeb4cd4ab1d4a2dcf637  qcom/opensource/datarmnet/core/rmnet_ctl.h

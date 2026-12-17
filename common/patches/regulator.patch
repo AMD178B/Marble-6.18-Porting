@@ -1,0 +1,316 @@
+diff --git a/drivers/regulator/Kconfig b/drivers/regulator/Kconfig
+index d84f3d054c59d86d91d859808aa73a3b609d16d0..05ff7ed542ff7251bb334ef417f10026abebd714 100644
+--- a/drivers/regulator/Kconfig
++++ b/drivers/regulator/Kconfig
+@@ -1818,4 +1818,63 @@ config REGULATOR_QCOM_LABIBB
+ 	  boost regulator and IBB can be used as a negative boost regulator
+ 	  for LCD display panel.
+ 
++config REGULATOR_PROXY_CONSUMER
++	tristate "Qualcomm boot regulator proxy consumers"
++	depends on ARCH_WAIPIO && OF
++
++config REGULATOR_DEBUG_CONTROL
++	tristate "Qualcomm regulator debug controls"
++	depends on ARCH_WAIPIO && DEBUG_FS && TRACEPOINTS
++
++config REGULATOR_RPMH
++	tristate "Qualcomm legacy RPMh ARC and VRM regulators"
++	depends on ARCH_WAIPIO && QCOM_RPMH && QCOM_COMMAND_DB
++	depends on REGULATOR_PROXY_CONSUMER && REGULATOR_DEBUG_CONTROL
++
+ endif
++
++config REGULATOR_QCOM_AMOLED
++	tristate "Qualcomm Technologies, Inc. AMOLED support"
++	depends on ARCH_WAIPIO && SPMI && REGULATOR
++	help
++	  Supports the OLEDB/AB/IBB module in the Qualcomm Technologies, Inc.
++	  PMICs. Exposes regulators to control the triple power supply
++	  positive, negative and bias for the AMOLED display panel. It also
++	  allows configurability for the various bias-voltage parameters.
++
++config REGULATOR_WL2866D
++	tristate "WILL Semi Technologies Inc. WL2866D regulator driver"
++	depends on I2C && REGULATOR
++	help
++	  This driver controls WL2866D PMIC chip and the voltage
++	  regulators found in WILL Semi Technologies Inc. WL2866D
++	  PMIC.
++
++config REGULATOR_QTI_FIXED_VOLTAGE
++	tristate "QTI fixed voltage regulator support"
++	depends on REGULATOR_PROXY_CONSUMER && REGULATOR_DEBUG_CONTROL
++	help
++	  This driver provides support for fixed voltage regulators which are
++	  controlled via a GPIO.  It also supports proxy consumer voting and
++	  debug features utilized on Qualcomm Technologies, Inc. boards.  Use
++	  this driver in place of the fixed voltage regulator driver if these
++	  additional features are required.
++
++config REGULATOR_STUB
++	tristate "Stub Regulator"
++	help
++	  This driver adds stub regulator support. It allows for consumers to
++	  request their regulator devices and to use all of the standard
++	  regulator functions. It is useful for bringing up new platforms when
++	  the real hardware based regulator implementation is not yet available.
++	  Consumers can use stub regulator device with proper constraint
++	  checking while the real regulator driver is being developed.
++
++config REGULATOR_WAIPIO_PM8008
++	tristate "Qualcomm Technologies, Inc. PM8008 PMIC regulators"
++	depends on MFD_I2C_PMIC
++	help
++	  This driver provides support for the voltage regulators and top-level
++	  chip enablement of Qualcomm Technologies, Inc. PM8008 PMIC chips.
++	  When all seven of the PM8008 LDO regulators are disabled, the PM8008
++	  is put into a low power state.
+diff --git a/drivers/regulator/Makefile b/drivers/regulator/Makefile
+index b3101376029d71b0e8e2133dd28aa6660815fee0..0e2881a70c56271e02550133cc7eb8138dd4751a 100644
+--- a/drivers/regulator/Makefile
++++ b/drivers/regulator/Makefile
+@@ -212,3 +212,15 @@ obj-$(CONFIG_REGULATOR_WM8400) += wm8400-regulator.o
+ obj-$(CONFIG_REGULATOR_WM8994) += wm8994-regulator.o
+ 
+ ccflags-$(CONFIG_REGULATOR_DEBUG) += -DDEBUG
++
++obj-$(CONFIG_REGULATOR_PROXY_CONSUMER) += proxy-consumer.o
++obj-$(CONFIG_REGULATOR_DEBUG_CONTROL) += debug-regulator.o
++obj-$(CONFIG_REGULATOR_RPMH) += rpmh-regulator.o
++obj-$(CONFIG_REGULATOR_QCOM_AMOLED) += qcom-amoled-regulator.o
++obj-$(CONFIG_REGULATOR_WL2866D) += wl2866d.o
++
++obj-$(CONFIG_REGULATOR_QTI_FIXED_VOLTAGE) += qti-fixed-regulator.o
++
++obj-$(CONFIG_REGULATOR_STUB) += stub-regulator.o
++
++obj-$(CONFIG_REGULATOR_WAIPIO_PM8008) += qcom_pm8008-regulator.o
+diff --git a/drivers/regulator/fixed.c b/drivers/regulator/fixed.c
+index 254c0a8a455594e7605df7d09299b9a5a7f0785e..1b9cd9fe104e6b31bbe3ccc17f840fc9af6e0548 100644
+--- a/drivers/regulator/fixed.c
++++ b/drivers/regulator/fixed.c
+@@ -29,6 +29,10 @@
+ #include <linux/regulator/of_regulator.h>
+ #include <linux/regulator/machine.h>
+ #include <linux/clk.h>
++#ifdef QTI_FIXED_REGULATOR
++#include <linux/regulator/debug-regulator.h>
++#include <linux/regulator/proxy-consumer.h>
++#endif
+ 
+ /* Default time in millisecond to wait for emergency shutdown */
+ #define FV_DEF_EMERG_SHUTDWN_TMO	10
+@@ -219,6 +223,22 @@ static const struct regulator_ops fixed_voltage_domain_ops = {
+ 	.is_enabled = reg_is_enabled,
+ };
+ 
++#ifdef QTI_FIXED_REGULATOR
++static void qti_reg_fixed_voltage_init(struct device *dev,
++				       struct regulator_dev *rdev)
++{
++	int ret;
++
++	ret = devm_regulator_proxy_consumer_register(dev, dev->of_node);
++	if (ret)
++		dev_err(dev, "failed to register proxy consumer: %d\n", ret);
++
++	ret = devm_regulator_debug_register(dev, rdev);
++	if (ret)
++		dev_err(dev, "failed to register debug regulator: %d\n", ret);
++}
++#endif
++
+ static int reg_fixed_voltage_probe(struct platform_device *pdev)
+ {
+ 	struct device *dev = &pdev->dev;
+@@ -344,6 +364,10 @@ static int reg_fixed_voltage_probe(struct platform_device *pdev)
+ 	if (ret)
+ 		return ret;
+ 
++#ifdef QTI_FIXED_REGULATOR
++	qti_reg_fixed_voltage_init(dev, drvdata->dev);
++#endif
++
+ 	return 0;
+ }
+ 
+@@ -361,6 +385,12 @@ static const struct fixed_dev_type fixed_domain_data = {
+ };
+ 
+ static const struct of_device_id fixed_of_match[] = {
++#ifdef QTI_FIXED_REGULATOR
++	{
++		.compatible = "qti-regulator-fixed",
++		.data = &fixed_voltage_data,
++	},
++#endif
+ 	{
+ 		.compatible = "regulator-fixed",
+ 		.data = &fixed_voltage_data,
+@@ -382,7 +412,12 @@ MODULE_DEVICE_TABLE(of, fixed_of_match);
+ static struct platform_driver regulator_fixed_voltage_driver = {
+ 	.probe		= reg_fixed_voltage_probe,
+ 	.driver		= {
++#ifdef QTI_FIXED_REGULATOR
++		.name		= "qti-reg-fixed-voltage",
++		.sync_state	= regulator_proxy_consumer_sync_state,
++#else
+ 		.name		= "reg-fixed-voltage",
++#endif
+ 		.probe_type	= PROBE_PREFER_ASYNCHRONOUS,
+ 		.of_match_table = of_match_ptr(fixed_of_match),
+ 	},
+@@ -403,4 +438,8 @@ module_exit(regulator_fixed_voltage_exit);
+ MODULE_AUTHOR("Mark Brown <broonie@opensource.wolfsonmicro.com>");
+ MODULE_DESCRIPTION("Fixed voltage regulator");
+ MODULE_LICENSE("GPL");
++#ifdef QTI_FIXED_REGULATOR
++MODULE_ALIAS("platform:qti-reg-fixed-voltage");
++#else
+ MODULE_ALIAS("platform:reg-fixed-voltage");
++#endif
+diff --git a/drivers/regulator/proxy-consumer.c b/drivers/regulator/proxy-consumer.c
+index 0385f1cffc42e4a66d2765edfae7061d5d7c3448..f1799f97c510329c0c915257645cc9a4c2ba1141 100644
+--- a/drivers/regulator/proxy-consumer.c
++++ b/drivers/regulator/proxy-consumer.c
+@@ -356,7 +356,6 @@ void devm_regulator_proxy_consumer_unregister(struct device *dev)
+ }
+ EXPORT_SYMBOL(devm_regulator_proxy_consumer_unregister);
+ 
+-#ifndef CONFIG_REGULATOR_PROXY_CONSUMER_LEGACY
+ 
+ void regulator_proxy_consumer_sync_state(struct device *dev)
+ {
+@@ -364,36 +363,6 @@ void regulator_proxy_consumer_sync_state(struct device *dev)
+ }
+ EXPORT_SYMBOL(regulator_proxy_consumer_sync_state);
+ 
+-#else /* CONFIG_REGULATOR_PROXY_CONSUMER_LEGACY=y */
+-
+-void regulator_proxy_consumer_sync_state(struct device *dev) { }
+-EXPORT_SYMBOL(regulator_proxy_consumer_sync_state);
+-
+-/*
+- * Remove all proxy requests at late_initcall_sync.  The assumption is that all
+- * devices have probed at this point and made their own regulator requests.
+- */
+-static int __init regulator_proxy_consumer_remove_all(void)
+-{
+-	struct proxy_consumer *consumer;
+-	struct proxy_consumer *temp;
+-
+-	mutex_lock(&proxy_consumer_list_lock);
+-	proxy_consumers_removed = true;
+-
+-	if (!list_empty(&proxy_consumer_list))
+-		pr_info("removing regulator proxy consumer requests\n");
+-
+-	list_for_each_entry_safe(consumer, temp, &proxy_consumer_list, list) {
+-		regulator_proxy_consumer_remove(consumer);
+-	}
+-	mutex_unlock(&proxy_consumer_list_lock);
+-
+-	return 0;
+-}
+-late_initcall_sync(regulator_proxy_consumer_remove_all);
+-
+-#endif
+ 
+ MODULE_DESCRIPTION("Regulator proxy consumer library");
+ MODULE_LICENSE("GPL");
+diff --git a/drivers/regulator/qcom_pm8008-regulator.c b/drivers/regulator/qcom_pm8008-regulator.c
+index 04237fc408eeca107a03e8a09ccb4061e8750c69..4ea2171945b0403b92389b5aaa30434197a4aae6 100644
+--- a/drivers/regulator/qcom_pm8008-regulator.c
++++ b/drivers/regulator/qcom_pm8008-regulator.c
+@@ -1090,7 +1090,7 @@ static int pm8008_chip_probe(struct platform_device *pdev)
+ 	return 0;
+ }
+ 
+-static int pm8008_chip_remove(struct platform_device *pdev)
++static void pm8008_chip_remove(struct platform_device *pdev)
+ {
+ 	struct pm8008_chip *chip = platform_get_drvdata(pdev);
+ 	int rc;
+@@ -1099,8 +1099,6 @@ static int pm8008_chip_remove(struct platform_device *pdev)
+ 				CHIP_ENABLE_BIT, 0);
+ 	if (rc  < 0)
+ 		pr_err("failed to disable chip rc=%d\n", rc);
+-
+-	return 0;
+ }
+ 
+ #ifdef CONFIG_PM_SLEEP
+diff --git a/drivers/regulator/rpmh-regulator.c b/drivers/regulator/rpmh-regulator.c
+index bc87eac2b8def03d1888e2c869b90522f06816b7..35268b7b465f6376f4f1e09177c5079e87fd4223 100644
+--- a/drivers/regulator/rpmh-regulator.c
++++ b/drivers/regulator/rpmh-regulator.c
+@@ -5,11 +5,11 @@
+ 
+ #include <linux/bitops.h>
+ #include <linux/err.h>
+-#include <linux/ipc_logging.h>
+ #include <linux/kernel.h>
+ #include <linux/module.h>
+ #include <linux/of.h>
+ #include <linux/of_device.h>
++#include <linux/of_platform.h>
+ #include <linux/platform_device.h>
+ #include <linux/slab.h>
+ #include <linux/string.h>
+@@ -141,15 +141,7 @@ enum rpmh_regulator_reg_index {
+ #define CMD_DB_HW_XOB			CMD_DB_HW_VRM
+ #define CMD_DB_HW_PBS			CMD_DB_HW_VRM
+ 
+-#define IPC_LOG_PAGES			10
+-
+-#define rpmh_reg_dbg(fmt, ...) \
+-	do { \
+-		ipc_log_string(rpmh_reg_ipc_log, fmt, ##__VA_ARGS__); \
+-		pr_debug(fmt, ##__VA_ARGS__); \
+-	} while (0)
+-
+-static void *rpmh_reg_ipc_log;
++#define rpmh_reg_dbg(fmt, ...) pr_debug(fmt, ##__VA_ARGS__)
+ 
+ /**
+  * struct rpmh_regulator_request - rpmh request data
+@@ -2197,7 +2189,9 @@ static int rpmh_regulator_probe(struct platform_device *pdev)
+ 		mutex_unlock(&aggr_vreg->lock);
+ 	}
+ 
+-	of_platform_populate(pdev->dev.of_node, NULL, NULL, &pdev->dev);
++	rc = devm_of_platform_populate(&pdev->dev);
++	if (rc)
++		return rc;
+ 	platform_set_drvdata(pdev, aggr_vreg);
+ 
+ 	aggr_vreg_debug(aggr_vreg, "successfully probed; addr=0x%05X, type=%s\n",
+@@ -2222,14 +2216,11 @@ static struct platform_driver rpmh_regulator_driver = {
+ 
+ static int rpmh_regulator_init(void)
+ {
+-	rpmh_reg_ipc_log = ipc_log_context_create(IPC_LOG_PAGES, "rpmh_regulator", 0);
+ 	return platform_driver_register(&rpmh_regulator_driver);
+ }
+ 
+ static void rpmh_regulator_exit(void)
+ {
+-	if (rpmh_reg_ipc_log)
+-		ipc_log_context_destroy(rpmh_reg_ipc_log);
+ 	platform_driver_unregister(&rpmh_regulator_driver);
+ }
+ 
+diff --git a/drivers/regulator/stub-regulator.c b/drivers/regulator/stub-regulator.c
+index 08e503fdcc0f773a16e93e0ff1da8335902a628b..94869844f31995941e6810124003b26fe612954c 100644
+--- a/drivers/regulator/stub-regulator.c
++++ b/drivers/regulator/stub-regulator.c
+@@ -229,7 +229,7 @@ static struct platform_driver regulator_stub_driver = {
+ 	.probe	= regulator_stub_probe,
+ };
+ 
+-int __init regulator_stub_init(void)
++static int __init regulator_stub_init(void)
+ {
+ 	return platform_driver_register(&regulator_stub_driver);
+ }

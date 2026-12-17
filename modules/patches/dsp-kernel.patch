@@ -1,0 +1,221 @@
+diff --git a/qcom/opensource/dsp-kernel/Kbuild b/qcom/opensource/dsp-kernel/Kbuild
+index 7ad44181939fd688a4383e172b2fa8cb9ec85fa5..3054dacd853cb978f7d825c808173c874a38d3e9 100644
+--- a/qcom/opensource/dsp-kernel/Kbuild
++++ b/qcom/opensource/dsp-kernel/Kbuild
+@@ -47,7 +47,7 @@ frpc-adsprpc-y := dsp/fastrpc.o	\
+ 
+ cdsp-loader-y := dsp/cdsp-loader.o
+ 
+-obj-m := frpc-adsprpc.o # cdsp-loader.o
++obj-m := frpc-adsprpc.o cdsp-loader.o # fixed define_modules.bzl requires both
+ 
+ BOARD_VENDOR_KERNEL_MODULES += $(KERNEL_MODULES_OUT)/frpc-adsprpc.ko
+ #BOARD_VENDOR_KERNEL_MODULES += $(KERNEL_MODULES_OUT)/cdsp-loader.ko
+diff --git a/qcom/opensource/dsp-kernel/dsp/cdsp-loader.c b/qcom/opensource/dsp-kernel/dsp/cdsp-loader.c
+index 70ee4ebc22f03cd137388e43837dc0308857a3d7..9a9c2698f8a7886596a2e3cc133d998e98a32e6f 100644
+--- a/qcom/opensource/dsp-kernel/dsp/cdsp-loader.c
++++ b/qcom/opensource/dsp-kernel/dsp/cdsp-loader.c
+@@ -218,14 +218,14 @@ error_return:
+ 	return ret;
+ }
+ 
+-static int cdsp_loader_remove(struct platform_device *pdev)
++static void cdsp_loader_remove(struct platform_device *pdev)
+ {
+ 	struct cdsp_loader_private *priv = NULL;
+ 
+ 	priv = platform_get_drvdata(pdev);
+ 
+ 	if (!priv)
+-		return 0;
++		return;
+ 
+ 	if (priv->pil_h) {
+ 		rproc_shutdown(priv->pil_h);
+@@ -238,8 +238,6 @@ static int cdsp_loader_remove(struct platform_device *pdev)
+ 		kobject_del(priv->boot_cdsp_obj);
+ 		priv->boot_cdsp_obj = NULL;
+ 	}
+-
+-	return 0;
+ }
+ 
+ static int cdsp_loader_probe(struct platform_device *pdev)
+diff --git a/qcom/opensource/dsp-kernel/dsp/fastrpc.c b/qcom/opensource/dsp-kernel/dsp/fastrpc.c
+index a9186c1849785dcd2529037dd87aa0739428892a..9214de982713ca9b0fd61a54e84456f4aee1e9e9 100644
+--- a/qcom/opensource/dsp-kernel/dsp/fastrpc.c
++++ b/qcom/opensource/dsp-kernel/dsp/fastrpc.c
+@@ -2566,7 +2566,7 @@ static int fastrpc_init_sensor_static_pd_status(struct fastrpc_user *fl)
+ }
+ 
+ #ifdef CONFIG_DEBUG_FS
+-void print_buf_info(struct seq_file *s_file, struct fastrpc_buf *buf)
++static void print_buf_info(struct seq_file *s_file, struct fastrpc_buf *buf)
+ {
+     seq_printf(s_file,"\n %s %2s 0x%p", "virt", ":", buf->virt);
+ 	seq_printf(s_file,"\n %s %2s 0x%llx", "phys", ":", buf->phys);
+@@ -2576,7 +2576,7 @@ void print_buf_info(struct seq_file *s_file, struct fastrpc_buf *buf)
+ 	seq_printf(s_file,"\n %s %s %d", "in_use", ":", buf->in_use);
+ }
+ 
+-void print_ictx_info(struct seq_file *s_file, struct fastrpc_invoke_ctx *ictx)
++static void print_ictx_info(struct seq_file *s_file, struct fastrpc_invoke_ctx *ictx)
+ {
+ 	seq_printf(s_file,"\n %s %7s %d", "nscalars", ":", ictx->nscalars);
+ 	seq_printf(s_file,"\n %s %10s %d", "nbufs", ":", ictx->nbufs);
+@@ -2593,7 +2593,7 @@ void print_ictx_info(struct seq_file *s_file, struct fastrpc_invoke_ctx *ictx)
+ 	seq_printf(s_file,"\n %s %9s %llu", "msg_sz", ":", ictx->msg_sz);
+ }
+ 
+-void print_sctx_info(struct seq_file *s_file, struct fastrpc_pool_ctx *sctx)
++static void print_sctx_info(struct seq_file *s_file, struct fastrpc_pool_ctx *sctx)
+ {
+ 	int i;
+ 	struct fastrpc_smmu *s = NULL;
+@@ -2623,7 +2623,7 @@ void print_sctx_info(struct seq_file *s_file, struct fastrpc_pool_ctx *sctx)
+ 	}
+ }
+ 
+-void print_ctx_info(struct seq_file *s_file, struct fastrpc_channel_ctx *ctx)
++static void print_ctx_info(struct seq_file *s_file, struct fastrpc_channel_ctx *ctx)
+ {
+ 	seq_printf(s_file,"%s %8s %d\n", "domain_id", ":", ctx->domain_id);
+ 	seq_printf(s_file,"%s %8s %d\n", "sesscount", ":", ctx->sesscount);
+@@ -2636,7 +2636,7 @@ void print_ctx_info(struct seq_file *s_file, struct fastrpc_channel_ctx *ctx)
+ 	seq_printf(s_file,"%s %s %d\n", "unsigned_support", ":", ctx->unsigned_support);
+ }
+ 
+-void print_map_info(struct seq_file *s_file, struct fastrpc_map *map)
++static void print_map_info(struct seq_file *s_file, struct fastrpc_map *map)
+ {
+ 	seq_printf(s_file,"%s %4s %d\n", "fd", ":", map->fd);
+ 	seq_printf(s_file,"%s %s 0x%llx\n", "phys", ":", map->phys);
+@@ -4103,7 +4103,7 @@ static int fastrpc_dspsignal_signal(struct fastrpc_user *fl,
+ 	return err;
+ }
+ 
+-int fastrpc_dspsignal_wait(struct fastrpc_user *fl,
++static int fastrpc_dspsignal_wait(struct fastrpc_user *fl,
+ 			     struct fastrpc_internal_dspsignal *fsig)
+ {
+ 	int err = 0;
+@@ -5216,7 +5216,7 @@ union fastrpc_dev_param {
+ 	* Return: 0 on success.
+ 	*
+ 	*/
+-long fastrpc_dev_map_dma(struct fastrpc_device *dev,
++static long fastrpc_dev_map_dma(struct fastrpc_device *dev,
+ 			unsigned long invoke_param)
+ {
+ 	int err = 0;
+@@ -5334,7 +5334,7 @@ error:
+ 	* Return: 0 on success.
+ 	*
+ 	*/
+-long fastrpc_dev_unmap_dma(struct fastrpc_device *dev,
++static long fastrpc_dev_unmap_dma(struct fastrpc_device *dev,
+ 			unsigned long invoke_param)
+ {
+ 	int err = 0;
+@@ -5441,7 +5441,7 @@ error:
+ 	* Return: void.
+ 	*
+ 	*/
+-long fastrpc_dev_get_hlos_pid(struct fastrpc_device *dev,
++static long fastrpc_dev_get_hlos_pid(struct fastrpc_device *dev,
+ 			unsigned long invoke_param)
+ {
+ 	int err = 0;
+@@ -6020,7 +6020,7 @@ static void fastrpc_genpool_free(struct fastrpc_smmu *smmucb)
+ 	}
+ }
+ 
+-static int fastrpc_cb_remove(struct platform_device *pdev)
++static void fastrpc_cb_remove(struct platform_device *pdev)
+ {
+ 	struct fastrpc_channel_ctx *cctx = dev_get_drvdata(pdev->dev.parent);
+ 	struct fastrpc_smmu *smmucb = dev_get_drvdata(&pdev->dev),
+@@ -6051,7 +6051,6 @@ static int fastrpc_cb_remove(struct platform_device *pdev)
+ 	}
+ 	spin_unlock_irqrestore(&cctx->lock, flags);
+ 	dev_info(&pdev->dev, "Successfully removed %s", pdev->dev.kobj.name);
+-	return 0;
+ }
+ 
+ static const struct of_device_id fastrpc_match_table[] = {
+@@ -6367,5 +6366,6 @@ static void fastrpc_exit(void)
+ }
+ module_exit(fastrpc_exit);
+ 
++MODULE_DESCRIPTION("Qualcomm FastRPC ADSP and CDSP transport");
+ MODULE_LICENSE("GPL v2");
+-MODULE_IMPORT_NS(DMA_BUF);
++MODULE_IMPORT_NS("DMA_BUF");
+diff --git a/qcom/opensource/dsp-kernel/dsp/fastrpc_rpmsg.c b/qcom/opensource/dsp-kernel/dsp/fastrpc_rpmsg.c
+index 3992e206280a767bf7cc949645e27157b97d4d57..823fb9f59b80e40d0205cbd0981177a1d0e407bf 100644
+--- a/qcom/opensource/dsp-kernel/dsp/fastrpc_rpmsg.c
++++ b/qcom/opensource/dsp-kernel/dsp/fastrpc_rpmsg.c
+@@ -17,18 +17,6 @@
+ #include <linux/soc/qcom/pdr.h>
+ #include <linux/delay.h>
+ 
+-void fastrpc_channel_ctx_put(struct fastrpc_channel_ctx *cctx);
+-void fastrpc_update_gctx(struct fastrpc_channel_ctx *cctx, int flag);
+-void fastrpc_lowest_capacity_corecount(struct device *dev, struct fastrpc_channel_ctx *cctx);
+-int fastrpc_init_privileged_gids(struct device *dev, char *prop_name,
+-						struct gid_list *gidlist);
+-int fastrpc_setup_service_locator(struct fastrpc_channel_ctx *cctx, char *client_name,
+-					char *service_name, char *service_path, int spd_session);
+-void fastrpc_register_wakeup_source(struct device *dev,
+-	const char *client_name, struct wakeup_source **device_wake_source);
+-int fastrpc_mmap_remove_ssr(struct fastrpc_channel_ctx *cctx);
+-void fastrpc_queue_pd_status(struct fastrpc_user *fl, int domain, int status, int sessionid);
+-
+ struct fastrpc_channel_ctx* get_current_channel_ctx(struct device *dev)
+ {
+ 	return dev_get_drvdata(dev->parent);
+diff --git a/qcom/opensource/dsp-kernel/dsp/fastrpc_shared.h b/qcom/opensource/dsp-kernel/dsp/fastrpc_shared.h
+index 616d9c778ab955ec418a2470a12ca118621d599a..34264d97756ecac57eb76f72af565ff3fc512bdd 100644
+--- a/qcom/opensource/dsp-kernel/dsp/fastrpc_shared.h
++++ b/qcom/opensource/dsp-kernel/dsp/fastrpc_shared.h
+@@ -942,6 +942,18 @@ struct fastrpc_dspsignal {
+ 	int state;
+ };
+ 
++void fastrpc_channel_ctx_put(struct fastrpc_channel_ctx *cctx);
++void fastrpc_update_gctx(struct fastrpc_channel_ctx *cctx, int flag);
++int fastrpc_mmap_remove_ssr(struct fastrpc_channel_ctx *cctx);
++void fastrpc_lowest_capacity_corecount(struct device *dev, struct fastrpc_channel_ctx *cctx);
++int fastrpc_init_privileged_gids(struct device *dev, char *prop_name,
++						struct gid_list *gidlist);
++int fastrpc_setup_service_locator(struct fastrpc_channel_ctx *cctx, char *client_name,
++					char *service_name, char *service_path, int spd_session);
++void fastrpc_register_wakeup_source(struct device *dev,
++	const char *client_name, struct wakeup_source **device_wake_source);
++void fastrpc_queue_pd_status(struct fastrpc_user *fl, int domain, int status, int sessionid);
++
+ int fastrpc_transport_send(struct fastrpc_channel_ctx *cctx, void *rpc_msg, uint32_t rpc_msg_size);
+ int fastrpc_transport_init(void);
+ void fastrpc_transport_deinit(void);
+diff --git a/qcom/opensource/dsp-kernel/dsp/fastrpc_trace.h b/qcom/opensource/dsp-kernel/dsp/fastrpc_trace.h
+index 1e4bff80e67b68b521542af8266f9fff4e085ac6..aabe8fc8f33057d3b653e28bcac8a6dab0783c12 100644
+--- a/qcom/opensource/dsp-kernel/dsp/fastrpc_trace.h
++++ b/qcom/opensource/dsp-kernel/dsp/fastrpc_trace.h
+@@ -386,7 +386,7 @@ TRACE_EVENT(fastrpc_msg,
+ 		memcpy(__get_str(buf), (message), (sizeof(message) - 1));
+ 		__get_str(buf)[sizeof(message) - 1] = '\0';
+ #else
+-		__assign_str(buf, message);
++		__assign_str(buf);
+ #endif
+ 	),
+ 	TP_printk(" %s", __get_str(buf))
+@@ -411,7 +411,7 @@ TRACE_EVENT(fastrpc_dspsignal,
+ 		memcpy(__get_str(buf), (event), (sizeof(event) - 1));
+ 		__get_str(buf)[sizeof(event) - 1] = '\0';
+ #else
+-		__assign_str(buf, event);
++		__assign_str(buf);
+ #endif
+ 		__entry->signal_id = signal_id;
+ 		__entry->state = state;

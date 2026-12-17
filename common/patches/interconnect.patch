@@ -1,0 +1,1876 @@
+diff --git a/drivers/interconnect/qcom/Kconfig b/drivers/interconnect/qcom/Kconfig
+index 5b4bb9f1382b2fd3c14b6f1ea35c43ac9fddd803..8998f57aabed73e6504f89f634995c075066061e 100644
+--- a/drivers/interconnect/qcom/Kconfig
++++ b/drivers/interconnect/qcom/Kconfig
+@@ -375,3 +375,20 @@ config INTERCONNECT_QCOM_X1E80100
+ 
+ config INTERCONNECT_QCOM_SMD_RPM
+ 	tristate
++
++config INTERCONNECT_QCOM_QOS
++	tristate
++
++config INTERCONNECT_QCOM_WAIPIO
++	tristate "WAIPIO interconnect driver"
++	depends on QCOM_SMEM
++	depends on INTERCONNECT_QCOM_RPMH_POSSIBLE
++	depends on OF
++	select INTERCONNECT_QCOM_BCM_VOTER
++	select INTERCONNECT_QCOM_RPMH
++	select INTERCONNECT_QCOM_QOS
++	help
++	  This is a driver for the Qualcomm Technologies, Inc. Network-on-Chip
++	  on Waipio-based platforms. Interconnect driver provides interfaces
++	  for setting bandwidth between two endpoints (path). It also used to
++	  configure NOC QoS settings (Quality of Service).
+diff --git a/drivers/interconnect/qcom/Makefile b/drivers/interconnect/qcom/Makefile
+index cf8cba73ee3e61839180d0c0a7c127dce848bdf2..2a914f2176fa3eb81927865678dd72fc7e059591 100644
+--- a/drivers/interconnect/qcom/Makefile
++++ b/drivers/interconnect/qcom/Makefile
+@@ -88,3 +88,19 @@ obj-$(CONFIG_INTERCONNECT_QCOM_SM8650) += qnoc-sm8650.o
+ obj-$(CONFIG_INTERCONNECT_QCOM_SM8750) += qnoc-sm8750.o
+ obj-$(CONFIG_INTERCONNECT_QCOM_X1E80100) += qnoc-x1e80100.o
+ obj-$(CONFIG_INTERCONNECT_QCOM_SMD_RPM) += icc-smd-rpm.o
++
++qnoc-waipio-objs			:= waipio.o
++
++obj-$(CONFIG_INTERCONNECT_QCOM_WAIPIO) += qnoc-waipio.o
++
++obj-$(CONFIG_INTERCONNECT_QCOM_QOS) += qnoc-qos.o
++
++# Waipio requires the downstream multi-voter and QoS node layout.
++ifneq ($(CONFIG_INTERCONNECT_QCOM_WAIPIO),)
++icc-bcm-voter-objs := marble/bcm-voter.o
++icc-rpmh-objs := marble/icc-rpmh.o
++obj-$(CONFIG_INTERCONNECT_QCOM_RPMH) += marble/icc-debug.o
++qnoc-qos-objs := marble/qnoc-qos.o
++qnoc-waipio-objs := marble/waipio.o
++ccflags-y += -I$(src)/marble
++endif
+diff --git a/drivers/interconnect/qcom/marble/bcm-voter.c b/drivers/interconnect/qcom/marble/bcm-voter.c
+new file mode 100644
+index 0000000000000000000000000000000000000000..b88a06003f910aab8f89f6c72965457013b3b1c9
+--- /dev/null
++++ b/drivers/interconnect/qcom/marble/bcm-voter.c
+@@ -0,0 +1,635 @@
++// SPDX-License-Identifier: GPL-2.0
++/*
++ * Copyright (c) 2020-2021, The Linux Foundation. All rights reserved.
++ * Copyright (c) 2023-2024, Qualcomm Innovation Center, Inc. All rights reserved.
++ */
++
++#include <asm/div64.h>
++#include <linux/interconnect-provider.h>
++#include <linux/list_sort.h>
++#include <linux/module.h>
++#include <linux/of.h>
++#include <linux/platform_device.h>
++
++#include <soc/qcom/rpmh.h>
++#include <soc/qcom/tcs.h>
++
++#include "bcm-voter.h"
++#include "icc-rpmh.h"
++
++#define CREATE_TRACE_POINTS
++#include "trace.h"
++
++static LIST_HEAD(bcm_voters);
++static DEFINE_MUTEX(bcm_voter_lock);
++
++/**
++ * struct bcm_voter - Bus Clock Manager voter
++ * @dev: reference to the device that communicates with the BCM
++ * @np: reference to the device node to match bcm voters
++ * @lock: mutex to protect commit and wake/sleep lists in the voter
++ * @commit_list: list containing bcms to be committed to hardware
++ * @ws_list: list containing bcms that have different wake/sleep votes
++ * @voter_node: list of bcm voters
++ * @tcs_wait: mask for which buckets require TCS completion
++ * @has_amc: flag to determine if this voter supports AMC
++ */
++struct bcm_voter {
++	struct device *dev;
++	struct device_node *np;
++	struct qcom_icc_crm_voter *crm;
++	struct mutex lock;
++	struct list_head commit_list;
++	struct list_head ws_list;
++	struct list_head voter_node;
++	u32 tcs_wait;
++	bool has_amc;
++};
++
++static int cmp_vcd(void *priv, const struct list_head *a, const struct list_head *b)
++{
++	const struct qcom_icc_bcm *bcm_a = list_entry(a, struct qcom_icc_bcm, list);
++	const struct qcom_icc_bcm *bcm_b = list_entry(b, struct qcom_icc_bcm, list);
++
++	return bcm_a->aux_data.vcd - bcm_b->aux_data.vcd;
++}
++
++static u64 bcm_div(u64 num, u32 base)
++{
++	/* Ensure that small votes aren't lost. */
++	if (num && num < base)
++		return 1;
++
++	do_div(num, base);
++
++	return num;
++}
++
++/* BCMs with enable_mask use one-hot-encoding for on/off signaling */
++static void bcm_aggregate_mask(struct qcom_icc_bcm *bcm)
++{
++	struct qcom_icc_node *node;
++	int bucket, i;
++
++	for (bucket = 0; bucket < QCOM_ICC_NUM_BUCKETS; bucket++) {
++		bcm->vote_x[bucket] = 0;
++		bcm->vote_y[bucket] = 0;
++
++		for (i = 0; i < bcm->num_nodes; i++) {
++			node = bcm->nodes[i];
++
++			/* If any vote in this bucket exists, keep the BCM enabled */
++			if (node->sum_avg[bucket] || node->max_peak[bucket])
++				bcm->vote_y[bucket] |= bcm->enable_mask;
++
++			if (node->perf_mode[bucket])
++				bcm->vote_y[bucket] |= bcm->perf_mode_mask;
++		}
++	}
++
++	if (bcm->keepalive) {
++		bcm->vote_y[QCOM_ICC_BUCKET_AMC] |= bcm->enable_mask;
++		bcm->vote_y[QCOM_ICC_BUCKET_WAKE] |= bcm->enable_mask;
++	}
++}
++
++static void bcm_aggregate(struct qcom_icc_bcm *bcm)
++{
++	struct qcom_icc_node *node;
++	size_t i, bucket;
++	u64 agg_avg[QCOM_ICC_NUM_BUCKETS] = {0};
++	u64 agg_peak[QCOM_ICC_NUM_BUCKETS] = {0};
++	u64 temp;
++
++	for (bucket = 0; bucket < QCOM_ICC_NUM_BUCKETS; bucket++) {
++		for (i = 0; i < bcm->num_nodes; i++) {
++			node = bcm->nodes[i];
++			temp = bcm_div(node->sum_avg[bucket] * bcm->aux_data.width,
++				       node->buswidth * node->channels);
++			agg_avg[bucket] = max(agg_avg[bucket], temp);
++
++			temp = bcm_div(node->max_peak[bucket] * bcm->aux_data.width,
++				       node->buswidth);
++			agg_peak[bucket] = max(agg_peak[bucket], temp);
++		}
++
++		temp = agg_avg[bucket] * bcm->vote_scale;
++		bcm->vote_x[bucket] = bcm_div(temp, bcm->aux_data.unit);
++
++		temp = agg_peak[bucket] * bcm->vote_scale;
++		bcm->vote_y[bucket] = bcm_div(temp, bcm->aux_data.unit);
++	}
++
++	if (bcm->keepalive && bcm->vote_x[QCOM_ICC_BUCKET_AMC] == 0 &&
++	    bcm->vote_y[QCOM_ICC_BUCKET_AMC] == 0) {
++		bcm->vote_x[QCOM_ICC_BUCKET_AMC] = 1;
++		bcm->vote_x[QCOM_ICC_BUCKET_WAKE] = 1;
++		bcm->vote_y[QCOM_ICC_BUCKET_AMC] = 1;
++		bcm->vote_y[QCOM_ICC_BUCKET_WAKE] = 1;
++	}
++}
++
++static inline void tcs_cmd_gen(struct tcs_cmd *cmd, u64 vote_x, u64 vote_y,
++			       u32 addr, bool commit, bool wait)
++{
++	bool valid = true;
++
++	if (!cmd)
++		return;
++
++	memset(cmd, 0, sizeof(*cmd));
++
++	if (vote_x == 0 && vote_y == 0)
++		valid = false;
++
++	if (vote_x > BCM_TCS_CMD_VOTE_MASK)
++		vote_x = BCM_TCS_CMD_VOTE_MASK;
++
++	if (vote_y > BCM_TCS_CMD_VOTE_MASK)
++		vote_y = BCM_TCS_CMD_VOTE_MASK;
++
++	cmd->addr = addr;
++	cmd->data = BCM_TCS_CMD(commit, valid, vote_x, vote_y);
++
++	/*
++	 * Set the wait for completion flag on command that need to be completed
++	 * before the next command.
++	 */
++	cmd->wait = wait;
++}
++
++static void tcs_list_gen(struct bcm_voter *voter, int bucket,
++			 struct tcs_cmd tcs_list[MAX_VCD],
++			 int n[MAX_VCD + 1])
++{
++	struct list_head *bcm_list = &voter->commit_list;
++	struct qcom_icc_bcm *bcm;
++	bool commit, wait;
++	size_t idx = 0, batch = 0, cur_vcd_size = 0;
++
++	memset(n, 0, sizeof(int) * (MAX_VCD + 1));
++
++	list_for_each_entry(bcm, bcm_list, list) {
++		commit = false;
++		cur_vcd_size++;
++		if ((list_is_last(&bcm->list, bcm_list)) ||
++		    bcm->aux_data.vcd != list_next_entry(bcm, list)->aux_data.vcd) {
++			commit = true;
++			cur_vcd_size = 0;
++		}
++
++		wait = commit && (voter->tcs_wait & BIT(bucket));
++
++		tcs_cmd_gen(&tcs_list[idx], bcm->vote_x[bucket],
++			    bcm->vote_y[bucket], bcm->addr, commit, wait);
++		idx++;
++		n[batch]++;
++		/*
++		 * Batch the BCMs in such a way that we do not split them in
++		 * multiple payloads when they are under the same VCD. This is
++		 * to ensure that every BCM is committed since we only set the
++		 * commit bit on the last BCM request of every VCD.
++		 */
++		if (n[batch] >= MAX_RPMH_PAYLOAD) {
++			if (!commit) {
++				n[batch] -= cur_vcd_size;
++				n[batch + 1] = cur_vcd_size;
++			}
++			batch++;
++		}
++	}
++}
++
++/**
++ * of_bcm_voter_get - gets a bcm voter handle from DT node
++ * @dev: device pointer for the consumer device
++ * @name: name for the bcm voter device
++ *
++ * This function will match a device_node pointer for the phandle
++ * specified in the device DT and return a bcm_voter handle on success.
++ *
++ * Returns bcm_voter pointer or ERR_PTR() on error. EPROBE_DEFER is returned
++ * when matching bcm voter is yet to be found.
++ */
++struct bcm_voter *of_bcm_voter_get(struct device *dev, const char *name)
++{
++	struct bcm_voter *voter = ERR_PTR(-EPROBE_DEFER);
++	struct bcm_voter *temp;
++	struct device_node *np, *node;
++	int idx = 0;
++
++	if (!dev || !dev->of_node)
++		return ERR_PTR(-ENODEV);
++
++	np = dev->of_node;
++
++	if (name) {
++		idx = of_property_match_string(np, "qcom,bcm-voter-names", name);
++		if (idx < 0)
++			return ERR_PTR(idx);
++	}
++
++	node = of_parse_phandle(np, "qcom,bcm-voters", idx);
++
++	mutex_lock(&bcm_voter_lock);
++	list_for_each_entry(temp, &bcm_voters, voter_node) {
++		if (temp->np == node) {
++			voter = temp;
++			break;
++		}
++	}
++	mutex_unlock(&bcm_voter_lock);
++
++	of_node_put(node);
++	return voter;
++}
++EXPORT_SYMBOL_GPL(of_bcm_voter_get);
++
++/**
++ * qcom_icc_bcm_voter_exist - checks if the bcm voter exists
++ * @voter: voter that needs to checked against available bcm voters
++ *
++ * Returns true incase bcm_voter exists else false
++ */
++static bool qcom_icc_bcm_voter_exist(struct bcm_voter *voter)
++{
++	bool exists = false;
++	struct bcm_voter *temp;
++
++	if (voter) {
++		mutex_lock(&bcm_voter_lock);
++		list_for_each_entry(temp, &bcm_voters, voter_node) {
++			if (temp == voter) {
++				exists = true;
++				break;
++			}
++		}
++		mutex_unlock(&bcm_voter_lock);
++	}
++
++	return exists;
++}
++
++/**
++ * qcom_icc_bcm_voter_add - queues up the bcm nodes that require updates
++ * @voter: voter that the bcms are being added to
++ * @bcm: bcm to add to the commit and wake sleep list
++ */
++void qcom_icc_bcm_voter_add(struct bcm_voter *voter, struct qcom_icc_bcm *bcm)
++{
++	if (!voter)
++		return;
++
++	if (!qcom_icc_bcm_voter_exist(voter))
++		return;
++
++	mutex_lock(&voter->lock);
++	if (list_empty(&bcm->list))
++		list_add_tail(&bcm->list, &voter->commit_list);
++
++	if (list_empty(&bcm->ws_list))
++		list_add_tail(&bcm->ws_list, &voter->ws_list);
++
++	mutex_unlock(&voter->lock);
++}
++EXPORT_SYMBOL_GPL(qcom_icc_bcm_voter_add);
++
++static void qcom_icc_bcm_log(struct bcm_voter *voter, enum rpmh_state state,
++			     const struct tcs_cmd *cmd, const u32 *commit_idx)
++{
++	static const char * const rpmh_state[] = {
++			"RPMH_SLEEP_STATE",
++			"RPMH_WAKE_ONLY_STATE",
++			"RPMH_ACTIVE_ONLY_STATE"
++	};
++	int i, count = 0;
++
++	if (!cmd || !commit_idx)
++		return;
++
++	while (commit_idx[count] > 0)
++		count++;
++
++	if (!count)
++		return;
++
++	for (i = 0; i < count; i++)
++		trace_bcm_voter_commit(rpmh_state[state], cmd);
++}
++
++static int commit_rpmh(struct bcm_voter *voter)
++{
++	struct qcom_icc_bcm *bcm;
++	struct qcom_icc_bcm *bcm_tmp;
++	int commit_idx[MAX_VCD + 1];
++	struct tcs_cmd cmds[MAX_BCMS];
++	int ret = 0;
++
++	if (voter->has_amc) {
++		/*
++		 * Pre sort the BCMs based on VCD for ease of generating a command list
++		 * that groups the BCMs with the same VCD together. VCDs are numbered
++		 * with lowest being the most expensive time wise, ensuring that
++		 * those commands are being sent the earliest in the queue. This needs
++		 * to be sorted every commit since we can't guarantee the order in which
++		 * the BCMs are added to the list.
++		 */
++		list_sort(NULL, &voter->commit_list, cmp_vcd);
++
++		/*
++		 * Construct the command list based on a pre ordered list of BCMs
++		 * based on VCD.
++		 */
++		tcs_list_gen(voter, QCOM_ICC_BUCKET_AMC, cmds, commit_idx);
++		if (!commit_idx[0])
++			goto out;
++
++		qcom_icc_bcm_log(voter, RPMH_ACTIVE_ONLY_STATE, cmds, commit_idx);
++		ret = rpmh_write_batch(voter->dev, RPMH_ACTIVE_ONLY_STATE,
++				       cmds, commit_idx);
++
++		/*
++		 * Ignore -EBUSY for AMC requests, since this can only happen for AMC
++		 * requests when the RSC is in solver mode. We can only be in solver
++		 * mode at the time of request for secondary RSCs (e.g. Display RSC),
++		 * since the primary Apps RSC is only in solver mode while
++		 * entering/exiting power collapse when SW isn't running. The -EBUSY
++		 * response is expected in solver and is a non-issue, since we just
++		 * want the request to apply to the WAKE set in that case instead.
++		 * Interconnect doesn't know when the RSC is in solver, so just always
++		 * send AMC and ignore the harmless error response.
++		 */
++		if (ret && ret != -EBUSY) {
++			pr_err("Error sending AMC RPMH requests (%d)\n", ret);
++			goto out;
++		}
++	}
++
++	rpmh_invalidate(voter->dev);
++
++	list_for_each_entry_safe(bcm, bcm_tmp, &voter->commit_list, list)
++		list_del_init(&bcm->list);
++
++	list_for_each_entry_safe(bcm, bcm_tmp, &voter->ws_list, ws_list) {
++		/*
++		 * Only generate WAKE and SLEEP commands if a resource's
++		 * requirements change as the execution environment transitions
++		 * between different power states.
++		 */
++		if (!voter->has_amc ||
++		    bcm->vote_x[QCOM_ICC_BUCKET_WAKE] != bcm->vote_x[QCOM_ICC_BUCKET_SLEEP] ||
++		    bcm->vote_y[QCOM_ICC_BUCKET_WAKE] != bcm->vote_y[QCOM_ICC_BUCKET_SLEEP])
++			list_add_tail(&bcm->list, &voter->commit_list);
++		else
++			list_del_init(&bcm->ws_list);
++	}
++
++	if (list_empty(&voter->commit_list))
++		goto out;
++
++	list_sort(NULL, &voter->commit_list, cmp_vcd);
++
++	tcs_list_gen(voter, QCOM_ICC_BUCKET_WAKE, cmds, commit_idx);
++	qcom_icc_bcm_log(voter, RPMH_WAKE_ONLY_STATE, cmds, commit_idx);
++
++	ret = rpmh_write_batch(voter->dev, RPMH_WAKE_ONLY_STATE, cmds, commit_idx);
++	if (ret) {
++		pr_err("Error sending WAKE RPMH requests (%d)\n", ret);
++		goto out;
++	}
++
++	tcs_list_gen(voter, QCOM_ICC_BUCKET_SLEEP, cmds, commit_idx);
++	qcom_icc_bcm_log(voter, RPMH_SLEEP_STATE, cmds, commit_idx);
++
++	ret = rpmh_write_batch(voter->dev, RPMH_SLEEP_STATE, cmds, commit_idx);
++	if (ret) {
++		pr_err("Error sending SLEEP RPMH requests (%d)\n", ret);
++		goto out;
++	}
++
++out:
++	return ret;
++}
++
++static int map_crm_pwr_state(enum crm_drv_type client_type, u32 bucket)
++{
++	if (client_type == CRM_HW_DRV)
++		return bucket;
++
++	switch (bucket) {
++	case QCOM_ICC_BUCKET_AMC: return CRM_ACTIVE_STATE;
++	case QCOM_ICC_BUCKET_WAKE: return CRM_WAKE_STATE;
++	case QCOM_ICC_BUCKET_SLEEP: return CRM_SLEEP_STATE;
++	}
++
++	return -EINVAL;
++}
++
++static int crm_cmd_gen(struct crm_cmd *cmd, enum crm_drv_type client_type,
++		       u32 bucket, u32 node, u64 vote_x, u64 vote_y)
++{
++	int pwr_state;
++
++	if (!cmd)
++		return -EINVAL;
++
++	memset(cmd, 0, sizeof(*cmd));
++
++	if (vote_x > BCM_TCS_CMD_VOTE_MASK)
++		vote_x = BCM_TCS_CMD_VOTE_MASK;
++
++	if (vote_y > BCM_TCS_CMD_VOTE_MASK)
++		vote_y = BCM_TCS_CMD_VOTE_MASK;
++
++	pwr_state = map_crm_pwr_state(client_type, bucket);
++	if (pwr_state < 0)
++		return pwr_state;
++
++	cmd->pwr_state.hw = pwr_state;
++	cmd->resource_idx = node;
++	cmd->data = BCM_TCS_CMD(true, true, vote_x, vote_y);
++	cmd->wait = true;
++
++	return 0;
++}
++
++static int commit_crm(struct bcm_voter *voter)
++{
++	struct list_head *bcm_list = &voter->commit_list;
++	struct qcom_icc_crm_voter *crm = voter->crm;
++	struct qcom_icc_bcm *bcm;
++	struct crm_cmd crm_cmd;
++	int ret, i;
++
++	list_for_each_entry(bcm, bcm_list, list) {
++		for (i = 0; i < crm->pwr_states; i++) {
++			ret = crm_cmd_gen(&crm_cmd, crm->client_type, i, bcm->crm_node,
++					  bcm->vote_x[i], bcm->vote_y[i]);
++			if (ret) {
++				pr_err("Error generating crm_cmd: ret=%d\n", ret);
++				return ret;
++			}
++
++			ret = crm_write_bw_pt_vote(crm->dev, crm->client_type,
++						   crm->client_idx, &crm_cmd);
++			if (ret) {
++				pr_err("Error writing crm bw: ret=%d\n", ret);
++				return ret;
++			}
++		}
++	}
++
++	return 0;
++}
++
++/**
++ * qcom_icc_bcm_voter_commit - generates and commits tcs cmds based on bcms
++ * @voter: voter that needs flushing
++ *
++ * This function generates a set of AMC commands and flushes to the BCM device
++ * associated with the voter. It conditionally generate WAKE and SLEEP commands
++ * based on deltas between WAKE/SLEEP requirements. The ws_list persists
++ * through multiple commit requests and bcm nodes are removed only when the
++ * requirements for WAKE matches SLEEP.
++ *
++ * Returns 0 on success, or an appropriate error code otherwise.
++ */
++int qcom_icc_bcm_voter_commit(struct bcm_voter *voter)
++{
++	struct qcom_icc_bcm *bcm;
++	struct qcom_icc_bcm *bcm_tmp;
++	int ret;
++
++	if (!voter)
++		return 0;
++
++	if (!qcom_icc_bcm_voter_exist(voter))
++		return -ENODEV;
++
++	mutex_lock(&voter->lock);
++
++	list_for_each_entry(bcm, &voter->commit_list, list) {
++		if (bcm->type == QCOM_ICC_BCM_TYPE_MASK || bcm->enable_mask)
++			bcm_aggregate_mask(bcm);
++		else
++			bcm_aggregate(bcm);
++	}
++
++	if (voter->crm)
++		ret = commit_crm(voter);
++	else
++		ret = commit_rpmh(voter);
++
++	list_for_each_entry_safe(bcm, bcm_tmp, &voter->commit_list, list)
++		list_del_init(&bcm->list);
++
++	mutex_unlock(&voter->lock);
++	return ret;
++}
++EXPORT_SYMBOL_GPL(qcom_icc_bcm_voter_commit);
++
++static int qcom_icc_bcm_voter_probe(struct platform_device *pdev)
++{
++	struct device_node *np = pdev->dev.of_node;
++	struct qcom_icc_crm_voter *crm;
++	struct bcm_voter *voter;
++	const char *crm_name;
++	int ret;
++
++	voter = devm_kzalloc(&pdev->dev, sizeof(*voter), GFP_KERNEL);
++	if (!voter)
++		return -ENOMEM;
++
++	voter->dev = &pdev->dev;
++	voter->np = np;
++	voter->has_amc = !of_property_read_bool(np, "qcom,no-amc");
++
++	if (of_property_read_u32(np, "qcom,tcs-wait", &voter->tcs_wait))
++		voter->tcs_wait = QCOM_ICC_TAG_ACTIVE_ONLY;
++
++	mutex_init(&voter->lock);
++	INIT_LIST_HEAD(&voter->commit_list);
++	INIT_LIST_HEAD(&voter->ws_list);
++
++	ret = of_property_read_string(np, "qcom,crm-name", &crm_name);
++	if (!ret) {
++		crm = devm_kzalloc(&pdev->dev, sizeof(*crm), GFP_KERNEL);
++		if (!crm)
++			return -ENOMEM;
++
++		crm->dev = crm_get_device(crm_name);
++		if (IS_ERR(crm->dev)) {
++			if (PTR_ERR(crm->dev) == -ENODEV) {
++				dev_err(&pdev->dev, "crm_name=%s unavailable=%d\n",
++					crm_name, -EPROBE_DEFER);
++				return -EPROBE_DEFER;
++			}
++			return PTR_ERR(crm->dev);
++		}
++
++		if (of_property_read_bool(np, "qcom,crm-sw-client"))
++			crm->client_type = CRM_SW_DRV;
++		else
++			crm->client_type = CRM_HW_DRV;
++
++		ret = of_property_read_u32(np, "qcom,crm-client-idx", &crm->client_idx);
++		if (ret) {
++			dev_err(&pdev->dev, "Error getting crm-client-idx, ret=%d\n", ret);
++			return ret;
++		}
++
++		ret = of_property_read_u32(np, "qcom,crm-pwr-states", &crm->pwr_states);
++		if (ret) {
++			dev_err(&pdev->dev, "Error getting crm-pwr-states, ret=%d\n", ret);
++			return ret;
++		}
++
++		voter->crm = crm;
++	}
++
++	mutex_lock(&bcm_voter_lock);
++	list_add_tail(&voter->voter_node, &bcm_voters);
++	mutex_unlock(&bcm_voter_lock);
++
++	return 0;
++}
++
++static void qcom_icc_bcm_voter_remove(struct platform_device *pdev)
++{
++	struct device_node *np = pdev->dev.of_node;
++	struct bcm_voter *voter, *temp;
++
++	mutex_lock(&bcm_voter_lock);
++	list_for_each_entry_safe(voter, temp, &bcm_voters, voter_node) {
++		if (voter->np == np) {
++			list_del(&voter->voter_node);
++			break;
++		}
++	}
++	mutex_unlock(&bcm_voter_lock);
++}
++
++static const struct of_device_id bcm_voter_of_match[] = {
++	{ .compatible = "qcom,bcm-voter" },
++	{ }
++};
++MODULE_DEVICE_TABLE(of, bcm_voter_of_match);
++
++static struct platform_driver qcom_icc_bcm_voter_driver = {
++	.probe = qcom_icc_bcm_voter_probe,
++	.remove = qcom_icc_bcm_voter_remove,
++	.driver = {
++		.name		= "bcm_voter",
++		.of_match_table = bcm_voter_of_match,
++	},
++};
++
++static int __init qcom_icc_bcm_voter_driver_init(void)
++{
++	return platform_driver_register(&qcom_icc_bcm_voter_driver);
++}
++module_init(qcom_icc_bcm_voter_driver_init);
++
++MODULE_AUTHOR("David Dai <daidavid1@codeaurora.org>");
++MODULE_DESCRIPTION("Qualcomm BCM Voter interconnect driver");
++MODULE_LICENSE("GPL v2");
+diff --git a/drivers/interconnect/qcom/marble/bcm-voter.h b/drivers/interconnect/qcom/marble/bcm-voter.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..de99429d51e4f7c881786b6773eccda5f54a0dc1
+--- /dev/null
++++ b/drivers/interconnect/qcom/marble/bcm-voter.h
+@@ -0,0 +1,20 @@
++/* SPDX-License-Identifier: GPL-2.0 */
++/*
++ * Copyright (c) 2020, The Linux Foundation. All rights reserved.
++ * Copyright (c) 2022, Qualcomm Innovation Center, Inc. All rights reserved.
++ */
++
++#ifndef __DRIVERS_INTERCONNECT_QCOM_BCM_VOTER_H__
++#define __DRIVERS_INTERCONNECT_QCOM_BCM_VOTER_H__
++
++#include <soc/qcom/cmd-db.h>
++#include <soc/qcom/rpmh.h>
++#include <soc/qcom/tcs.h>
++
++#include "icc-rpmh.h"
++
++struct bcm_voter *of_bcm_voter_get(struct device *dev, const char *name);
++void qcom_icc_bcm_voter_add(struct bcm_voter *voter, struct qcom_icc_bcm *bcm);
++int qcom_icc_bcm_voter_commit(struct bcm_voter *voter);
++
++#endif
+diff --git a/drivers/interconnect/qcom/marble/icc-common.h b/drivers/interconnect/qcom/marble/icc-common.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..21c39b1639486b144df856adfb2a4141a53f919b
+--- /dev/null
++++ b/drivers/interconnect/qcom/marble/icc-common.h
+@@ -0,0 +1,14 @@
++/* SPDX-License-Identifier: GPL-2.0 */
++/*
++ * Copyright (C) 2022 Linaro Ltd.
++ */
++
++#ifndef __DRIVERS_INTERCONNECT_QCOM_ICC_COMMON_H__
++#define __DRIVERS_INTERCONNECT_QCOM_ICC_COMMON_H__
++
++#include <linux/interconnect-provider.h>
++
++struct icc_node_data *qcom_icc_xlate_extended(const struct of_phandle_args *spec,
++					      void *data);
++
++#endif
+diff --git a/drivers/interconnect/qcom/marble/icc-debug.c b/drivers/interconnect/qcom/marble/icc-debug.c
+new file mode 100644
+index 0000000000000000000000000000000000000000..e14acf4064a15d6e57a3abb3b64b018f055c44ac
+--- /dev/null
++++ b/drivers/interconnect/qcom/marble/icc-debug.c
+@@ -0,0 +1,183 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/* Copyright (c) 2021, The Linux Foundation. All rights reserved. */
++
++#include <linux/debugfs.h>
++#include <linux/device.h>
++#include <linux/interconnect-provider.h>
++#include <linux/module.h>
++#include <linux/mutex.h>
++#include <linux/rculist.h>
++#include <linux/slab.h>
++#include <trace/events/power.h>
++
++#include "../../internal.h"
++#include "icc-debug.h"
++
++static LIST_HEAD(icc_providers);
++static DEFINE_MUTEX(debug_lock);
++static struct dentry *dentry_suspend;
++static bool debug_suspend;
++
++struct qcom_icc_debug_provider {
++	struct list_head list;
++	struct icc_provider *provider;
++};
++
++static int icc_print_enabled(void)
++{
++	struct qcom_icc_debug_provider *dp;
++	struct icc_provider *provider;
++	struct icc_node *n;
++	struct icc_req *r;
++	u32 avg_bw, peak_bw;
++
++	pr_info(" node                                  tag          avg         peak\n");
++	pr_info("--------------------------------------------------------------------\n");
++
++	rcu_read_lock();
++	list_for_each_entry_rcu(dp, &icc_providers, list) {
++		provider = dp->provider;
++
++		list_for_each_entry(n, &provider->nodes, node_list) {
++			if (!n->avg_bw && !n->peak_bw)
++				continue;
++
++			pr_info("%-42s %12u %12u\n",
++				n->name, n->avg_bw, n->peak_bw);
++
++			hlist_for_each_entry(r, &n->req_list, req_node) {
++				if (!r->dev)
++					continue;
++
++				if (r->enabled) {
++					avg_bw = r->avg_bw;
++					peak_bw = r->peak_bw;
++				} else {
++					avg_bw = 0;
++					peak_bw = 0;
++				}
++
++				if (avg_bw || peak_bw)
++					pr_info("  %-27s %12u %12u %12u\n",
++						dev_name(r->dev), r->tag, avg_bw, peak_bw);
++			}
++		}
++	}
++
++	rcu_read_unlock();
++	return 0;
++}
++
++static int icc_debug_suspend_get(void *data, u64 *val)
++{
++	*val = debug_suspend;
++
++	return 0;
++}
++
++static void icc_debug_suspend_trace_probe(void *unused, const char *action,
++					  int val, bool start)
++{
++	if (start && val > 0 && !strcmp("machine_suspend", action)) {
++		pr_info("Enabled interconnect votes:\n");
++		icc_print_enabled();
++	}
++}
++
++static int icc_debug_suspend_set(void *data, u64 val)
++{
++	int ret;
++
++	val = !!val;
++	if (val == debug_suspend)
++		return 0;
++
++	if (val)
++		ret = register_trace_suspend_resume(icc_debug_suspend_trace_probe, NULL);
++	else
++		ret = unregister_trace_suspend_resume(icc_debug_suspend_trace_probe, NULL);
++
++	if (ret) {
++		pr_err("%s: Failed to %sregister suspend trace callback, ret=%d\n",
++		       __func__, val ? "" : "un", ret);
++		return ret;
++	}
++
++	debug_suspend = val;
++
++	return 0;
++}
++DEFINE_DEBUGFS_ATTRIBUTE(icc_debug_suspend_fops, icc_debug_suspend_get,
++			 icc_debug_suspend_set, "%llu\n");
++
++int qcom_icc_debug_register(struct icc_provider *provider)
++{
++	struct qcom_icc_debug_provider *dp;
++
++	dp = kzalloc(sizeof(*dp), GFP_KERNEL);
++	if (!dp)
++		return -ENOMEM;
++
++	dp->provider = provider;
++
++	mutex_lock(&debug_lock);
++	list_add_tail_rcu(&dp->list, &icc_providers);
++	mutex_unlock(&debug_lock);
++
++	return 0;
++}
++EXPORT_SYMBOL(qcom_icc_debug_register);
++
++int qcom_icc_debug_unregister(struct icc_provider *provider)
++{
++	struct qcom_icc_debug_provider *dp, *temp;
++
++	mutex_lock(&debug_lock);
++
++	list_for_each_entry_safe(dp, temp, &icc_providers, list) {
++		if (dp->provider == provider) {
++			list_del_rcu(&dp->list);
++			/* Finish trace readers before the provider removes its nodes. */
++			synchronize_rcu();
++			kfree(dp);
++		}
++	}
++
++	mutex_unlock(&debug_lock);
++
++	return 0;
++}
++EXPORT_SYMBOL(qcom_icc_debug_unregister);
++
++static int __init qcom_icc_debug_init(void)
++{
++	struct dentry *dir;
++	int ret;
++
++	dir = debugfs_lookup("interconnect", NULL);
++	if (IS_ERR_OR_NULL(dir)) {
++		ret = PTR_ERR(dir);
++		pr_err("%s: unable to find root interconnect debugfs directory, ret=%d\n",
++		       __func__, ret);
++		return 0;
++	}
++
++	dentry_suspend = debugfs_create_file_unsafe("debug_suspend",
++						    0644, dir, NULL,
++						    &icc_debug_suspend_fops);
++	dput(dir);
++	return 0;
++}
++module_init(qcom_icc_debug_init);
++
++static void __exit qcom_icc_debug_exit(void)
++{
++	debugfs_remove(dentry_suspend);
++	if (debug_suspend)
++		unregister_trace_suspend_resume(icc_debug_suspend_trace_probe, NULL);
++	tracepoint_synchronize_unregister();
++}
++module_exit(qcom_icc_debug_exit);
++
++MODULE_DESCRIPTION("QCOM ICC debug library");
++MODULE_LICENSE("GPL");
+diff --git a/drivers/interconnect/qcom/marble/icc-debug.h b/drivers/interconnect/qcom/marble/icc-debug.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..d747854749c0fdf4ae9b25b3277b9f8d6920f184
+--- /dev/null
++++ b/drivers/interconnect/qcom/marble/icc-debug.h
+@@ -0,0 +1,12 @@
++/* SPDX-License-Identifier: GPL-2.0-only */
++/* Copyright (c) 2021, The Linux Foundation. All rights reserved. */
++
++#ifndef __QCOM_ICC_DEBUG_H__
++#define __QCOM_ICC_DEBUG_H__
++
++#include <linux/interconnect-provider.h>
++
++int qcom_icc_debug_register(struct icc_provider *provider);
++int qcom_icc_debug_unregister(struct icc_provider *provider);
++
++#endif
+diff --git a/drivers/interconnect/qcom/marble/icc-rpmh.c b/drivers/interconnect/qcom/marble/icc-rpmh.c
+new file mode 100644
+index 0000000000000000000000000000000000000000..2e255b6470ed00c8ad7c98f31edd3832ddb3c748
+--- /dev/null
++++ b/drivers/interconnect/qcom/marble/icc-rpmh.c
+@@ -0,0 +1,626 @@
++// SPDX-License-Identifier: GPL-2.0
++/*
++ * Copyright (c) 2020-2021, The Linux Foundation. All rights reserved.
++ * Copyright (c) 2023-2024, Qualcomm Innovation Center, Inc. All rights reserved.
++ */
++
++#include <linux/clk.h>
++#include <linux/interconnect.h>
++#include <linux/interconnect-provider.h>
++#include <linux/module.h>
++#include <linux/of.h>
++#include <linux/of_platform.h>
++#include <linux/slab.h>
++#include <linux/soc/qcom/socinfo.h>
++#include <linux/soc/qcom/smem.h>
++#include <linux/unaligned.h>
++
++#include "bcm-voter.h"
++#include "icc-common.h"
++#include "icc-debug.h"
++#include "icc-rpmh.h"
++#include "qnoc-qos.h"
++
++/**
++ * qcom_icc_pre_aggregate - cleans up stale values from prior icc_set
++ * @node: icc node to operate on
++ */
++void qcom_icc_pre_aggregate(struct icc_node *node)
++{
++	size_t i;
++	struct qcom_icc_node *qn;
++	struct qcom_icc_provider *qp;
++
++	qn = node->data;
++	qp = to_qcom_provider(node->provider);
++
++	for (i = 0; i < QCOM_ICC_NUM_BUCKETS; i++) {
++		qn->sum_avg[i] = 0;
++		qn->max_peak[i] = 0;
++		qn->perf_mode[i] = false;
++	}
++
++	for (i = 0; i < qn->num_bcms; i++)
++		qcom_icc_bcm_voter_add(qp->voters[qn->bcms[i]->voter_idx],
++				       qn->bcms[i]);
++}
++EXPORT_SYMBOL_GPL(qcom_icc_pre_aggregate);
++
++static void qcom_icc_pre_aggregate_stub(struct icc_node *node)
++{
++}
++
++/**
++ * qcom_icc_aggregate - aggregate bw for buckets indicated by tag
++ * @node: node to aggregate
++ * @tag: tag to indicate which buckets to aggregate
++ * @avg_bw: new bw to sum aggregate
++ * @peak_bw: new bw to max aggregate
++ * @agg_avg: existing aggregate avg bw val
++ * @agg_peak: existing aggregate peak bw val
++ */
++int qcom_icc_aggregate(struct icc_node *node, u32 tag, u32 avg_bw,
++		       u32 peak_bw, u32 *agg_avg, u32 *agg_peak)
++{
++	size_t i;
++	struct qcom_icc_node *qn;
++
++	qn = node->data;
++
++	if (!tag)
++		tag = QCOM_ICC_TAG_ALWAYS;
++
++	for (i = 0; i < QCOM_ICC_NUM_BUCKETS; i++) {
++		if (tag & BIT(i)) {
++			qn->sum_avg[i] += avg_bw;
++			qn->max_peak[i] = max_t(u32, qn->max_peak[i], peak_bw);
++			if (tag & QCOM_ICC_TAG_PERF_MODE && (avg_bw || peak_bw))
++				qn->perf_mode[i] = true;
++		}
++
++		if (node->init_avg || node->init_peak) {
++			qn->sum_avg[i] = max_t(u64, qn->sum_avg[i], node->init_avg);
++			qn->max_peak[i] = max_t(u64, qn->max_peak[i], node->init_peak);
++		}
++	}
++
++	*agg_avg += avg_bw;
++	*agg_peak = max_t(u32, *agg_peak, peak_bw);
++
++	return 0;
++}
++EXPORT_SYMBOL_GPL(qcom_icc_aggregate);
++
++int qcom_icc_aggregate_stub(struct icc_node *node, u32 tag, u32 avg_bw,
++			    u32 peak_bw, u32 *agg_avg, u32 *agg_peak)
++{
++	return 0;
++}
++EXPORT_SYMBOL(qcom_icc_aggregate_stub);
++
++/**
++ * qcom_icc_set - set the constraints based on path
++ * @src: source node for the path to set constraints on
++ * @dst: destination node for the path to set constraints on
++ *
++ * Return: 0 on success, or an error code otherwise
++ */
++int qcom_icc_set(struct icc_node *src, struct icc_node *dst)
++{
++	struct qcom_icc_provider *qp;
++	struct icc_node *node;
++	struct qcom_icc_node *qn;
++	u64 clk_rate;
++	int i, ret;
++
++	if (!src)
++		node = dst;
++	else
++		node = src;
++
++	qp = to_qcom_provider(node->provider);
++	qn = node->data;
++
++	if (qn->bw_scale_numerator && qn->bw_scale_denominator) {
++		node->avg_bw *= qn->bw_scale_numerator;
++		do_div(node->avg_bw, qn->bw_scale_denominator);
++
++		node->peak_bw *= qn->bw_scale_numerator;
++		do_div(node->peak_bw, qn->bw_scale_denominator);
++	}
++
++	if (qn->clk) {
++		/*
++		 * Multiply by 1000 to convert the unit of bandwidth from KBps
++		 * to Bps, then divide by the bandwidth to get the clk rate in Hz.
++		 */
++		clk_rate = (u64)max(node->avg_bw, node->peak_bw) * 1000 / qn->buswidth;
++		clk_rate = clk_rate > U32_MAX ? U32_MAX : clk_rate;
++
++		if (clk_rate > 0) {
++			ret = clk_set_rate(qn->clk, clk_rate);
++			if (ret)
++				dev_warn(qp->dev, "Failed to set %s rate to %llu for %s\n",
++					 qn->clk_name, clk_rate, qn->name);
++
++			if (qn->toggle_clk && !qn->clk_enabled) {
++				ret = clk_prepare_enable(qn->clk);
++				if (ret) {
++					dev_err(qp->dev, "Failed to enable %s for %s\n",
++						qn->clk_name, qn->name);
++					return ret;
++				}
++
++				qn->clk_enabled = true;
++			}
++		} else if (qn->toggle_clk && qn->clk_enabled) {
++			clk_disable_unprepare(qn->clk);
++			qn->clk_enabled = false;
++		}
++	}
++
++	for (i = 0; i < qp->num_voters; i++)
++		qcom_icc_bcm_voter_commit(qp->voters[i]);
++
++	return 0;
++}
++EXPORT_SYMBOL_GPL(qcom_icc_set);
++
++int qcom_icc_set_stub(struct icc_node *src, struct icc_node *dst)
++{
++	return 0;
++}
++EXPORT_SYMBOL(qcom_icc_set_stub);
++
++int qcom_icc_get_bw_stub(struct icc_node *node, u32 *avg, u32 *peak)
++{
++	*avg = 0;
++	*peak = 0;
++
++	return 0;
++}
++EXPORT_SYMBOL(qcom_icc_get_bw_stub);
++
++static int qcom_icc_get_bw(struct icc_node *node, u32 *avg, u32 *peak)
++{
++	struct qcom_icc_node *qn = node->data;
++
++	*peak = qn->init_peak;
++	*avg  = qn->init_avg;
++
++	return 0;
++}
++
++/**
++ * qcom_icc_bcm_init - populates bcm aux data and connect qnodes
++ * @bcm: bcm to be initialized
++ * @dev: associated provider device
++ *
++ * Return: 0 on success, or an error code otherwise
++ */
++int qcom_icc_bcm_init(struct qcom_icc_provider *qp, struct qcom_icc_bcm *bcm,
++		      struct device *dev)
++{
++	struct qcom_icc_node *qn;
++	const struct bcm_db *data;
++	struct bcm_voter *voter;
++	size_t data_count;
++	int i;
++
++	/* BCM is already initialised*/
++	if (bcm->disabled || bcm->addr)
++		return 0;
++
++	bcm->addr = cmd_db_read_addr(bcm->name);
++	if (!bcm->addr) {
++		dev_err(dev, "%s could not find RPMh address\n",
++			bcm->name);
++		return -EINVAL;
++	}
++
++	data = cmd_db_read_aux_data(bcm->name, &data_count);
++	if (IS_ERR(data)) {
++		dev_err(dev, "%s command db read error (%ld)\n",
++			bcm->name, PTR_ERR(data));
++		return PTR_ERR(data);
++	}
++	if (!data_count) {
++		dev_err(dev, "%s command db missing or partial aux data\n",
++			bcm->name);
++		return -EINVAL;
++	}
++
++	bcm->aux_data.unit = max_t(u32, 1, le32_to_cpu(data->unit));
++	bcm->aux_data.width = max_t(u16, 1, le16_to_cpu(data->width));
++	bcm->aux_data.vcd = data->vcd;
++	bcm->aux_data.reserved = data->reserved;
++	INIT_LIST_HEAD(&bcm->list);
++	INIT_LIST_HEAD(&bcm->ws_list);
++
++	if (!bcm->vote_scale)
++		bcm->vote_scale = 1000;
++
++	/* Link Qnodes to their respective BCMs */
++	for (i = 0; i < bcm->num_nodes; i++) {
++		qn = bcm->nodes[i];
++		qn->bcms[qn->num_bcms] = bcm;
++		qn->num_bcms++;
++	}
++
++	if (bcm->keepalive) {
++		/*
++		 * Default vote for keepalive BCMs, use the first node as proxy node
++		 */
++		qn = bcm->nodes[0];
++		qn->init_avg  = INT_MAX;
++		qn->init_peak = INT_MAX;
++
++		voter = qp->voters[bcm->voter_idx];
++		qcom_icc_bcm_voter_add(voter, bcm);
++	}
++	return 0;
++}
++EXPORT_SYMBOL_GPL(qcom_icc_bcm_init);
++
++static bool bcm_needs_qos_proxy(struct qcom_icc_bcm *bcm)
++{
++	int i;
++
++	if (bcm->qos_proxy)
++		return true;
++
++	if (bcm->voter_idx == 0)
++		for (i = 0; i < bcm->num_nodes; i++)
++			if (bcm->nodes[i]->qosbox)
++				return true;
++
++	return false;
++}
++
++static int enable_qos_deps(struct qcom_icc_provider *qp)
++{
++	struct qcom_icc_bcm *bcm;
++	struct bcm_voter *voter;
++	bool keepalive;
++	int ret, i;
++
++	for (i = 0; i < qp->num_bcms; i++) {
++		bcm = qp->bcms[i];
++		if (bcm_needs_qos_proxy(bcm)) {
++			keepalive = bcm->keepalive;
++			bcm->keepalive = true;
++
++			voter = qp->voters[bcm->voter_idx];
++			qcom_icc_bcm_voter_add(voter, bcm);
++			ret = qcom_icc_bcm_voter_commit(voter);
++
++			bcm->keepalive = keepalive;
++
++			if (ret) {
++				dev_err(qp->dev, "failed to vote BW to %s for QoS\n",
++					bcm->name);
++				return ret;
++			}
++		}
++	}
++
++	ret = clk_bulk_prepare_enable(qp->num_clks, qp->clks);
++	if (ret) {
++		dev_err(qp->dev, "failed to enable clocks for QoS\n");
++		return ret;
++	}
++
++	return 0;
++}
++
++static void disable_qos_deps(struct qcom_icc_provider *qp)
++{
++	struct qcom_icc_bcm *bcm;
++	struct bcm_voter *voter;
++	int i;
++
++	clk_bulk_disable_unprepare(qp->num_clks, qp->clks);
++
++	for (i = 0; i < qp->num_bcms; i++) {
++		bcm = qp->bcms[i];
++		if (bcm_needs_qos_proxy(bcm)) {
++			voter = qp->voters[bcm->voter_idx];
++			qcom_icc_bcm_voter_add(voter, bcm);
++			qcom_icc_bcm_voter_commit(voter);
++		}
++	}
++}
++
++int qcom_icc_rpmh_configure_qos(struct qcom_icc_provider *qp)
++{
++	struct qcom_icc_node *qnode;
++	size_t i;
++	int ret;
++
++	ret = enable_qos_deps(qp);
++	if (ret)
++		return ret;
++
++	for (i = 0; i < qp->num_nodes; i++) {
++		qnode = qp->nodes[i];
++		if (!qnode)
++			continue;
++
++		if (qnode->qosbox)
++			qnode->noc_ops->set_qos(qnode);
++	}
++
++	disable_qos_deps(qp);
++
++	return ret;
++}
++EXPORT_SYMBOL(qcom_icc_rpmh_configure_qos);
++
++static struct regmap *qcom_icc_rpmh_map(struct platform_device *pdev,
++					const struct qcom_icc_desc *desc)
++{
++	void __iomem *base;
++	struct resource *res;
++	struct device *dev = &pdev->dev;
++
++	res = platform_get_resource(pdev, IORESOURCE_MEM, 0);
++	if (!res)
++		return NULL;
++
++	base = devm_ioremap(dev, res->start, resource_size(res));
++	if (IS_ERR(base))
++		return ERR_CAST(base);
++
++	return devm_regmap_init_mmio(dev, base, desc->config);
++}
++
++/* SMEM socinfo v14 subset indices, as defined by the Marble firmware. */
++enum waipio_part {
++	PART_CAMERA = 3,
++	PART_DISPLAY = 4,
++};
++
++static bool socinfo_get_part_info(enum waipio_part part)
++{
++	const struct socinfo *info;
++	size_t size;
++	u32 offset;
++
++	info = qcom_smem_get(QCOM_SMEM_HOST_ANY, SMEM_HW_SW_BUILD_ID, &size);
++	if (IS_ERR(info) || size < offsetofend(struct socinfo, nsubset_parts_array_offset))
++		return false;
++	if (le32_to_cpu(info->fmt) < 14 || part >= le32_to_cpu(info->num_subset_parts))
++		return false;
++
++	offset = le32_to_cpu(info->nsubset_parts_array_offset);
++	if (!offset || offset > size || part >= (size - offset) / sizeof(__le32))
++		return false;
++
++	return get_unaligned_le32((const u8 *)info + offset + part * sizeof(__le32)) & 1;
++}
++
++static bool is_voter_disabled(struct device *dev, char *voter)
++{
++	struct device_node *np = dev->of_node;
++	int idx = 0;
++
++	if (!voter || !np)
++		return true;
++
++	idx = of_property_match_string(np, "qcom,disabled-voters", voter);
++	if (idx >= 0)
++		return true;
++
++	if ((strnstr(voter, "disp", strlen(voter)) && socinfo_get_part_info(PART_DISPLAY)) ||
++	    (strnstr(voter, "cam", strlen(voter)) && socinfo_get_part_info(PART_CAMERA)))
++		return true;
++
++	return false;
++}
++
++static int qcom_icc_init_disabled_parts(struct qcom_icc_provider *qp)
++{
++	struct qcom_icc_bcm *bcm;
++	struct qcom_icc_node * const *qnodes, *qn;
++	const struct qcom_icc_desc *desc;
++	int voter_idx, i, j;
++	char *voter_name;
++
++	desc = of_device_get_match_data(qp->dev);
++	if (!desc)
++		return -EINVAL;
++
++	for (i = 0; i < qp->num_bcms; i++) {
++		bcm = qp->bcms[i];
++		voter_idx = bcm->voter_idx;
++		voter_name = desc->voters[voter_idx];
++
++		/* Disable BCMs incase of NO display or No Camera */
++		if (is_voter_disabled(qp->dev, voter_name)) {
++			bcm->disabled = true;
++			qnodes = qp->nodes;
++
++			for (j = 0; j < qp->num_nodes; j++) {
++				qn = qnodes[j];
++				if (!qn)
++					continue;
++
++				if (strnstr(qn->name, voter_name, strlen(qn->name)))
++					qn->disabled = true;
++			}
++		}
++	}
++
++	return 0;
++}
++
++int qcom_icc_rpmh_probe(struct platform_device *pdev)
++{
++	const struct qcom_icc_desc *desc;
++	struct device *dev = &pdev->dev;
++	struct icc_onecell_data *data;
++	struct icc_provider *provider;
++	struct qcom_icc_node * const *qnodes, *qn;
++	struct qcom_icc_provider *qp;
++	struct icc_node *node;
++	size_t num_nodes, i, j;
++	int ret;
++
++	desc = of_device_get_match_data(dev);
++	if (!desc)
++		return -EINVAL;
++
++	qnodes = desc->nodes;
++	num_nodes = desc->num_nodes;
++
++	qp = devm_kzalloc(dev, sizeof(*qp), GFP_KERNEL);
++	if (!qp)
++		return -ENOMEM;
++
++	data = devm_kzalloc(dev, struct_size(data, nodes, num_nodes), GFP_KERNEL);
++	if (!data)
++		return -ENOMEM;
++	data->num_nodes = num_nodes;
++
++	qp->stub = of_property_read_bool(pdev->dev.of_node, "qcom,stub");
++	qp->skip_qos = of_property_read_bool(pdev->dev.of_node, "qcom,skip-qos");
++
++	provider = &qp->provider;
++	provider->dev = dev;
++
++	provider->set = qcom_icc_set;
++	provider->pre_aggregate = qcom_icc_pre_aggregate;
++	provider->aggregate = qcom_icc_aggregate;
++	provider->xlate_extended = qcom_icc_xlate_extended;
++	provider->data = data;
++	provider->get_bw = qcom_icc_get_bw;
++
++	if (qp->stub) {
++		provider->set = qcom_icc_set_stub;
++		provider->pre_aggregate = qcom_icc_pre_aggregate_stub;
++		provider->aggregate = qcom_icc_aggregate_stub;
++	}
++
++	icc_provider_init(provider);
++
++	qp->dev = dev;
++	qp->bcms = desc->bcms;
++	qp->nodes = desc->nodes;
++	qp->num_nodes = desc->num_nodes;
++
++	if (!qp->stub) {
++		qp->num_bcms = desc->num_bcms;
++		qp->num_voters = desc->num_voters;
++
++		qp->voters = devm_kcalloc(&pdev->dev, qp->num_voters,
++					  sizeof(*qp->voters), GFP_KERNEL);
++
++		if (!qp->voters)
++			return -ENOMEM;
++
++		ret = qcom_icc_init_disabled_parts(qp);
++		if (ret)
++			return ret;
++
++		for (i = 0; i < qp->num_voters; i++) {
++			if (desc->voters[i] && !is_voter_disabled(qp->dev, desc->voters[i])) {
++				qp->voters[i] = of_bcm_voter_get(qp->dev, desc->voters[i]);
++				if (IS_ERR(qp->voters[i]))
++					return PTR_ERR(qp->voters[i]);
++			}
++		}
++	}
++
++	qp->regmap = qcom_icc_rpmh_map(pdev, desc);
++	if (IS_ERR(qp->regmap))
++		return PTR_ERR(qp->regmap);
++
++	qp->num_clks = devm_clk_bulk_get_all(qp->dev, &qp->clks);
++	if (qp->num_clks < 0)
++		return qp->num_clks;
++
++	for (i = 0; i < qp->num_bcms; i++)
++		qcom_icc_bcm_init(qp, qp->bcms[i], dev);
++
++	for (i = 0; i < num_nodes; i++) {
++		qn = qnodes[i];
++		if (!qn || qn->disabled)
++			continue;
++
++		qn->regmap = dev_get_regmap(qp->dev, NULL);
++
++		node = icc_node_create(qn->id);
++		if (IS_ERR(node)) {
++			ret = PTR_ERR(node);
++			goto err_remove_nodes;
++		}
++
++		if (qn->clk_name) {
++			qn->clk = devm_clk_get(qp->dev, qn->clk_name);
++			if (IS_ERR(qn->clk)) {
++				ret = PTR_ERR(qn->clk);
++				if (ret != -EPROBE_DEFER)
++					dev_err(qp->dev, "failed to get %s, err:(%d)\n",
++						qn->clk_name, ret);
++				goto err_remove_nodes;
++			}
++		}
++
++		node->name = qn->name;
++		node->data = qn;
++		icc_node_add(node, provider);
++
++		for (j = 0; j < qn->num_links; j++)
++			icc_link_create(node, qn->links[j]);
++
++		data->nodes[i] = node;
++	}
++
++	if (!qp->skip_qos) {
++		ret = qcom_icc_rpmh_configure_qos(qp);
++		if (ret)
++			goto err_remove_nodes;
++	}
++
++	ret = icc_provider_register(provider);
++	if (ret)
++		goto err_remove_nodes;
++
++	platform_set_drvdata(pdev, qp);
++
++	/* Populate child NoC devices if any */
++	if (of_get_child_count(dev->of_node) > 0) {
++		ret = of_platform_populate(dev->of_node, NULL, NULL, dev);
++		if (ret)
++			goto err_deregister_provider;
++	}
++
++	qcom_icc_debug_register(provider);
++
++	return 0;
++
++err_deregister_provider:
++	of_platform_depopulate(dev);
++	icc_provider_deregister(provider);
++err_remove_nodes:
++	icc_nodes_remove(provider);
++
++	return ret;
++}
++EXPORT_SYMBOL_GPL(qcom_icc_rpmh_probe);
++
++void qcom_icc_rpmh_remove(struct platform_device *pdev)
++{
++	struct qcom_icc_provider *qp = platform_get_drvdata(pdev);
++
++	qcom_icc_debug_unregister(&qp->provider);
++	/* devm_clk_bulk_get_all() owns the clock references. */
++	of_platform_depopulate(&pdev->dev);
++
++	icc_provider_deregister(&qp->provider);
++	icc_nodes_remove(&qp->provider);
++}
++EXPORT_SYMBOL_GPL(qcom_icc_rpmh_remove);
++
++MODULE_DESCRIPTION("Qualcomm Waipio RPMh interconnect provider");
++MODULE_LICENSE("GPL v2");
+diff --git a/drivers/interconnect/qcom/marble/icc-rpmh.h b/drivers/interconnect/qcom/marble/icc-rpmh.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..84e8d2109dc14e6d1b3f25b07d56ac361319ae9c
+--- /dev/null
++++ b/drivers/interconnect/qcom/marble/icc-rpmh.h
+@@ -0,0 +1,203 @@
++/* SPDX-License-Identifier: GPL-2.0 */
++/*
++ * Copyright (c) 2020-2021, The Linux Foundation. All rights reserved.
++ * Copyright (c) 2023-2024, Qualcomm Innovation Center, Inc. All rights reserved.
++ */
++
++#ifndef __DRIVERS_INTERCONNECT_QCOM_ICC_RPMH_H__
++#define __DRIVERS_INTERCONNECT_QCOM_ICC_RPMH_H__
++
++#include <dt-bindings/interconnect/qcom,icc.h>
++#include <linux/regmap.h>
++#include <linux/platform_device.h>
++
++#include <soc/qcom/crm.h>
++
++#define to_qcom_provider(_provider) \
++	container_of(_provider, struct qcom_icc_provider, provider)
++
++/**
++ * struct qcom_icc_provider - Qualcomm specific interconnect provider
++ * @provider: generic interconnect provider
++ * @dev: reference to the NoC device
++ * @bcms: list of bcms that maps to the provider
++ * @num_bcms: number of @bcms
++ * @voter: bcm voter targeted by this provider
++ */
++struct qcom_icc_provider {
++	struct icc_provider provider;
++	struct device *dev;
++	struct qcom_icc_bcm * const *bcms;
++	size_t num_bcms;
++	struct qcom_icc_node * const *nodes;
++	size_t num_nodes;
++	struct list_head probe_list;
++	struct regmap *regmap;
++	struct clk_bulk_data *clks;
++	int num_clks;
++	struct bcm_voter **voters;
++	size_t num_voters;
++	bool stub;
++	bool skip_qos;
++};
++
++/**
++ * struct bcm_db - Auxiliary data pertaining to each Bus Clock Manager (BCM)
++ * @unit: divisor used to convert bytes/sec bw value to an RPMh msg
++ * @width: multiplier used to convert bytes/sec bw value to an RPMh msg
++ * @vcd: virtual clock domain that this bcm belongs to
++ * @reserved: reserved field
++ */
++struct bcm_db {
++	__le32 unit;
++	__le16 width;
++	u8 vcd;
++	u8 reserved;
++};
++
++#define MAX_LINKS		128
++#define MAX_BCMS		64
++#define MAX_BCM_PER_NODE	3
++#define MAX_VCD			10
++
++struct qcom_icc_crm_voter {
++	const char *name;
++	const struct device *dev;
++	enum crm_drv_type client_type;
++	u32 client_idx;
++	u32 pwr_states;
++};
++
++/**
++ * struct qcom_icc_node - Qualcomm specific interconnect nodes
++ * @name: the node name used in debugfs
++ * @links: an array of nodes where we can go next while traversing
++ * @id: a unique node identifier
++ * @num_links: the total number of @links
++ * @channels: num of channels at this node
++ * @buswidth: width of the interconnect between a node and the bus
++ * @sum_avg: current sum aggregate value of all avg bw requests
++ * @max_peak: current max aggregate value of all peak bw requests
++ * @perf_mode: current OR aggregate value of all QCOM_ICC_TAG_PERF_MODE votes
++ * @bcms: list of bcms associated with this logical node
++ * @num_bcms: num of @bcms
++ * @clk: the local clock at this node
++ * @clk_name: the local clock name at this node
++ * @toggle_clk: flag used to indicate whether local clock can be enabled/disabled
++ * @clk_enabled: flag used to indicate whether local clock have been enabled
++ * @bw_scale_numerator: the numerator of the bandwidth scale factor
++ * @bw_scale_denominator: the denominator of the bandwidth scale factor
++ * @disabled : flag used to indicate state of icc node
++ */
++struct qcom_icc_node {
++	const char *name;
++	u16 links[MAX_LINKS];
++	u16 id;
++	u16 num_links;
++	u16 channels;
++	u16 buswidth;
++	u64 sum_avg[QCOM_ICC_NUM_BUCKETS];
++	u64 max_peak[QCOM_ICC_NUM_BUCKETS];
++	bool perf_mode[QCOM_ICC_NUM_BUCKETS];
++	u32 init_avg;
++	u32 init_peak;
++	struct qcom_icc_bcm *bcms[MAX_BCM_PER_NODE];
++	size_t num_bcms;
++	struct regmap *regmap;
++	struct qcom_icc_qosbox *qosbox;
++	const struct qcom_icc_noc_ops *noc_ops;
++	struct clk *clk;
++	const char *clk_name;
++	bool toggle_clk;
++	bool clk_enabled;
++	u16 bw_scale_numerator;
++	u16 bw_scale_denominator;
++	bool disabled;
++};
++
++/**
++ * enum qcom_icc_bcm_type - The type of aggregation used by a BCM
++ *
++ * @QCOM_ICC_BCM_TYPE_BW: Aggregates SUM of vote_x and MAX of vote_y
++ * @QCOM_ICC_BCM_TYPE_MASK: Aggregates bitwise OR of vote_y
++ */
++enum qcom_icc_bcm_type {
++	QCOM_ICC_BCM_TYPE_BW,
++	QCOM_ICC_BCM_TYPE_MASK,
++};
++
++/**
++ * struct qcom_icc_bcm - Qualcomm specific hardware accelerator nodes
++ * known as Bus Clock Manager (BCM)
++ * @name: the bcm node name used to fetch BCM data from command db
++ * @type: aggregation strategy used by this BCM
++ * @addr: address offsets used when voting to RPMH
++ * @vote_x: aggregated threshold values, represents sum_bw when @type is bw bcm
++ * @vote_y: aggregated threshold values, represents peak_bw when @type is bw bcm
++ * @vote_scale: scaling factor for vote_x and vote_y
++ * @enable_mask: optional mask to send as vote instead of vote_x/vote_y
++ * @perf_mode_mask: mask to OR with enable_mask when QCOM_ICC_TAG_PERF_MODE is set
++ * @dirty: flag used to indicate whether the bcm needs to be committed
++ * @keepalive: flag used to indicate whether a keepalive is required
++ * @keepalive_early: keepalive only prior to sync-state
++ * @qos_proxy: flag used to indicate whether a proxy vote needed as part of
++ * qos configuration
++ * @disabled: flag used to indicate state of bcm node
++ * @aux_data: auxiliary data used when calculating threshold values and
++ * communicating with RPMh
++ * @list: used to link to other bcms when compiling lists for commit
++ * @ws_list: used to keep track of bcms that may transition between wake/sleep
++ * @num_nodes: total number of @num_nodes
++ * @nodes: list of qcom_icc_nodes that this BCM encapsulates
++ */
++struct qcom_icc_bcm {
++	const char *name;
++	enum qcom_icc_bcm_type type;
++	u32 addr;
++	u64 vote_x[QCOM_ICC_NUM_BUCKETS];
++	u64 vote_y[QCOM_ICC_NUM_BUCKETS];
++	u64 vote_scale;
++	u32 enable_mask;
++	u32 perf_mode_mask;
++	bool dirty;
++	bool keepalive;
++	bool keepalive_early;
++	bool qos_proxy;
++	bool disabled;
++	struct bcm_db aux_data;
++	struct list_head list;
++	struct list_head ws_list;
++	int voter_idx;
++	u8 crm_node;
++	size_t num_nodes;
++	struct qcom_icc_node *nodes[];
++};
++
++struct qcom_icc_fabric {
++	struct qcom_icc_node **nodes;
++	size_t num_nodes;
++};
++
++struct qcom_icc_desc {
++	struct qcom_icc_node * const *nodes;
++	const struct regmap_config *config;
++	size_t num_nodes;
++	struct qcom_icc_bcm * const *bcms;
++	size_t num_bcms;
++	char **voters;
++	size_t num_voters;
++};
++
++int qcom_icc_aggregate(struct icc_node *node, u32 tag, u32 avg_bw,
++		       u32 peak_bw, u32 *agg_avg, u32 *agg_peak);
++int qcom_icc_aggregate_stub(struct icc_node *node, u32 tag, u32 avg_bw,
++			    u32 peak_bw, u32 *agg_avg, u32 *agg_peak);
++int qcom_icc_set(struct icc_node *src, struct icc_node *dst);
++int qcom_icc_set_stub(struct icc_node *src, struct icc_node *dst);
++int qcom_icc_bcm_init(struct qcom_icc_provider *qp, struct qcom_icc_bcm *bcm, struct device *dev);
++void qcom_icc_pre_aggregate(struct icc_node *node);
++int qcom_icc_rpmh_probe(struct platform_device *pdev);
++void qcom_icc_rpmh_remove(struct platform_device *pdev);
++int qcom_icc_get_bw_stub(struct icc_node *node, u32 *avg, u32 *peak);
++int qcom_icc_rpmh_configure_qos(struct qcom_icc_provider *qp);
++#endif
+diff --git a/drivers/interconnect/qcom/marble/qnoc-qos.c b/drivers/interconnect/qcom/marble/qnoc-qos.c
+new file mode 120000
+index 0000000000000000000000000000000000000000..4ba4d9549ad276c83eb38a08184cf610026205db
+--- /dev/null
++++ b/drivers/interconnect/qcom/marble/qnoc-qos.c
+@@ -0,0 +1 @@
++../qnoc-qos.c
+\ No newline at end of file
+diff --git a/drivers/interconnect/qcom/marble/qnoc-qos.h b/drivers/interconnect/qcom/marble/qnoc-qos.h
+new file mode 120000
+index 0000000000000000000000000000000000000000..63fe1c2a128ac12a9eb33fc2ac1383eb1e040910
+--- /dev/null
++++ b/drivers/interconnect/qcom/marble/qnoc-qos.h
+@@ -0,0 +1 @@
++../qnoc-qos.h
+\ No newline at end of file
+diff --git a/drivers/interconnect/qcom/marble/trace.h b/drivers/interconnect/qcom/marble/trace.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..4c3c2dd99779330c883a2f8621339aef347154c7
+--- /dev/null
++++ b/drivers/interconnect/qcom/marble/trace.h
+@@ -0,0 +1,52 @@
++/* SPDX-License-Identifier: GPL-2.0-only */
++/*
++ * Copyright (c) 2022, Qualcomm Innovation Center, Inc. All rights reserved.
++ */
++
++#undef TRACE_SYSTEM
++#define TRACE_SYSTEM interconnect_qcom
++
++#if !defined(_TRACE_INTERCONNECT_QCOM_H) || defined(TRACE_HEADER_MULTI_READ)
++#define _TRACE_INTERCONNECT_QCOM_H
++
++#include <soc/qcom/tcs.h>
++#include <linux/tracepoint.h>
++
++TRACE_EVENT(bcm_voter_commit,
++
++	TP_PROTO(const char *rpmh_state, const struct tcs_cmd *cmd),
++
++	TP_ARGS(rpmh_state, cmd),
++
++	TP_STRUCT__entry(
++		__string(state_name, rpmh_state)
++		__field(u32, addr)
++		__field(u32, data)
++		__field(u32, wait)
++	),
++
++	TP_fast_assign(
++		__assign_str(state_name);
++		__entry->addr = cmd->addr;
++		__entry->data = cmd->data;
++		__entry->wait = cmd->wait;
++	),
++
++	TP_printk("%s cmd_addr=0x%x cmd_data=0x%x cmd_wait=%u",
++		  __get_str(state_name),
++		  __entry->addr,
++		  __entry->data,
++		  __entry->wait)
++);
++
++#endif /* _TRACE_INTERCONNECT_QCOM_H */
++
++/* This part must be outside protection */
++
++#undef TRACE_INCLUDE_PATH
++#define TRACE_INCLUDE_PATH .
++
++#undef TRACE_INCLUDE_FILE
++#define TRACE_INCLUDE_FILE trace
++
++#include <trace/define_trace.h>
+diff --git a/drivers/interconnect/qcom/marble/waipio.c b/drivers/interconnect/qcom/marble/waipio.c
+new file mode 120000
+index 0000000000000000000000000000000000000000..43fae945fa7b801f1196980440fcfe3cd84b2556
+--- /dev/null
++++ b/drivers/interconnect/qcom/marble/waipio.c
+@@ -0,0 +1 @@
++../waipio.c
+\ No newline at end of file
+diff --git a/drivers/interconnect/qcom/qnoc-qos.c b/drivers/interconnect/qcom/qnoc-qos.c
+index 8cedb71747aee88914d06a6847f4e29961112de1..aa9c35f7762820368c781bb794fefe5ea9d43410 100644
+--- a/drivers/interconnect/qcom/qnoc-qos.c
++++ b/drivers/interconnect/qcom/qnoc-qos.c
+@@ -66,4 +66,5 @@ const struct qcom_icc_noc_ops qcom_qnoc4_ops = {
+ };
+ EXPORT_SYMBOL(qcom_qnoc4_ops);
+ 
++MODULE_DESCRIPTION("Qualcomm Waipio NoC QoS programming");
+ MODULE_LICENSE("GPL");

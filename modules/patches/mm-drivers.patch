@@ -1,0 +1,55 @@
+diff --git a/qcom/opensource/mm-drivers/msm_ext_display/Kbuild b/qcom/opensource/mm-drivers/msm_ext_display/Kbuild
+index 930268fb91574f99787e845e0aac56308b6d1631..393f2d4cdf54dbef4a96a1eae726a6313869e88d 100644
+--- a/qcom/opensource/mm-drivers/msm_ext_display/Kbuild
++++ b/qcom/opensource/mm-drivers/msm_ext_display/Kbuild
+@@ -2,7 +2,7 @@
+ 
+ include $(MSM_EXT_DISPLAY_ROOT)/config/kalamammdrivers.conf
+ LINUXINCLUDE += -include $(MSM_EXT_DISPLAY_ROOT)/config/kalamammdriversconf.h
+-ccflags-y += -I$(srctree)/$(src)/include
++ccflags-y += -I$(src)/include
+ 
+ obj-m += msm_ext_display.o
+ 
+diff --git a/qcom/opensource/mm-drivers/msm_ext_display/src/msm_ext_display.c b/qcom/opensource/mm-drivers/msm_ext_display/src/msm_ext_display.c
+index 2106e5a28d6737b9162e0d8f0cf1047f56993f1a..13d497e55d0169690f167d2267c22d4aab5aaa2b 100644
+--- a/qcom/opensource/mm-drivers/msm_ext_display/src/msm_ext_display.c
++++ b/qcom/opensource/mm-drivers/msm_ext_display/src/msm_ext_display.c
+@@ -638,23 +638,21 @@ end:
+ 	return ret;
+ }
+ 
+-static int msm_ext_disp_remove(struct platform_device *pdev)
++static void msm_ext_disp_remove(struct platform_device *pdev)
+ {
+-	int ret = 0, id;
++	int id;
+ 	struct msm_ext_disp *ext_disp = NULL;
+ 	struct msm_ext_disp_data *ext_disp_data = NULL;
+ 
+ 	if (!pdev) {
+ 		pr_err("No platform device\n");
+-		ret = -ENODEV;
+-		goto end;
++		return;
+ 	}
+ 
+ 	ext_disp_data = platform_get_drvdata(pdev);
+ 	if (!ext_disp_data) {
+ 		pr_err("No drvdata found\n");
+-		ret = -ENODEV;
+-		goto end;
++		return;
+ 	}
+ 
+ 	ext_disp = container_of(ext_disp_data, struct msm_ext_disp,
+@@ -665,9 +663,6 @@ static int msm_ext_disp_remove(struct platform_device *pdev)
+ 
+ 	mutex_destroy(&ext_disp->lock);
+ 	devm_kfree(&ext_disp->pdev->dev, ext_disp);
+-
+-end:
+-	return ret;
+ }
+ 
+ static const struct of_device_id msm_ext_dt_match[] = {

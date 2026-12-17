@@ -1,0 +1,692 @@
+[
+  {
+    "command": [
+      "make",
+      "-C",
+      "<KERNEL_SRC>",
+      "O=<KBUILD_OUT>",
+      "ARCH=arm64",
+      "LLVM=1",
+      "LLVM_IAS=1",
+      "-j8",
+      "M=<MODULES_SRC>/qcom/opensource/mmrm-driver",
+      "KERNEL_SRC=<KERNEL_SRC>",
+      "KBUILD_EXTRA_SYMBOLS=",
+      "MMRM_ROOT=<MODULES_SRC>/qcom/opensource/mmrm-driver",
+      "modules"
+    ],
+    "modules": [
+      "msm-mmrm.ko"
+    ],
+    "path": "qcom/opensource/mmrm-driver"
+  },
+  {
+    "command": [
+      "make",
+      "-C",
+      "<KERNEL_SRC>",
+      "O=<KBUILD_OUT>",
+      "ARCH=arm64",
+      "LLVM=1",
+      "LLVM_IAS=1",
+      "-j8",
+      "M=<MODULES_SRC>/qcom/opensource/securemsm-kernel",
+      "KERNEL_SRC=<KERNEL_SRC>",
+      "KBUILD_EXTRA_SYMBOLS=<MODULES_SRC>/qcom/opensource/mmrm-driver/Module.symvers",
+      "SSG_MODULE_ROOT=<MODULES_SRC>/qcom/opensource/securemsm-kernel",
+      "CONFIG_DISABLE_TEST_MODULES=y",
+      "KCFLAGS=-DSMCINVOKE_TRACE_INCLUDE_PATH=<MODULES_SRC>/qcom/opensource/securemsm-kernel/smcinvoke/compat",
+      "CONFIG_CRYPTO_DEV_QCRYPTO=n",
+      "CONFIG_HW_RANDOM_MSM_LEGACY=n",
+      "MARBLE_NATIVE_QSEECOM_LISTENER=y",
+      "modules"
+    ],
+    "modules": [
+      "qce50_dlkm.ko",
+      "qcedev-mod_dlkm.ko",
+      "hdcp_qseecom_dlkm.ko",
+      "tz_log_dlkm.ko",
+      "qseecom_dlkm.ko",
+      "smcinvoke_dlkm.ko"
+    ],
+    "path": "qcom/opensource/securemsm-kernel"
+  },
+  {
+    "command": [
+      "make",
+      "-C",
+      "<KERNEL_SRC>",
+      "O=<KBUILD_OUT>",
+      "ARCH=arm64",
+      "LLVM=1",
+      "LLVM_IAS=1",
+      "-j8",
+      "M=<MODULES_SRC>/qcom/opensource/synx-kernel-v1",
+      "KERNEL_SRC=<KERNEL_SRC>",
+      "KBUILD_EXTRA_SYMBOLS=<MODULES_SRC>/qcom/opensource/mmrm-driver/Module.symvers <MODULES_SRC>/qcom/opensource/securemsm-kernel/Module.symvers",
+      "SYNX_ROOT=<MODULES_SRC>/qcom/opensource/synx-kernel-v1",
+      "CONFIG_MSM_GLOBAL_SYNX=y",
+      "KCFLAGS=-DCONFIG_MSM_GLOBAL_SYNX=1 -DTARGET_SYNX_ENABLE=1",
+      "modules"
+    ],
+    "modules": [
+      "synx-driver.ko",
+      "qcom_ipc_lite.ko"
+    ],
+    "path": "qcom/opensource/synx-kernel-v1"
+  },
+  {
+    "command": [
+      "make",
+      "-C",
+      "<KERNEL_SRC>",
+      "O=<KBUILD_OUT>",
+      "ARCH=arm64",
+      "LLVM=1",
+      "LLVM_IAS=1",
+      "-j8",
+      "M=<MODULES_SRC>/qcom/opensource/mm-drivers/sync_fence",
+      "KERNEL_SRC=<KERNEL_SRC>",
+      "KBUILD_EXTRA_SYMBOLS=<MODULES_SRC>/qcom/opensource/mmrm-driver/Module.symvers <MODULES_SRC>/qcom/opensource/securemsm-kernel/Module.symvers <MODULES_SRC>/qcom/opensource/synx-kernel-v1/Module.symvers",
+      "SYNC_FENCE_ROOT=<MODULES_SRC>/qcom/opensource/mm-drivers/",
+      "CONFIG_QCOM_SPEC_SYNC=m",
+      "modules"
+    ],
+    "modules": [
+      "sync_fence.ko"
+    ],
+    "path": "qcom/opensource/mm-drivers/sync_fence"
+  },
+  {
+    "command": [
+      "make",
+      "-C",
+      "<KERNEL_SRC>",
+      "O=<KBUILD_OUT>",
+      "ARCH=arm64",
+      "LLVM=1",
+      "LLVM_IAS=1",
+      "-j8",
+      "M=<MODULES_SRC>/qcom/opensource/mm-drivers/msm_ext_display",
+      "KERNEL_SRC=<KERNEL_SRC>",
+      "KBUILD_EXTRA_SYMBOLS=<MODULES_SRC>/qcom/opensource/mmrm-driver/Module.symvers <MODULES_SRC>/qcom/opensource/securemsm-kernel/Module.symvers <MODULES_SRC>/qcom/opensource/synx-kernel-v1/Module.symvers <MODULES_SRC>/qcom/opensource/mm-drivers/sync_fence/Module.symvers",
+      "MSM_EXT_DISPLAY_ROOT=<MODULES_SRC>/qcom/opensource/mm-drivers",
+      "CONFIG_MSM_EXT_DISPLAY=m",
+      "modules"
+    ],
+    "modules": [
+      "msm_ext_display.ko"
+    ],
+    "path": "qcom/opensource/mm-drivers/msm_ext_display"
+  },
+  {
+    "command": [
+      "make",
+      "-C",
+      "<KERNEL_SRC>",
+      "O=<KBUILD_OUT>",
+      "ARCH=arm64",
+      "LLVM=1",
+      "LLVM_IAS=1",
+      "-j8",
+      "M=<MODULES_SRC>/qcom/opensource/display-drivers",
+      "KERNEL_SRC=<KERNEL_SRC>",
+      "KBUILD_EXTRA_SYMBOLS=<MODULES_SRC>/qcom/opensource/mmrm-driver/Module.symvers <MODULES_SRC>/qcom/opensource/securemsm-kernel/Module.symvers <MODULES_SRC>/qcom/opensource/synx-kernel-v1/Module.symvers <MODULES_SRC>/qcom/opensource/mm-drivers/sync_fence/Module.symvers <MODULES_SRC>/qcom/opensource/mm-drivers/msm_ext_display/Module.symvers",
+      "DISPLAY_ROOT=<MODULES_SRC>/qcom/opensource/display-drivers",
+      "CONFIG_DRM_MSM=m",
+      "MARBLE_LEGACY_ALS=y",
+      "modules"
+    ],
+    "modules": [
+      "msm_drm.ko"
+    ],
+    "path": "qcom/opensource/display-drivers"
+  },
+  {
+    "command": [
+      "make",
+      "-C",
+      "<KERNEL_SRC>",
+      "O=<KBUILD_OUT>",
+      "ARCH=arm64",
+      "LLVM=1",
+      "LLVM_IAS=1",
+      "-j8",
+      "M=<MODULES_SRC>/qcom/opensource/graphics-kernel",
+      "KERNEL_SRC=<KERNEL_SRC>",
+      "KBUILD_EXTRA_SYMBOLS=<MODULES_SRC>/qcom/opensource/mmrm-driver/Module.symvers <MODULES_SRC>/qcom/opensource/securemsm-kernel/Module.symvers <MODULES_SRC>/qcom/opensource/synx-kernel-v1/Module.symvers <MODULES_SRC>/qcom/opensource/mm-drivers/sync_fence/Module.symvers <MODULES_SRC>/qcom/opensource/mm-drivers/msm_ext_display/Module.symvers <MODULES_SRC>/qcom/opensource/display-drivers/Module.symvers",
+      "KGSL_PATH=<MODULES_SRC>/qcom/opensource/graphics-kernel",
+      "CONFIG_QCOM_KGSL=m",
+      "modules"
+    ],
+    "modules": [
+      "msm_kgsl.ko"
+    ],
+    "path": "qcom/opensource/graphics-kernel"
+  },
+  {
+    "command": [
+      "make",
+      "-C",
+      "<KERNEL_SRC>",
+      "O=<KBUILD_OUT>",
+      "ARCH=arm64",
+      "LLVM=1",
+      "LLVM_IAS=1",
+      "-j8",
+      "M=<MODULES_SRC>/qcom/opensource/dsp-kernel",
+      "KERNEL_SRC=<KERNEL_SRC>",
+      "KBUILD_EXTRA_SYMBOLS=<MODULES_SRC>/qcom/opensource/mmrm-driver/Module.symvers <MODULES_SRC>/qcom/opensource/securemsm-kernel/Module.symvers <MODULES_SRC>/qcom/opensource/synx-kernel-v1/Module.symvers <MODULES_SRC>/qcom/opensource/mm-drivers/sync_fence/Module.symvers <MODULES_SRC>/qcom/opensource/mm-drivers/msm_ext_display/Module.symvers <MODULES_SRC>/qcom/opensource/display-drivers/Module.symvers <MODULES_SRC>/qcom/opensource/graphics-kernel/Module.symvers",
+      "DSP_ROOT=<MODULES_SRC>/qcom/opensource/dsp-kernel",
+      "modules"
+    ],
+    "modules": [
+      "frpc-adsprpc.ko",
+      "cdsp-loader.ko"
+    ],
+    "path": "qcom/opensource/dsp-kernel"
+  },
+  {
+    "command": [
+      "make",
+      "-C",
+      "<KERNEL_SRC>",
+      "O=<KBUILD_OUT>",
+      "ARCH=arm64",
+      "LLVM=1",
+      "LLVM_IAS=1",
+      "-j8",
+      "M=<MODULES_SRC>/qcom/opensource/audio-kernel",
+      "KERNEL_SRC=<KERNEL_SRC>",
+      "KBUILD_EXTRA_SYMBOLS=<MODULES_SRC>/qcom/opensource/mmrm-driver/Module.symvers <MODULES_SRC>/qcom/opensource/securemsm-kernel/Module.symvers <MODULES_SRC>/qcom/opensource/synx-kernel-v1/Module.symvers <MODULES_SRC>/qcom/opensource/mm-drivers/sync_fence/Module.symvers <MODULES_SRC>/qcom/opensource/mm-drivers/msm_ext_display/Module.symvers <MODULES_SRC>/qcom/opensource/display-drivers/Module.symvers <MODULES_SRC>/qcom/opensource/graphics-kernel/Module.symvers <MODULES_SRC>/qcom/opensource/dsp-kernel/Module.symvers",
+      "AUDIO_ROOT=<MODULES_SRC>/qcom/opensource/audio-kernel",
+      "MODNAME=audio_dlkm",
+      "TARGET_PRODUCT=marble",
+      "modules"
+    ],
+    "modules": [
+      "q6_dlkm.ko",
+      "audio_prm_dlkm.ko",
+      "q6_pdr_dlkm.ko",
+      "spf_core_dlkm.ko",
+      "q6_notifier_dlkm.ko",
+      "adsp_loader_dlkm.ko",
+      "audpkt_ion_dlkm.ko",
+      "pinctrl_lpi_dlkm.ko",
+      "swr_dlkm.ko",
+      "snd_event_dlkm.ko",
+      "swr_ctrl_dlkm.ko",
+      "machine_dlkm.ko",
+      "gpr_dlkm.ko",
+      "audio_pkt_dlkm.ko",
+      "stub_dlkm.ko",
+      "mbhc_dlkm.ko",
+      "swr_dmic_dlkm.ko",
+      "hdmi_dlkm.ko",
+      "wsa881x_dlkm.ko",
+      "wcd_core_dlkm.ko",
+      "swr_haptics_dlkm.ko",
+      "wcd9xxx_dlkm.ko",
+      "lpass_cdc_rx_macro_dlkm.ko",
+      "lpass_cdc_wsa_macro_dlkm.ko",
+      "lpass_cdc_va_macro_dlkm.ko",
+      "lpass_cdc_dlkm.ko",
+      "lpass_cdc_wsa2_macro_dlkm.ko",
+      "lpass_cdc_tx_macro_dlkm.ko",
+      "cs35l41_dlkm.ko",
+      "aw882xx_dlkm.ko",
+      "wcd937x_slave_dlkm.ko",
+      "wcd937x_dlkm.ko",
+      "wsa883x_dlkm.ko",
+      "wcd938x_slave_dlkm.ko",
+      "wcd938x_dlkm.ko"
+    ],
+    "path": "qcom/opensource/audio-kernel"
+  },
+  {
+    "command": [
+      "make",
+      "-C",
+      "<KERNEL_SRC>",
+      "O=<KBUILD_OUT>",
+      "ARCH=arm64",
+      "LLVM=1",
+      "LLVM_IAS=1",
+      "-j8",
+      "M=<MODULES_SRC>/qcom/opensource/bt-kernel",
+      "KERNEL_SRC=<KERNEL_SRC>",
+      "KBUILD_EXTRA_SYMBOLS=<MODULES_SRC>/qcom/opensource/mmrm-driver/Module.symvers <MODULES_SRC>/qcom/opensource/securemsm-kernel/Module.symvers <MODULES_SRC>/qcom/opensource/synx-kernel-v1/Module.symvers <MODULES_SRC>/qcom/opensource/mm-drivers/sync_fence/Module.symvers <MODULES_SRC>/qcom/opensource/mm-drivers/msm_ext_display/Module.symvers <MODULES_SRC>/qcom/opensource/display-drivers/Module.symvers <MODULES_SRC>/qcom/opensource/graphics-kernel/Module.symvers <MODULES_SRC>/qcom/opensource/dsp-kernel/Module.symvers <MODULES_SRC>/qcom/opensource/audio-kernel/Module.symvers",
+      "BT_ROOT=<MODULES_SRC>/qcom/opensource/bt-kernel",
+      "CONFIG_MSM_BT_POWER=m",
+      "CONFIG_BTFM_SLIM=m",
+      "modules"
+    ],
+    "modules": [
+      "btpower.ko",
+      "bt_fm_slim.ko"
+    ],
+    "path": "qcom/opensource/bt-kernel"
+  },
+  {
+    "command": [
+      "make",
+      "-C",
+      "<KERNEL_SRC>",
+      "O=<KBUILD_OUT>",
+      "ARCH=arm64",
+      "LLVM=1",
+      "LLVM_IAS=1",
+      "-j8",
+      "M=<MODULES_SRC>/qcom/opensource/camera-kernel",
+      "KERNEL_SRC=<KERNEL_SRC>",
+      "KBUILD_EXTRA_SYMBOLS=<MODULES_SRC>/qcom/opensource/mmrm-driver/Module.symvers <MODULES_SRC>/qcom/opensource/securemsm-kernel/Module.symvers <MODULES_SRC>/qcom/opensource/synx-kernel-v1/Module.symvers <MODULES_SRC>/qcom/opensource/mm-drivers/sync_fence/Module.symvers <MODULES_SRC>/qcom/opensource/mm-drivers/msm_ext_display/Module.symvers <MODULES_SRC>/qcom/opensource/display-drivers/Module.symvers <MODULES_SRC>/qcom/opensource/graphics-kernel/Module.symvers <MODULES_SRC>/qcom/opensource/dsp-kernel/Module.symvers <MODULES_SRC>/qcom/opensource/audio-kernel/Module.symvers <MODULES_SRC>/qcom/opensource/bt-kernel/Module.symvers",
+      "CAMERA_KERNEL_ROOT=<MODULES_SRC>/qcom/opensource/camera-kernel",
+      "KERNEL_ROOT=<KERNEL_SRC>",
+      "CONFIG_MSM_GLOBAL_SYNX=y",
+      "modules"
+    ],
+    "modules": [
+      "camera.ko"
+    ],
+    "path": "qcom/opensource/camera-kernel"
+  },
+  {
+    "command": [
+      "make",
+      "-C",
+      "<KERNEL_SRC>",
+      "O=<KBUILD_OUT>",
+      "ARCH=arm64",
+      "LLVM=1",
+      "LLVM_IAS=1",
+      "-j8",
+      "M=<MODULES_SRC>/qcom/opensource/video-driver",
+      "KERNEL_SRC=<KERNEL_SRC>",
+      "KBUILD_EXTRA_SYMBOLS=<MODULES_SRC>/qcom/opensource/mmrm-driver/Module.symvers <MODULES_SRC>/qcom/opensource/securemsm-kernel/Module.symvers <MODULES_SRC>/qcom/opensource/synx-kernel-v1/Module.symvers <MODULES_SRC>/qcom/opensource/mm-drivers/sync_fence/Module.symvers <MODULES_SRC>/qcom/opensource/mm-drivers/msm_ext_display/Module.symvers <MODULES_SRC>/qcom/opensource/display-drivers/Module.symvers <MODULES_SRC>/qcom/opensource/graphics-kernel/Module.symvers <MODULES_SRC>/qcom/opensource/dsp-kernel/Module.symvers <MODULES_SRC>/qcom/opensource/audio-kernel/Module.symvers <MODULES_SRC>/qcom/opensource/bt-kernel/Module.symvers <MODULES_SRC>/qcom/opensource/camera-kernel/Module.symvers",
+      "VIDEO_ROOT=<MODULES_SRC>/qcom/opensource/video-driver",
+      "modules"
+    ],
+    "modules": [
+      "msm_video.ko"
+    ],
+    "path": "qcom/opensource/video-driver"
+  },
+  {
+    "command": [
+      "make",
+      "-C",
+      "<KERNEL_SRC>",
+      "O=<KBUILD_OUT>",
+      "ARCH=arm64",
+      "LLVM=1",
+      "LLVM_IAS=1",
+      "-j8",
+      "M=<MODULES_SRC>/qcom/opensource/eva-kernel-v1",
+      "KERNEL_SRC=<KERNEL_SRC>",
+      "KBUILD_EXTRA_SYMBOLS=<MODULES_SRC>/qcom/opensource/mmrm-driver/Module.symvers <MODULES_SRC>/qcom/opensource/securemsm-kernel/Module.symvers <MODULES_SRC>/qcom/opensource/synx-kernel-v1/Module.symvers <MODULES_SRC>/qcom/opensource/mm-drivers/sync_fence/Module.symvers <MODULES_SRC>/qcom/opensource/mm-drivers/msm_ext_display/Module.symvers <MODULES_SRC>/qcom/opensource/display-drivers/Module.symvers <MODULES_SRC>/qcom/opensource/graphics-kernel/Module.symvers <MODULES_SRC>/qcom/opensource/dsp-kernel/Module.symvers <MODULES_SRC>/qcom/opensource/audio-kernel/Module.symvers <MODULES_SRC>/qcom/opensource/bt-kernel/Module.symvers <MODULES_SRC>/qcom/opensource/camera-kernel/Module.symvers <MODULES_SRC>/qcom/opensource/video-driver/Module.symvers",
+      "EVA_ROOT=<MODULES_SRC>/qcom/opensource/eva-kernel-v1",
+      "KCFLAGS=-DCONFIG_EVA_WAIPIO=1 -DCONFIG_MSM_MMRM=1 -DCONFIG_MSM_GLOBAL_SYNX=1 -DTARGET_SYNX_ENABLE=1 -DTARGET_MMRM_ENABLE=1 -DTARGET_DSP_ENABLE=1 -I<MODULES_SRC>/qcom/opensource/synx-kernel-v1/msm/synx -I<MODULES_SRC>/qcom/opensource/synx-kernel-v1/include -I<MODULES_SRC>/qcom/opensource/synx-kernel-v1/include/uapi -I<MODULES_SRC>/qcom/opensource/dsp-kernel/include -I<MODULES_SRC>/qcom/opensource/synx-kernel-v1/include/uapi/synx -Wno-format -Wno-array-bounds",
+      "modules"
+    ],
+    "modules": [
+      "msm-eva.ko"
+    ],
+    "path": "qcom/opensource/eva-kernel-v1"
+  },
+  {
+    "command": [
+      "make",
+      "-C",
+      "<KERNEL_SRC>",
+      "O=<KBUILD_OUT>",
+      "ARCH=arm64",
+      "LLVM=1",
+      "LLVM_IAS=1",
+      "-j8",
+      "M=<MODULES_SRC>/qcom/opensource/spu-kernel",
+      "KERNEL_SRC=<KERNEL_SRC>",
+      "KBUILD_EXTRA_SYMBOLS=<MODULES_SRC>/qcom/opensource/mmrm-driver/Module.symvers <MODULES_SRC>/qcom/opensource/securemsm-kernel/Module.symvers <MODULES_SRC>/qcom/opensource/synx-kernel-v1/Module.symvers <MODULES_SRC>/qcom/opensource/mm-drivers/sync_fence/Module.symvers <MODULES_SRC>/qcom/opensource/mm-drivers/msm_ext_display/Module.symvers <MODULES_SRC>/qcom/opensource/display-drivers/Module.symvers <MODULES_SRC>/qcom/opensource/graphics-kernel/Module.symvers <MODULES_SRC>/qcom/opensource/dsp-kernel/Module.symvers <MODULES_SRC>/qcom/opensource/audio-kernel/Module.symvers <MODULES_SRC>/qcom/opensource/bt-kernel/Module.symvers <MODULES_SRC>/qcom/opensource/camera-kernel/Module.symvers <MODULES_SRC>/qcom/opensource/video-driver/Module.symvers <MODULES_SRC>/qcom/opensource/eva-kernel-v1/Module.symvers",
+      "SPU_ROOT=<MODULES_SRC>/qcom/opensource/spu-kernel",
+      "modules"
+    ],
+    "modules": [
+      "spss_utils.ko",
+      "spcom.ko"
+    ],
+    "path": "qcom/opensource/spu-kernel"
+  },
+  {
+    "command": [
+      "make",
+      "-C",
+      "<KERNEL_SRC>",
+      "O=<KBUILD_OUT>",
+      "ARCH=arm64",
+      "LLVM=1",
+      "LLVM_IAS=1",
+      "-j8",
+      "M=<MODULES_SRC>/qcom/opensource/wlan/platform",
+      "KERNEL_SRC=<KERNEL_SRC>",
+      "KBUILD_EXTRA_SYMBOLS=<MODULES_SRC>/qcom/opensource/mmrm-driver/Module.symvers <MODULES_SRC>/qcom/opensource/securemsm-kernel/Module.symvers <MODULES_SRC>/qcom/opensource/synx-kernel-v1/Module.symvers <MODULES_SRC>/qcom/opensource/mm-drivers/sync_fence/Module.symvers <MODULES_SRC>/qcom/opensource/mm-drivers/msm_ext_display/Module.symvers <MODULES_SRC>/qcom/opensource/display-drivers/Module.symvers <MODULES_SRC>/qcom/opensource/graphics-kernel/Module.symvers <MODULES_SRC>/qcom/opensource/dsp-kernel/Module.symvers <MODULES_SRC>/qcom/opensource/audio-kernel/Module.symvers <MODULES_SRC>/qcom/opensource/bt-kernel/Module.symvers <MODULES_SRC>/qcom/opensource/camera-kernel/Module.symvers <MODULES_SRC>/qcom/opensource/video-driver/Module.symvers <MODULES_SRC>/qcom/opensource/eva-kernel-v1/Module.symvers <MODULES_SRC>/qcom/opensource/spu-kernel/Module.symvers",
+      "CONFIG_CNSS2=m",
+      "CONFIG_CNSS_OUT_OF_TREE=y",
+      "CONFIG_CNSS2_QMI=y",
+      "CONFIG_CNSS_QMI_SVC=m",
+      "CONFIG_BUS_AUTO_SUSPEND=y",
+      "CONFIG_CNSS2_SSR_DRIVER_DUMP=y",
+      "CONFIG_CNSS2_SMMU_DB_SUPPORT=y",
+      "CONFIG_CNSS_PLAT_IPC_QMI_SVC=m",
+      "CONFIG_WCNSS_MEM_PRE_ALLOC=m",
+      "CONFIG_CNSS_GENL=m",
+      "CONFIG_CNSS_UTILS=m",
+      "WLAN_PLATFORM_ROOT=<MODULES_SRC>/qcom/opensource/wlan/platform",
+      "modules"
+    ],
+    "modules": [
+      "cnss_nl.ko",
+      "cnss_prealloc.ko",
+      "wlan_firmware_service.ko",
+      "cnss_utils.ko",
+      "cnss_plat_ipc_qmi_svc.ko",
+      "cnss2.ko"
+    ],
+    "path": "qcom/opensource/wlan/platform"
+  },
+  {
+    "command": [
+      "make",
+      "-C",
+      "<KERNEL_SRC>",
+      "O=<KBUILD_OUT>",
+      "ARCH=arm64",
+      "LLVM=1",
+      "LLVM_IAS=1",
+      "-j8",
+      "M=<MODULES_SRC>/qcom/opensource/wlan/qcacld-3.0",
+      "KERNEL_SRC=<KERNEL_SRC>",
+      "KBUILD_EXTRA_SYMBOLS=<MODULES_SRC>/qcom/opensource/mmrm-driver/Module.symvers <MODULES_SRC>/qcom/opensource/securemsm-kernel/Module.symvers <MODULES_SRC>/qcom/opensource/synx-kernel-v1/Module.symvers <MODULES_SRC>/qcom/opensource/mm-drivers/sync_fence/Module.symvers <MODULES_SRC>/qcom/opensource/mm-drivers/msm_ext_display/Module.symvers <MODULES_SRC>/qcom/opensource/display-drivers/Module.symvers <MODULES_SRC>/qcom/opensource/graphics-kernel/Module.symvers <MODULES_SRC>/qcom/opensource/dsp-kernel/Module.symvers <MODULES_SRC>/qcom/opensource/audio-kernel/Module.symvers <MODULES_SRC>/qcom/opensource/bt-kernel/Module.symvers <MODULES_SRC>/qcom/opensource/camera-kernel/Module.symvers <MODULES_SRC>/qcom/opensource/video-driver/Module.symvers <MODULES_SRC>/qcom/opensource/eva-kernel-v1/Module.symvers <MODULES_SRC>/qcom/opensource/spu-kernel/Module.symvers <MODULES_SRC>/qcom/opensource/wlan/platform/Module.symvers",
+      "WLAN_ROOT=<MODULES_SRC>/qcom/opensource/wlan/qcacld-3.0",
+      "MODNAME=qca_cld3_qca6490",
+      "CONFIG_QCA_CLD_WLAN=m",
+      "CONFIG_QCA_CLD_WLAN_PROFILE=waipio_gki_qca6490",
+      "WLAN_COMMON_ROOT=cmn",
+      "WLAN_FW_API=<MODULES_SRC>/qcom/opensource/wlan/fw-api/",
+      "WLAN_PLATFORM_INC=<MODULES_SRC>/qcom/opensource/wlan/platform/inc",
+      "modules"
+    ],
+    "modules": [
+      "qca_cld3.ko",
+      "qca_cld3_qca6490.ko"
+    ],
+    "path": "qcom/opensource/wlan/qcacld-3.0"
+  },
+  {
+    "command": [
+      "make",
+      "-C",
+      "<KERNEL_SRC>",
+      "O=<KBUILD_OUT>",
+      "ARCH=arm64",
+      "LLVM=1",
+      "LLVM_IAS=1",
+      "-j8",
+      "M=<MODULES_SRC>/qcom/opensource/datarmnet-ext/mem",
+      "KERNEL_SRC=<KERNEL_SRC>",
+      "KBUILD_EXTRA_SYMBOLS=<MODULES_SRC>/qcom/opensource/mmrm-driver/Module.symvers <MODULES_SRC>/qcom/opensource/securemsm-kernel/Module.symvers <MODULES_SRC>/qcom/opensource/synx-kernel-v1/Module.symvers <MODULES_SRC>/qcom/opensource/mm-drivers/sync_fence/Module.symvers <MODULES_SRC>/qcom/opensource/mm-drivers/msm_ext_display/Module.symvers <MODULES_SRC>/qcom/opensource/display-drivers/Module.symvers <MODULES_SRC>/qcom/opensource/graphics-kernel/Module.symvers <MODULES_SRC>/qcom/opensource/dsp-kernel/Module.symvers <MODULES_SRC>/qcom/opensource/audio-kernel/Module.symvers <MODULES_SRC>/qcom/opensource/bt-kernel/Module.symvers <MODULES_SRC>/qcom/opensource/camera-kernel/Module.symvers <MODULES_SRC>/qcom/opensource/video-driver/Module.symvers <MODULES_SRC>/qcom/opensource/eva-kernel-v1/Module.symvers <MODULES_SRC>/qcom/opensource/spu-kernel/Module.symvers <MODULES_SRC>/qcom/opensource/wlan/platform/Module.symvers <MODULES_SRC>/qcom/opensource/wlan/qcacld-3.0/Module.symvers",
+      "RMNET_CORE_INC_DIR=<MODULES_SRC>/qcom/opensource/datarmnet/core",
+      "KCFLAGS=-DCONFIG_RMNET_LA_PLATFORM=1",
+      "modules"
+    ],
+    "modules": [
+      "rmnet_mem.ko"
+    ],
+    "path": "qcom/opensource/datarmnet-ext/mem"
+  },
+  {
+    "command": [
+      "make",
+      "-C",
+      "<KERNEL_SRC>",
+      "O=<KBUILD_OUT>",
+      "ARCH=arm64",
+      "LLVM=1",
+      "LLVM_IAS=1",
+      "-j8",
+      "M=<MODULES_SRC>/qcom/opensource/dataipa/drivers/platform/msm",
+      "KERNEL_SRC=<KERNEL_SRC>",
+      "KBUILD_EXTRA_SYMBOLS=<MODULES_SRC>/qcom/opensource/mmrm-driver/Module.symvers <MODULES_SRC>/qcom/opensource/securemsm-kernel/Module.symvers <MODULES_SRC>/qcom/opensource/synx-kernel-v1/Module.symvers <MODULES_SRC>/qcom/opensource/mm-drivers/sync_fence/Module.symvers <MODULES_SRC>/qcom/opensource/mm-drivers/msm_ext_display/Module.symvers <MODULES_SRC>/qcom/opensource/display-drivers/Module.symvers <MODULES_SRC>/qcom/opensource/graphics-kernel/Module.symvers <MODULES_SRC>/qcom/opensource/dsp-kernel/Module.symvers <MODULES_SRC>/qcom/opensource/audio-kernel/Module.symvers <MODULES_SRC>/qcom/opensource/bt-kernel/Module.symvers <MODULES_SRC>/qcom/opensource/camera-kernel/Module.symvers <MODULES_SRC>/qcom/opensource/video-driver/Module.symvers <MODULES_SRC>/qcom/opensource/eva-kernel-v1/Module.symvers <MODULES_SRC>/qcom/opensource/spu-kernel/Module.symvers <MODULES_SRC>/qcom/opensource/wlan/platform/Module.symvers <MODULES_SRC>/qcom/opensource/wlan/qcacld-3.0/Module.symvers <MODULES_SRC>/qcom/opensource/datarmnet-ext/mem/Module.symvers",
+      "CONFIG_IPA_KERNEL_TESTS_MODULE=n",
+      "modules"
+    ],
+    "modules": [
+      "gsim.ko",
+      "ipanetm.ko",
+      "ipam.ko"
+    ],
+    "path": "qcom/opensource/dataipa/drivers/platform/msm"
+  },
+  {
+    "command": [
+      "make",
+      "-C",
+      "<KERNEL_SRC>",
+      "O=<KBUILD_OUT>",
+      "ARCH=arm64",
+      "LLVM=1",
+      "LLVM_IAS=1",
+      "-j8",
+      "M=<MODULES_SRC>/qcom/opensource/datarmnet/core",
+      "KERNEL_SRC=<KERNEL_SRC>",
+      "KBUILD_EXTRA_SYMBOLS=<MODULES_SRC>/qcom/opensource/mmrm-driver/Module.symvers <MODULES_SRC>/qcom/opensource/securemsm-kernel/Module.symvers <MODULES_SRC>/qcom/opensource/synx-kernel-v1/Module.symvers <MODULES_SRC>/qcom/opensource/mm-drivers/sync_fence/Module.symvers <MODULES_SRC>/qcom/opensource/mm-drivers/msm_ext_display/Module.symvers <MODULES_SRC>/qcom/opensource/display-drivers/Module.symvers <MODULES_SRC>/qcom/opensource/graphics-kernel/Module.symvers <MODULES_SRC>/qcom/opensource/dsp-kernel/Module.symvers <MODULES_SRC>/qcom/opensource/audio-kernel/Module.symvers <MODULES_SRC>/qcom/opensource/bt-kernel/Module.symvers <MODULES_SRC>/qcom/opensource/camera-kernel/Module.symvers <MODULES_SRC>/qcom/opensource/video-driver/Module.symvers <MODULES_SRC>/qcom/opensource/eva-kernel-v1/Module.symvers <MODULES_SRC>/qcom/opensource/spu-kernel/Module.symvers <MODULES_SRC>/qcom/opensource/wlan/platform/Module.symvers <MODULES_SRC>/qcom/opensource/wlan/qcacld-3.0/Module.symvers <MODULES_SRC>/qcom/opensource/datarmnet-ext/mem/Module.symvers <MODULES_SRC>/qcom/opensource/dataipa/drivers/platform/msm/Module.symvers",
+      "CONFIG_RMNET_DATA=m",
+      "KCFLAGS=-DCONFIG_RMNET_LA_PLATFORM=1",
+      "modules"
+    ],
+    "modules": [
+      "rmnet_ctl.ko",
+      "rmnet_core.ko"
+    ],
+    "path": "qcom/opensource/datarmnet/core"
+  },
+  {
+    "command": [
+      "make",
+      "-C",
+      "<KERNEL_SRC>",
+      "O=<KBUILD_OUT>",
+      "ARCH=arm64",
+      "LLVM=1",
+      "LLVM_IAS=1",
+      "-j8",
+      "M=<MODULES_SRC>/qcom/opensource/datarmnet-ext/aps",
+      "KERNEL_SRC=<KERNEL_SRC>",
+      "KBUILD_EXTRA_SYMBOLS=<MODULES_SRC>/qcom/opensource/mmrm-driver/Module.symvers <MODULES_SRC>/qcom/opensource/securemsm-kernel/Module.symvers <MODULES_SRC>/qcom/opensource/synx-kernel-v1/Module.symvers <MODULES_SRC>/qcom/opensource/mm-drivers/sync_fence/Module.symvers <MODULES_SRC>/qcom/opensource/mm-drivers/msm_ext_display/Module.symvers <MODULES_SRC>/qcom/opensource/display-drivers/Module.symvers <MODULES_SRC>/qcom/opensource/graphics-kernel/Module.symvers <MODULES_SRC>/qcom/opensource/dsp-kernel/Module.symvers <MODULES_SRC>/qcom/opensource/audio-kernel/Module.symvers <MODULES_SRC>/qcom/opensource/bt-kernel/Module.symvers <MODULES_SRC>/qcom/opensource/camera-kernel/Module.symvers <MODULES_SRC>/qcom/opensource/video-driver/Module.symvers <MODULES_SRC>/qcom/opensource/eva-kernel-v1/Module.symvers <MODULES_SRC>/qcom/opensource/spu-kernel/Module.symvers <MODULES_SRC>/qcom/opensource/wlan/platform/Module.symvers <MODULES_SRC>/qcom/opensource/wlan/qcacld-3.0/Module.symvers <MODULES_SRC>/qcom/opensource/datarmnet-ext/mem/Module.symvers <MODULES_SRC>/qcom/opensource/dataipa/drivers/platform/msm/Module.symvers <MODULES_SRC>/qcom/opensource/datarmnet/core/Module.symvers",
+      "RMNET_CORE_INC_DIR=<MODULES_SRC>/qcom/opensource/datarmnet/core",
+      "KCFLAGS=-DCONFIG_RMNET_LA_PLATFORM=1",
+      "modules"
+    ],
+    "modules": [
+      "rmnet_aps.ko"
+    ],
+    "path": "qcom/opensource/datarmnet-ext/aps"
+  },
+  {
+    "command": [
+      "make",
+      "-C",
+      "<KERNEL_SRC>",
+      "O=<KBUILD_OUT>",
+      "ARCH=arm64",
+      "LLVM=1",
+      "LLVM_IAS=1",
+      "-j8",
+      "M=<MODULES_SRC>/qcom/opensource/datarmnet-ext/offload",
+      "KERNEL_SRC=<KERNEL_SRC>",
+      "KBUILD_EXTRA_SYMBOLS=<MODULES_SRC>/qcom/opensource/mmrm-driver/Module.symvers <MODULES_SRC>/qcom/opensource/securemsm-kernel/Module.symvers <MODULES_SRC>/qcom/opensource/synx-kernel-v1/Module.symvers <MODULES_SRC>/qcom/opensource/mm-drivers/sync_fence/Module.symvers <MODULES_SRC>/qcom/opensource/mm-drivers/msm_ext_display/Module.symvers <MODULES_SRC>/qcom/opensource/display-drivers/Module.symvers <MODULES_SRC>/qcom/opensource/graphics-kernel/Module.symvers <MODULES_SRC>/qcom/opensource/dsp-kernel/Module.symvers <MODULES_SRC>/qcom/opensource/audio-kernel/Module.symvers <MODULES_SRC>/qcom/opensource/bt-kernel/Module.symvers <MODULES_SRC>/qcom/opensource/camera-kernel/Module.symvers <MODULES_SRC>/qcom/opensource/video-driver/Module.symvers <MODULES_SRC>/qcom/opensource/eva-kernel-v1/Module.symvers <MODULES_SRC>/qcom/opensource/spu-kernel/Module.symvers <MODULES_SRC>/qcom/opensource/wlan/platform/Module.symvers <MODULES_SRC>/qcom/opensource/wlan/qcacld-3.0/Module.symvers <MODULES_SRC>/qcom/opensource/datarmnet-ext/mem/Module.symvers <MODULES_SRC>/qcom/opensource/dataipa/drivers/platform/msm/Module.symvers <MODULES_SRC>/qcom/opensource/datarmnet/core/Module.symvers <MODULES_SRC>/qcom/opensource/datarmnet-ext/aps/Module.symvers",
+      "RMNET_CORE_INC_DIR=<MODULES_SRC>/qcom/opensource/datarmnet/core",
+      "KCFLAGS=-DCONFIG_RMNET_LA_PLATFORM=1",
+      "modules"
+    ],
+    "modules": [
+      "rmnet_offload.ko"
+    ],
+    "path": "qcom/opensource/datarmnet-ext/offload"
+  },
+  {
+    "command": [
+      "make",
+      "-C",
+      "<KERNEL_SRC>",
+      "O=<KBUILD_OUT>",
+      "ARCH=arm64",
+      "LLVM=1",
+      "LLVM_IAS=1",
+      "-j8",
+      "M=<MODULES_SRC>/qcom/opensource/datarmnet-ext/perf",
+      "KERNEL_SRC=<KERNEL_SRC>",
+      "KBUILD_EXTRA_SYMBOLS=<MODULES_SRC>/qcom/opensource/mmrm-driver/Module.symvers <MODULES_SRC>/qcom/opensource/securemsm-kernel/Module.symvers <MODULES_SRC>/qcom/opensource/synx-kernel-v1/Module.symvers <MODULES_SRC>/qcom/opensource/mm-drivers/sync_fence/Module.symvers <MODULES_SRC>/qcom/opensource/mm-drivers/msm_ext_display/Module.symvers <MODULES_SRC>/qcom/opensource/display-drivers/Module.symvers <MODULES_SRC>/qcom/opensource/graphics-kernel/Module.symvers <MODULES_SRC>/qcom/opensource/dsp-kernel/Module.symvers <MODULES_SRC>/qcom/opensource/audio-kernel/Module.symvers <MODULES_SRC>/qcom/opensource/bt-kernel/Module.symvers <MODULES_SRC>/qcom/opensource/camera-kernel/Module.symvers <MODULES_SRC>/qcom/opensource/video-driver/Module.symvers <MODULES_SRC>/qcom/opensource/eva-kernel-v1/Module.symvers <MODULES_SRC>/qcom/opensource/spu-kernel/Module.symvers <MODULES_SRC>/qcom/opensource/wlan/platform/Module.symvers <MODULES_SRC>/qcom/opensource/wlan/qcacld-3.0/Module.symvers <MODULES_SRC>/qcom/opensource/datarmnet-ext/mem/Module.symvers <MODULES_SRC>/qcom/opensource/dataipa/drivers/platform/msm/Module.symvers <MODULES_SRC>/qcom/opensource/datarmnet/core/Module.symvers <MODULES_SRC>/qcom/opensource/datarmnet-ext/aps/Module.symvers <MODULES_SRC>/qcom/opensource/datarmnet-ext/offload/Module.symvers",
+      "RMNET_CORE_INC_DIR=<MODULES_SRC>/qcom/opensource/datarmnet/core",
+      "KCFLAGS=-DCONFIG_RMNET_LA_PLATFORM=1",
+      "modules"
+    ],
+    "modules": [
+      "rmnet_perf.ko"
+    ],
+    "path": "qcom/opensource/datarmnet-ext/perf"
+  },
+  {
+    "command": [
+      "make",
+      "-C",
+      "<KERNEL_SRC>",
+      "O=<KBUILD_OUT>",
+      "ARCH=arm64",
+      "LLVM=1",
+      "LLVM_IAS=1",
+      "-j8",
+      "M=<MODULES_SRC>/qcom/opensource/datarmnet-ext/perf_tether",
+      "KERNEL_SRC=<KERNEL_SRC>",
+      "KBUILD_EXTRA_SYMBOLS=<MODULES_SRC>/qcom/opensource/mmrm-driver/Module.symvers <MODULES_SRC>/qcom/opensource/securemsm-kernel/Module.symvers <MODULES_SRC>/qcom/opensource/synx-kernel-v1/Module.symvers <MODULES_SRC>/qcom/opensource/mm-drivers/sync_fence/Module.symvers <MODULES_SRC>/qcom/opensource/mm-drivers/msm_ext_display/Module.symvers <MODULES_SRC>/qcom/opensource/display-drivers/Module.symvers <MODULES_SRC>/qcom/opensource/graphics-kernel/Module.symvers <MODULES_SRC>/qcom/opensource/dsp-kernel/Module.symvers <MODULES_SRC>/qcom/opensource/audio-kernel/Module.symvers <MODULES_SRC>/qcom/opensource/bt-kernel/Module.symvers <MODULES_SRC>/qcom/opensource/camera-kernel/Module.symvers <MODULES_SRC>/qcom/opensource/video-driver/Module.symvers <MODULES_SRC>/qcom/opensource/eva-kernel-v1/Module.symvers <MODULES_SRC>/qcom/opensource/spu-kernel/Module.symvers <MODULES_SRC>/qcom/opensource/wlan/platform/Module.symvers <MODULES_SRC>/qcom/opensource/wlan/qcacld-3.0/Module.symvers <MODULES_SRC>/qcom/opensource/datarmnet-ext/mem/Module.symvers <MODULES_SRC>/qcom/opensource/dataipa/drivers/platform/msm/Module.symvers <MODULES_SRC>/qcom/opensource/datarmnet/core/Module.symvers <MODULES_SRC>/qcom/opensource/datarmnet-ext/aps/Module.symvers <MODULES_SRC>/qcom/opensource/datarmnet-ext/offload/Module.symvers <MODULES_SRC>/qcom/opensource/datarmnet-ext/perf/Module.symvers",
+      "RMNET_CORE_INC_DIR=<MODULES_SRC>/qcom/opensource/datarmnet/core",
+      "KCFLAGS=-DCONFIG_RMNET_LA_PLATFORM=1",
+      "modules"
+    ],
+    "modules": [
+      "rmnet_perf_tether.ko"
+    ],
+    "path": "qcom/opensource/datarmnet-ext/perf_tether"
+  },
+  {
+    "command": [
+      "make",
+      "-C",
+      "<KERNEL_SRC>",
+      "O=<KBUILD_OUT>",
+      "ARCH=arm64",
+      "LLVM=1",
+      "LLVM_IAS=1",
+      "-j8",
+      "M=<MODULES_SRC>/qcom/opensource/datarmnet-ext/sch",
+      "KERNEL_SRC=<KERNEL_SRC>",
+      "KBUILD_EXTRA_SYMBOLS=<MODULES_SRC>/qcom/opensource/mmrm-driver/Module.symvers <MODULES_SRC>/qcom/opensource/securemsm-kernel/Module.symvers <MODULES_SRC>/qcom/opensource/synx-kernel-v1/Module.symvers <MODULES_SRC>/qcom/opensource/mm-drivers/sync_fence/Module.symvers <MODULES_SRC>/qcom/opensource/mm-drivers/msm_ext_display/Module.symvers <MODULES_SRC>/qcom/opensource/display-drivers/Module.symvers <MODULES_SRC>/qcom/opensource/graphics-kernel/Module.symvers <MODULES_SRC>/qcom/opensource/dsp-kernel/Module.symvers <MODULES_SRC>/qcom/opensource/audio-kernel/Module.symvers <MODULES_SRC>/qcom/opensource/bt-kernel/Module.symvers <MODULES_SRC>/qcom/opensource/camera-kernel/Module.symvers <MODULES_SRC>/qcom/opensource/video-driver/Module.symvers <MODULES_SRC>/qcom/opensource/eva-kernel-v1/Module.symvers <MODULES_SRC>/qcom/opensource/spu-kernel/Module.symvers <MODULES_SRC>/qcom/opensource/wlan/platform/Module.symvers <MODULES_SRC>/qcom/opensource/wlan/qcacld-3.0/Module.symvers <MODULES_SRC>/qcom/opensource/datarmnet-ext/mem/Module.symvers <MODULES_SRC>/qcom/opensource/dataipa/drivers/platform/msm/Module.symvers <MODULES_SRC>/qcom/opensource/datarmnet/core/Module.symvers <MODULES_SRC>/qcom/opensource/datarmnet-ext/aps/Module.symvers <MODULES_SRC>/qcom/opensource/datarmnet-ext/offload/Module.symvers <MODULES_SRC>/qcom/opensource/datarmnet-ext/perf/Module.symvers <MODULES_SRC>/qcom/opensource/datarmnet-ext/perf_tether/Module.symvers",
+      "RMNET_CORE_INC_DIR=<MODULES_SRC>/qcom/opensource/datarmnet/core",
+      "KCFLAGS=-DCONFIG_RMNET_LA_PLATFORM=1",
+      "modules"
+    ],
+    "modules": [
+      "rmnet_sch.ko"
+    ],
+    "path": "qcom/opensource/datarmnet-ext/sch"
+  },
+  {
+    "command": [
+      "make",
+      "-C",
+      "<KERNEL_SRC>",
+      "O=<KBUILD_OUT>",
+      "ARCH=arm64",
+      "LLVM=1",
+      "LLVM_IAS=1",
+      "-j8",
+      "M=<MODULES_SRC>/qcom/opensource/datarmnet-ext/shs",
+      "KERNEL_SRC=<KERNEL_SRC>",
+      "KBUILD_EXTRA_SYMBOLS=<MODULES_SRC>/qcom/opensource/mmrm-driver/Module.symvers <MODULES_SRC>/qcom/opensource/securemsm-kernel/Module.symvers <MODULES_SRC>/qcom/opensource/synx-kernel-v1/Module.symvers <MODULES_SRC>/qcom/opensource/mm-drivers/sync_fence/Module.symvers <MODULES_SRC>/qcom/opensource/mm-drivers/msm_ext_display/Module.symvers <MODULES_SRC>/qcom/opensource/display-drivers/Module.symvers <MODULES_SRC>/qcom/opensource/graphics-kernel/Module.symvers <MODULES_SRC>/qcom/opensource/dsp-kernel/Module.symvers <MODULES_SRC>/qcom/opensource/audio-kernel/Module.symvers <MODULES_SRC>/qcom/opensource/bt-kernel/Module.symvers <MODULES_SRC>/qcom/opensource/camera-kernel/Module.symvers <MODULES_SRC>/qcom/opensource/video-driver/Module.symvers <MODULES_SRC>/qcom/opensource/eva-kernel-v1/Module.symvers <MODULES_SRC>/qcom/opensource/spu-kernel/Module.symvers <MODULES_SRC>/qcom/opensource/wlan/platform/Module.symvers <MODULES_SRC>/qcom/opensource/wlan/qcacld-3.0/Module.symvers <MODULES_SRC>/qcom/opensource/datarmnet-ext/mem/Module.symvers <MODULES_SRC>/qcom/opensource/dataipa/drivers/platform/msm/Module.symvers <MODULES_SRC>/qcom/opensource/datarmnet/core/Module.symvers <MODULES_SRC>/qcom/opensource/datarmnet-ext/aps/Module.symvers <MODULES_SRC>/qcom/opensource/datarmnet-ext/offload/Module.symvers <MODULES_SRC>/qcom/opensource/datarmnet-ext/perf/Module.symvers <MODULES_SRC>/qcom/opensource/datarmnet-ext/perf_tether/Module.symvers <MODULES_SRC>/qcom/opensource/datarmnet-ext/sch/Module.symvers",
+      "RMNET_CORE_INC_DIR=<MODULES_SRC>/qcom/opensource/datarmnet/core",
+      "KCFLAGS=-DCONFIG_RMNET_LA_PLATFORM=1",
+      "modules"
+    ],
+    "modules": [
+      "rmnet_shs.ko"
+    ],
+    "path": "qcom/opensource/datarmnet-ext/shs"
+  },
+  {
+    "command": [
+      "make",
+      "-C",
+      "<KERNEL_SRC>",
+      "O=<KBUILD_OUT>",
+      "ARCH=arm64",
+      "LLVM=1",
+      "LLVM_IAS=1",
+      "-j8",
+      "M=<MODULES_SRC>/qcom/opensource/datarmnet-ext/wlan",
+      "KERNEL_SRC=<KERNEL_SRC>",
+      "KBUILD_EXTRA_SYMBOLS=<MODULES_SRC>/qcom/opensource/mmrm-driver/Module.symvers <MODULES_SRC>/qcom/opensource/securemsm-kernel/Module.symvers <MODULES_SRC>/qcom/opensource/synx-kernel-v1/Module.symvers <MODULES_SRC>/qcom/opensource/mm-drivers/sync_fence/Module.symvers <MODULES_SRC>/qcom/opensource/mm-drivers/msm_ext_display/Module.symvers <MODULES_SRC>/qcom/opensource/display-drivers/Module.symvers <MODULES_SRC>/qcom/opensource/graphics-kernel/Module.symvers <MODULES_SRC>/qcom/opensource/dsp-kernel/Module.symvers <MODULES_SRC>/qcom/opensource/audio-kernel/Module.symvers <MODULES_SRC>/qcom/opensource/bt-kernel/Module.symvers <MODULES_SRC>/qcom/opensource/camera-kernel/Module.symvers <MODULES_SRC>/qcom/opensource/video-driver/Module.symvers <MODULES_SRC>/qcom/opensource/eva-kernel-v1/Module.symvers <MODULES_SRC>/qcom/opensource/spu-kernel/Module.symvers <MODULES_SRC>/qcom/opensource/wlan/platform/Module.symvers <MODULES_SRC>/qcom/opensource/wlan/qcacld-3.0/Module.symvers <MODULES_SRC>/qcom/opensource/datarmnet-ext/mem/Module.symvers <MODULES_SRC>/qcom/opensource/dataipa/drivers/platform/msm/Module.symvers <MODULES_SRC>/qcom/opensource/datarmnet/core/Module.symvers <MODULES_SRC>/qcom/opensource/datarmnet-ext/aps/Module.symvers <MODULES_SRC>/qcom/opensource/datarmnet-ext/offload/Module.symvers <MODULES_SRC>/qcom/opensource/datarmnet-ext/perf/Module.symvers <MODULES_SRC>/qcom/opensource/datarmnet-ext/perf_tether/Module.symvers <MODULES_SRC>/qcom/opensource/datarmnet-ext/sch/Module.symvers <MODULES_SRC>/qcom/opensource/datarmnet-ext/shs/Module.symvers",
+      "RMNET_CORE_INC_DIR=<MODULES_SRC>/qcom/opensource/datarmnet/core",
+      "KCFLAGS=-DCONFIG_RMNET_LA_PLATFORM=1",
+      "modules"
+    ],
+    "modules": [
+      "rmnet_wlan.ko"
+    ],
+    "path": "qcom/opensource/datarmnet-ext/wlan"
+  },
+  {
+    "command": [
+      "make",
+      "-C",
+      "<KERNEL_SRC>",
+      "O=<KBUILD_OUT>",
+      "ARCH=arm64",
+      "LLVM=1",
+      "LLVM_IAS=1",
+      "-j8",
+      "M=../modules/nxp/opensource/driver",
+      "KERNEL_SRC=<KERNEL_SRC>",
+      "KBUILD_EXTRA_SYMBOLS=<MODULES_SRC>/qcom/opensource/mmrm-driver/Module.symvers <MODULES_SRC>/qcom/opensource/securemsm-kernel/Module.symvers <MODULES_SRC>/qcom/opensource/synx-kernel-v1/Module.symvers <MODULES_SRC>/qcom/opensource/mm-drivers/sync_fence/Module.symvers <MODULES_SRC>/qcom/opensource/mm-drivers/msm_ext_display/Module.symvers <MODULES_SRC>/qcom/opensource/display-drivers/Module.symvers <MODULES_SRC>/qcom/opensource/graphics-kernel/Module.symvers <MODULES_SRC>/qcom/opensource/dsp-kernel/Module.symvers <MODULES_SRC>/qcom/opensource/audio-kernel/Module.symvers <MODULES_SRC>/qcom/opensource/bt-kernel/Module.symvers <MODULES_SRC>/qcom/opensource/camera-kernel/Module.symvers <MODULES_SRC>/qcom/opensource/video-driver/Module.symvers <MODULES_SRC>/qcom/opensource/eva-kernel-v1/Module.symvers <MODULES_SRC>/qcom/opensource/spu-kernel/Module.symvers <MODULES_SRC>/qcom/opensource/wlan/platform/Module.symvers <MODULES_SRC>/qcom/opensource/wlan/qcacld-3.0/Module.symvers <MODULES_SRC>/qcom/opensource/datarmnet-ext/mem/Module.symvers <MODULES_SRC>/qcom/opensource/dataipa/drivers/platform/msm/Module.symvers <MODULES_SRC>/qcom/opensource/datarmnet/core/Module.symvers <MODULES_SRC>/qcom/opensource/datarmnet-ext/aps/Module.symvers <MODULES_SRC>/qcom/opensource/datarmnet-ext/offload/Module.symvers <MODULES_SRC>/qcom/opensource/datarmnet-ext/perf/Module.symvers <MODULES_SRC>/qcom/opensource/datarmnet-ext/perf_tether/Module.symvers <MODULES_SRC>/qcom/opensource/datarmnet-ext/sch/Module.symvers <MODULES_SRC>/qcom/opensource/datarmnet-ext/shs/Module.symvers <MODULES_SRC>/qcom/opensource/datarmnet-ext/wlan/Module.symvers",
+      "NFC_ROOT=<MODULES_SRC>/nxp/opensource/driver",
+      "modules"
+    ],
+    "modules": [
+      "nxp-nci.ko"
+    ],
+    "path": "nxp/opensource/driver"
+  },
+  {
+    "command": [
+      "make",
+      "-C",
+      "<KERNEL_SRC>",
+      "O=<KBUILD_OUT>",
+      "ARCH=arm64",
+      "LLVM=1",
+      "LLVM_IAS=1",
+      "-j8",
+      "M=<MODULES_SRC>/qcom/opensource/touch-drivers",
+      "KERNEL_SRC=<KERNEL_SRC>",
+      "KBUILD_EXTRA_SYMBOLS=<MODULES_SRC>/qcom/opensource/mmrm-driver/Module.symvers <MODULES_SRC>/qcom/opensource/securemsm-kernel/Module.symvers <MODULES_SRC>/qcom/opensource/synx-kernel-v1/Module.symvers <MODULES_SRC>/qcom/opensource/mm-drivers/sync_fence/Module.symvers <MODULES_SRC>/qcom/opensource/mm-drivers/msm_ext_display/Module.symvers <MODULES_SRC>/qcom/opensource/display-drivers/Module.symvers <MODULES_SRC>/qcom/opensource/graphics-kernel/Module.symvers <MODULES_SRC>/qcom/opensource/dsp-kernel/Module.symvers <MODULES_SRC>/qcom/opensource/audio-kernel/Module.symvers <MODULES_SRC>/qcom/opensource/bt-kernel/Module.symvers <MODULES_SRC>/qcom/opensource/camera-kernel/Module.symvers <MODULES_SRC>/qcom/opensource/video-driver/Module.symvers <MODULES_SRC>/qcom/opensource/eva-kernel-v1/Module.symvers <MODULES_SRC>/qcom/opensource/spu-kernel/Module.symvers <MODULES_SRC>/qcom/opensource/wlan/platform/Module.symvers <MODULES_SRC>/qcom/opensource/wlan/qcacld-3.0/Module.symvers <MODULES_SRC>/qcom/opensource/datarmnet-ext/mem/Module.symvers <MODULES_SRC>/qcom/opensource/dataipa/drivers/platform/msm/Module.symvers <MODULES_SRC>/qcom/opensource/datarmnet/core/Module.symvers <MODULES_SRC>/qcom/opensource/datarmnet-ext/aps/Module.symvers <MODULES_SRC>/qcom/opensource/datarmnet-ext/offload/Module.symvers <MODULES_SRC>/qcom/opensource/datarmnet-ext/perf/Module.symvers <MODULES_SRC>/qcom/opensource/datarmnet-ext/perf_tether/Module.symvers <MODULES_SRC>/qcom/opensource/datarmnet-ext/sch/Module.symvers <MODULES_SRC>/qcom/opensource/datarmnet-ext/shs/Module.symvers <MODULES_SRC>/qcom/opensource/datarmnet-ext/wlan/Module.symvers <MODULES_SRC>/nxp/opensource/driver/Module.symvers",
+      "TOUCH_ROOT=<MODULES_SRC>/qcom/opensource/touch-drivers",
+      "CONFIG_MSM_TOUCH=m",
+      "CONFIG_QTS_ENABLE=y",
+      "CONFIG_TOUCHSCREEN_GOODIX_BRL=y",
+      "KCFLAGS=-I<KERNEL_SRC>/drivers/input/touchscreen/xiaomi",
+      "modules"
+    ],
+    "modules": [
+      "goodix_ts.ko",
+      "qts.ko"
+    ],
+    "path": "qcom/opensource/touch-drivers"
+  }
+]

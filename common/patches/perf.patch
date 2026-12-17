@@ -1,0 +1,27 @@
+diff --git a/drivers/perf/Kconfig b/drivers/perf/Kconfig
+index 638321fc9800ca2edacf06dcf3bf8003653d8e80..830a81aac66e22435f5237ee0d4b116cb2d8e060 100644
+--- a/drivers/perf/Kconfig
++++ b/drivers/perf/Kconfig
+@@ -312,3 +312,12 @@ config MARVELL_PEM_PMU
+ 	  on Marvell platform.
+ 
+ endmenu
++
++config QCOM_LLCC_PMU
++	tristate "Qualcomm Technologies LLCC PMU"
++	depends on ARCH_QCOM && ARM64
++	help
++	   Provides support for the LLCC performance monitor unit (PMU) in
++	   Qualcomm Technologies processors.
++	   Adds the LLCC PMU into the perf events subsystem for monitoring
++	   LLCC miss events.
+diff --git a/drivers/perf/Makefile b/drivers/perf/Makefile
+index ea52711a87e326da4facba8d24d8e0dc8ee920b9..78e5346039343cd2db8cd9257224ad484e4585ae 100644
+--- a/drivers/perf/Makefile
++++ b/drivers/perf/Makefile
+@@ -35,3 +35,5 @@ obj-$(CONFIG_DWC_PCIE_PMU) += dwc_pcie_pmu.o
+ obj-$(CONFIG_ARM_CORESIGHT_PMU_ARCH_SYSTEM_PMU) += arm_cspmu/
+ obj-$(CONFIG_MESON_DDR_PMU) += amlogic/
+ obj-$(CONFIG_CXL_PMU) += cxl_pmu.o
++
++obj-$(CONFIG_QCOM_LLCC_PMU) += qcom_llcc_pmu.o

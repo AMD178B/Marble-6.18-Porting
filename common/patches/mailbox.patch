@@ -1,0 +1,486 @@
+diff --git a/drivers/mailbox/Makefile b/drivers/mailbox/Makefile
+index 81820a4f55285580dcc4acdc713a50d94d6f16c0..4a0e3945b2df330fbce7c69c7f58c4bbbfeff0e4 100644
+--- a/drivers/mailbox/Makefile
++++ b/drivers/mailbox/Makefile
+@@ -82,3 +82,4 @@ obj-$(CONFIG_CIX_MBOX)	+= cix-mailbox.o
+ obj-$(CONFIG_BCM74110_MAILBOX)	+= bcm74110-mailbox.o
+ 
+ obj-$(CONFIG_RISCV_SBI_MPXY_MBOX)	+= riscv-sbi-mpxy-mbox.o
++obj-$(CONFIG_MSM_QMP) += msm_qmp.o
+diff --git a/drivers/mailbox/msm_qmp.c b/drivers/mailbox/msm_qmp.c
+index 1519673c590078fbcc027ac87d25693a013cb925..ba05f2f7b2455a16241332241179254624dcf913 100644
+--- a/drivers/mailbox/msm_qmp.c
++++ b/drivers/mailbox/msm_qmp.c
+@@ -20,6 +20,7 @@
+ #include <linux/ipc_logging.h>
+ #include <linux/soc/qcom/smem.h>
+ #include <linux/soc/qcom/qcom_aoss.h>
++#include <linux/of_platform.h>
+ 
+ #define QMP_MAGIC	0x4d41494c	/* MAIL */
+ #define QMP_VERSION	0x1
+@@ -157,8 +158,7 @@ struct qmp_mbox {
+ 	u32 mcore_mbox_offset;
+ 	u32 mcore_mbox_size;
+ 	struct qmp_pkt rx_pkt;
+-	struct qmp_pkt tx_pkt;
+-	struct work_struct tx_work;
++	u32 rx_capacity;
+ 
+ 	struct qmp_core_version version;
+ 	enum qmp_local_state local_state;
+@@ -196,14 +196,14 @@ struct qmp_device {
+ 	void __iomem *rx_reset_reg;
+ 
+ 	u32 irq_mask;
+-	u32 rx_irq_line;
++	int rx_irq_line;
++	bool wake_enabled;
+ 	u32 tx_irq_count;
+ 	u32 rx_irq_count;
+ 
+ 	struct mbox_client mbox_client;
+ 	struct mbox_chan *mbox_chan;
+ 
+-	struct qmp *qmp;
+ 
+ 	void *ilc;
+ };
+@@ -482,8 +482,8 @@ static void qmp_recv_data(struct qmp_mbox *mbox, u32 mbox_of)
+ 	pkt = &mbox->rx_pkt;
+ 	pkt->size = ioread32(addr);
+ 
+-	read_size = (pkt->size + 0x3) & ~0x3;
+-	if (read_size > mbox->mcore_mbox_size)
++	read_size = ALIGN((size_t)pkt->size, 4);
++	if (!pkt->data || read_size + sizeof(pkt->size) > mbox->rx_capacity)
+ 		QMP_ERR(mbox->mdev->ilc, "Invalid mailbox packet\n");
+ 	else {
+ 		memcpy32_fromio(pkt->data, addr + sizeof(pkt->size), read_size);
+@@ -557,6 +557,7 @@ static void __qmp_rx_worker(struct qmp_mbox *mbox)
+ 		}
+ 		init_mcore_state(mbox);
+ 		mbox->local_state = LINK_NEGOTIATION;
++		mbox->rx_capacity = desc.ucore.mailbox_size;
+ 		mbox->rx_pkt.data = devm_kzalloc(mdev->dev,
+ 						 desc.ucore.mailbox_size,
+ 						 GFP_KERNEL);
+@@ -686,14 +687,13 @@ static struct mbox_chan *qmp_mbox_of_xlate(struct mbox_controller *mbox,
+ 	struct qmp_mbox *dev = container_of(mbox, struct qmp_mbox, ctrl);
+ 	struct mbox_chan *chan;
+ 
++	guard(mutex)(&dev->state_lock);
+ 	if (dev->num_assigned >= mbox->num_chans || !dev->ctrl.chans) {
+ 		pr_err("%s: QMP out of channels\n", __func__);
+ 		return ERR_PTR(-ENOMEM);
+ 	}
+ 
+-	mutex_lock(&dev->state_lock);
+ 	chan = &dev->ctrl.chans[dev->num_assigned++];
+-	mutex_unlock(&dev->state_lock);
+ 
+ 	return chan;
+ }
+@@ -719,10 +719,14 @@ static u32 get_mbox_num_chans(struct device_node *node)
+ 		for (j = 0; j < i; j++) {
+ 			ret = of_parse_phandle_with_args(np, "mboxes",
+ 							"#mbox-cells", j, &p);
+-			if (!ret && p.np == node) {
++			if (ret)
++				continue;
++			if (p.np == node) {
++				of_node_put(p.np);
+ 				num_chans++;
+ 				break;
+ 			}
++			of_node_put(p.np);
+ 		}
+ 	}
+ 	if (num_chans)
+@@ -757,63 +761,6 @@ static struct mbox_chan_ops qmp_mbox_ops = {
+ 	.last_tx_done = qmp_last_tx_done,
+ };
+ 
+-static int qmp_shim_startup(struct mbox_chan *chan)
+-{
+-	struct qmp_mbox *mbox = chan->con_priv;
+-
+-	if (!mbox || !mbox->mdev)
+-		return -EINVAL;
+-
+-	if (!mbox->mdev->qmp)
+-		return -EAGAIN;
+-
+-	return 0;
+-}
+-
+-static void qmp_shim_shutdown(struct mbox_chan *chan) { }
+-
+-static void qmp_shim_worker(struct work_struct *work)
+-{
+-	struct qmp_mbox *mbox = container_of(work, struct qmp_mbox, tx_work);
+-	struct qmp_pkt *pkt = &mbox->tx_pkt;
+-	int rc;
+-
+-	rc = qmp_send(mbox->mdev->qmp, pkt->data, pkt->size);
+-	mbox_chan_txdone(&mbox->ctrl.chans[mbox->idx_in_flight], rc);
+-}
+-
+-static int qmp_shim_send_data(struct mbox_chan *chan, void *data)
+-{
+-	struct qmp_mbox *mbox = chan->con_priv;
+-	struct qmp_pkt *pkt = (struct qmp_pkt *)data;
+-	int i;
+-
+-	if (!mbox || !mbox->mdev || !data)
+-		return -EINVAL;
+-
+-	if (pkt->size > SZ_4K)
+-		return -EINVAL;
+-
+-	for (i = 0; i < mbox->ctrl.num_chans; i++) {
+-		if (chan == &mbox->ctrl.chans[i]) {
+-			mbox->idx_in_flight = i;
+-			break;
+-		}
+-	}
+-
+-	mbox->tx_pkt.size = pkt->size;
+-	memcpy(mbox->tx_pkt.data, pkt->data, pkt->size);
+-	schedule_work(&mbox->tx_work);
+-	return 0;
+-}
+-
+-static struct mbox_chan_ops qmp_mbox_shim_ops = {
+-	.startup = qmp_shim_startup,
+-	.shutdown = qmp_shim_shutdown,
+-	.send_data = qmp_shim_send_data,
+-	.last_tx_done = qmp_last_tx_done,
+-};
+-
+ /**
+  * qmp_mbox_init() - Parse the device tree for qmp mailbox and init structure
+  *
+@@ -873,12 +820,6 @@ static int qmp_mbox_init(struct device_node *n, struct qmp_device *mdev)
+ 	mbox->ctrl.txdone_poll = false;
+ 	mbox->ctrl.of_xlate = qmp_mbox_of_xlate;
+ 
+-	rc = mbox_controller_register(&mbox->ctrl);
+-	if (rc) {
+-		pr_err("%s: failed to register mbox controller %d\n", __func__,
+-				rc);
+-		return rc;
+-	}
+ 	spin_lock_init(&mbox->tx_lock);
+ 	mutex_init(&mbox->state_lock);
+ 	mbox->local_state = LINK_DISCONNECTED;
+@@ -888,6 +829,12 @@ static int qmp_mbox_init(struct device_node *n, struct qmp_device *mdev)
+ 	mbox->num_assigned = 0;
+ 	INIT_DELAYED_WORK(&mbox->dwork, qmp_notify_timeout);
+ 
++	rc = mbox_controller_register(&mbox->ctrl);
++	if (rc) {
++		pr_err("%s: failed to register mbox controller %d\n", __func__,
++				rc);
++		return rc;
++	}
+ 	mdev_add_mbox(mdev, mbox);
+ 	return 0;
+ }
+@@ -921,67 +868,6 @@ static int qmp_parse_ipc(struct platform_device *pdev)
+ 	return 0;
+ }
+ 
+-static int qmp_shim_init(struct platform_device *pdev, struct qmp_device *mdev)
+-{
+-	struct mbox_chan *chans;
+-	struct qmp_mbox *mbox;
+-	u32 num_chans;
+-	int rc;
+-	int i;
+-
+-	mdev->qmp = qmp_get(&pdev->dev);
+-	if (IS_ERR(mdev->qmp))
+-		return PTR_ERR(mdev->qmp);
+-
+-	mdev->name = of_get_property(pdev->dev.of_node, "label", NULL);
+-	if (!mdev->name) {
+-		pr_err("%s: missing label\n", __func__);
+-		return -ENODEV;
+-	}
+-	INIT_LIST_HEAD(&mdev->mboxes);
+-	mdev->dev = &pdev->dev;
+-
+-	mbox = devm_kzalloc(mdev->dev, sizeof(*mbox), GFP_KERNEL);
+-	if (!mbox)
+-		return -ENOMEM;
+-
+-	mbox->tx_pkt.data = devm_kzalloc(mdev->dev, SZ_4K, GFP_KERNEL);
+-	if (!mbox->tx_pkt.data)
+-		return -ENOMEM;
+-
+-	num_chans = get_mbox_num_chans(pdev->dev.of_node);
+-	mbox->rx_disabled = (num_chans > 1) ? true : false;
+-	chans = devm_kzalloc(mdev->dev, sizeof(*chans) * num_chans, GFP_KERNEL);
+-	if (!chans)
+-		return -ENOMEM;
+-
+-	for (i = 0; i < num_chans; i++)
+-		chans[i].con_priv = mbox;
+-
+-	mbox->ctrl.dev = mdev->dev;
+-	mbox->ctrl.ops = &qmp_mbox_shim_ops;
+-	mbox->ctrl.chans = chans;
+-	mbox->ctrl.num_chans = num_chans;
+-	mbox->ctrl.txdone_irq = true;
+-	mbox->ctrl.txdone_poll = false;
+-	mbox->ctrl.of_xlate = qmp_mbox_of_xlate;
+-
+-	mutex_init(&mbox->state_lock);
+-	mbox->num_assigned = 0;
+-	mbox->mdev = mdev;
+-	INIT_WORK(&mbox->tx_work, qmp_shim_worker);
+-
+-	rc = mbox_controller_register(&mbox->ctrl);
+-	if (rc) {
+-		pr_err("%s: failed to register mbox ctrl %d\n", __func__, rc);
+-		return rc;
+-	}
+-	mdev_add_mbox(mdev, mbox);
+-	mdev->ilc = ipc_log_context_create(QMP_IPC_LOG_PAGE_CNT, mdev->name, 0);
+-
+-	return 0;
+-}
+-
+ static int qmp_smem_init(struct qmp_device *mdev, struct device_node *node)
+ {
+ 	void __iomem *buf;
+@@ -997,7 +883,7 @@ static int qmp_smem_init(struct qmp_device *mdev, struct device_node *node)
+ 
+ 	buf = qcom_smem_get(remote_pid, QMP_SMEM_ID, &size);
+ 	if (IS_ERR_OR_NULL(buf))
+-		return PTR_ERR(buf);
++		return buf ? PTR_ERR(buf) : -ENODEV;
+ 
+ 	mdev->msgram = buf;
+ 
+@@ -1053,28 +939,142 @@ static int qmp_edge_init(struct platform_device *pdev)
+ 			return rc;
+ 	}
+ 
+-	mdev->rx_irq_line = irq_of_parse_and_map(node, 0);
+-	if (!mdev->rx_irq_line) {
+-		pr_err("%s: missing interrupts\n", __func__);
+-		return -ENODEV;
++	mdev->rx_irq_line = platform_get_irq(pdev, 0);
++	if (mdev->rx_irq_line < 0) {
++		if (mdev->mbox_chan)
++			mbox_free_channel(mdev->mbox_chan);
++		return mdev->rx_irq_line;
+ 	}
+-
+ 	return 0;
+ }
+ 
+-static int qmp_mbox_remove(struct platform_device *pdev)
++static void qmp_mbox_cleanup(struct qmp_device *mdev)
+ {
+-	struct qmp_device *mdev = platform_get_drvdata(pdev);
+-	struct qmp_mbox *mbox = NULL;
+-
+-	disable_irq(mdev->rx_irq_line);
++	struct qmp_mbox *mbox;
+ 
+ 	list_for_each_entry(mbox, &mdev->mboxes, list) {
++		cancel_delayed_work_sync(&mbox->dwork);
+ 		mbox_controller_unregister(&mbox->ctrl);
+ 	}
++	if (mdev->mbox_chan)
++		mbox_free_channel(mdev->mbox_chan);
++	if (mdev->ilc)
++		ipc_log_context_destroy(mdev->ilc);
++}
++
++/* The AOP edge carries text packets over the existing AOSS transport. */
++struct qmp_shim_chan {
++	struct work_struct work;
++	struct mbox_chan *chan;
++	struct qmp *qmp;
++	char msg[64];
++};
++
++static void qmp_shim_worker(struct work_struct *work)
++{
++	struct qmp_shim_chan *tx = container_of(work, struct qmp_shim_chan, work);
++	int ret;
++
++	ret = qmp_send(tx->qmp, "%s", tx->msg);
++	mbox_chan_txdone(tx->chan, ret);
++}
++
++static int qmp_shim_send(struct mbox_chan *chan, void *data)
++{
++	struct qmp_shim_chan *tx = chan->con_priv;
++	struct qmp_pkt *pkt = data;
++	size_t len;
++
++	if (!pkt || !pkt->data || !pkt->size)
++		return -EINVAL;
++	len = strnlen(pkt->data, min_t(size_t, pkt->size, sizeof(tx->msg)));
++	if (len == sizeof(tx->msg))
++		return -EMSGSIZE;
++
++	/* Mailbox submission holds a spinlock. AOSS waits for an ACK. */
++	memcpy(tx->msg, pkt->data, len);
++	tx->msg[len] = '\0';
++	schedule_work(&tx->work);
+ 	return 0;
+ }
+ 
++static void qmp_shim_shutdown(struct mbox_chan *chan)
++{
++	struct qmp_shim_chan *tx = chan->con_priv;
++
++	cancel_work_sync(&tx->work);
++}
++
++static const struct mbox_chan_ops qmp_shim_ops = {
++	.send_data = qmp_shim_send,
++	.shutdown = qmp_shim_shutdown,
++};
++
++static struct mbox_chan *qmp_shim_xlate(struct mbox_controller *ctrl,
++					const struct of_phandle_args *sp)
++{
++	unsigned int i;
++
++	for (i = 0; i < ctrl->num_chans; i++)
++		if (!ctrl->chans[i].cl)
++			return &ctrl->chans[i];
++	return ERR_PTR(-EBUSY);
++}
++
++static void qmp_shim_put(void *data)
++{
++	qmp_put(data);
++}
++
++static int qmp_shim_init(struct device *dev)
++{
++	unsigned int i, count = get_mbox_num_chans(dev->of_node);
++	struct mbox_controller *ctrl;
++	struct qmp_shim_chan *tx;
++	struct qmp *qmp;
++	int ret;
++
++	qmp = qmp_get(dev);
++	if (IS_ERR(qmp))
++		return PTR_ERR(qmp);
++	ret = devm_add_action_or_reset(dev, qmp_shim_put, qmp);
++	if (ret)
++		return ret;
++
++	ctrl = devm_kzalloc(dev, sizeof(*ctrl), GFP_KERNEL);
++	if (!ctrl)
++		return -ENOMEM;
++	ctrl->chans = devm_kcalloc(dev, count, sizeof(*ctrl->chans), GFP_KERNEL);
++	tx = devm_kcalloc(dev, count, sizeof(*tx), GFP_KERNEL);
++	if (!ctrl->chans || !tx)
++		return -ENOMEM;
++
++	for (i = 0; i < count; i++) {
++		tx[i].qmp = qmp;
++		tx[i].chan = &ctrl->chans[i];
++		ctrl->chans[i].con_priv = &tx[i];
++		INIT_WORK(&tx[i].work, qmp_shim_worker);
++	}
++	ctrl->dev = dev;
++	ctrl->num_chans = count;
++	ctrl->ops = &qmp_shim_ops;
++	ctrl->txdone_irq = true;
++	ctrl->of_xlate = qmp_shim_xlate;
++	return devm_mbox_controller_register(dev, ctrl);
++}
++
++static void qmp_mbox_remove(struct platform_device *pdev)
++{
++	struct qmp_device *mdev = platform_get_drvdata(pdev);
++
++	if (!mdev)
++		return;
++	if (mdev->wake_enabled)
++		disable_irq_wake(mdev->rx_irq_line);
++	devm_free_irq(&pdev->dev, mdev->rx_irq_line, mdev);
++	qmp_mbox_cleanup(mdev);
++}
++
+ static int qmp_mbox_probe(struct platform_device *pdev)
+ {
+ 	struct device_node *edge_node = pdev->dev.of_node;
+@@ -1082,35 +1082,45 @@ static int qmp_mbox_probe(struct platform_device *pdev)
+ 	struct qmp_mbox *mbox;
+ 	int ret = 0;
+ 
++	if (IS_REACHABLE(CONFIG_QCOM_AOSS_QMP) &&
++	    of_machine_is_compatible("qcom,ukee") &&
++	    of_property_match_string(edge_node, "label", "aop") >= 0 &&
++	    of_property_present(edge_node, "qcom,qmp"))
++		return qmp_shim_init(&pdev->dev);
++
+ 	mdev = devm_kzalloc(&pdev->dev, sizeof(*mdev), GFP_KERNEL);
+ 	if (!mdev)
+ 		return -ENOMEM;
+ 	platform_set_drvdata(pdev, mdev);
+ 
+-	if (of_parse_phandle(edge_node, "qcom,qmp", 0))
+-		return qmp_shim_init(pdev, mdev);
++	/* Only the TME shared-memory edge belongs to this transport. */
++	if (of_property_match_string(edge_node, "label", "tme") < 0)
++		return -ENODEV;
+ 
+ 	ret = qmp_edge_init(pdev);
+ 	if (ret)
+ 		return ret;
+ 
+ 	ret = qmp_mbox_init(edge_node, mdev);
+-	if (ret)
++	if (ret) {
++		qmp_mbox_cleanup(mdev);
+ 		return ret;
++	}
+ 
+ 	mdev->ilc = ipc_log_context_create(QMP_IPC_LOG_PAGE_CNT, mdev->name, 0);
+ 
+ 	ret = devm_request_threaded_irq(&pdev->dev, mdev->rx_irq_line,
+ 					qmp_irq_handler, qmp_thread_irq_handler,
+ 					IRQF_TRIGGER_RISING,
+-					edge_node->name, (void *)mdev);
++					edge_node->name, mdev);
+ 	if (ret < 0) {
+-		qmp_mbox_remove(pdev);
+ 		QMP_ERR(mdev->ilc, "request threaded irq on %d failed: %d\n",
+ 			mdev->rx_irq_line, ret);
++		qmp_mbox_cleanup(mdev);
+ 		return ret;
+ 	}
+ 	ret = enable_irq_wake(mdev->rx_irq_line);
++	mdev->wake_enabled = !ret;
+ 	if (ret < 0)
+ 		QMP_ERR(mdev->ilc, "enable_irq_wake on %d failed: %d\n",
+ 			mdev->rx_irq_line, ret);
+@@ -1133,6 +1143,7 @@ static const struct of_device_id qmp_mbox_dt_match[] = {
+ static struct platform_driver qmp_mbox_driver = {
+ 	.driver = {
+ 		.name = "qmp_mbox",
++		.suppress_bind_attrs = true,
+ 		.of_match_table = qmp_mbox_dt_match,
+ 	},
+ 	.probe = qmp_mbox_probe,
+@@ -1140,5 +1151,6 @@ static struct platform_driver qmp_mbox_driver = {
+ };
+ module_platform_driver(qmp_mbox_driver);
+ 
+-MODULE_DESCRIPTION("MSM QTI Mailbox Protocol");
++MODULE_SOFTDEP("pre: qcom_ipcc smem");
++MODULE_DESCRIPTION("Waipio TME QTI Mailbox Protocol");
+ MODULE_LICENSE("GPL");

@@ -1,0 +1,107 @@
+diff --git a/drivers/devfreq/Kconfig b/drivers/devfreq/Kconfig
+index c999c4a1e56756920633059fd4cbe3b885abf26b..b009aa3502ca26ba0215327264f134ee39dd40d0 100644
+--- a/drivers/devfreq/Kconfig
++++ b/drivers/devfreq/Kconfig
+@@ -164,3 +164,20 @@ config ARM_SUN8I_A33_MBUS_DEVFREQ
+ source "drivers/devfreq/event/Kconfig"
+ 
+ endif # PM_DEVFREQ
++
++config DEVFREQ_GOV_QCOM_ADRENO_TZ
++	tristate "Qualcomm Technologies, Inc. GPU frequency governor"
++	help
++	  GPU frequency governor for the Adreno GPU. Sets the frequency
++	  using an "on demand" algorithm in conjunction with other
++	  components on Adreno platforms. This is not useful for non-Adreno
++	  devices.
++
++config DEVFREQ_GOV_QCOM_GPUBW_MON
++	tristate "Qualcomm Technologies, Inc. GPU bandwidth governor"
++	depends on DEVFREQ_GOV_QCOM_ADRENO_TZ
++	help
++	  This governor works together with the Adreno GPU governor to
++	  select bus frequency votes using an "on-demand" algorithm.
++	  This governor will not be useful for non-Adreno based
++	  targets.
+diff --git a/drivers/devfreq/Makefile b/drivers/devfreq/Makefile
+index 404179d79a9db9d784cb34ab1b948b58e5b1015a..d2d1ead3a914422f05943aac61c7f1b0d70f2aaf 100644
+--- a/drivers/devfreq/Makefile
++++ b/drivers/devfreq/Makefile
+@@ -19,3 +19,7 @@ obj-$(CONFIG_ARM_TEGRA_DEVFREQ)		+= tegra30-devfreq.o
+ 
+ # DEVFREQ Event Drivers
+ obj-$(CONFIG_PM_DEVFREQ_EVENT)		+= event/
++
++obj-$(CONFIG_DEVFREQ_GOV_QCOM_ADRENO_TZ)	+= governor_msm_adreno_tz.o
++
++obj-$(CONFIG_DEVFREQ_GOV_QCOM_GPUBW_MON)	+= governor_gpubw_mon.o
+diff --git a/drivers/devfreq/governor_gpubw_mon.c b/drivers/devfreq/governor_gpubw_mon.c
+index e6c1250859982ba103508298b2005c3c7522f3d1..866c6f54ea401656f68e129b6b299154d3a0dec0 100644
+--- a/drivers/devfreq/governor_gpubw_mon.c
++++ b/drivers/devfreq/governor_gpubw_mon.c
+@@ -325,13 +325,13 @@ static struct devfreq_governor devfreq_gpubw = {
+ 	.flags = DEVFREQ_GOV_FLAG_IMMUTABLE,
+ };
+ 
+-int devfreq_gpubw_init(void)
++static int devfreq_gpubw_init(void)
+ {
+ 	return devfreq_add_governor(&devfreq_gpubw);
+ }
+ subsys_initcall(devfreq_gpubw_init);
+ 
+-void devfreq_gpubw_exit(void)
++static void devfreq_gpubw_exit(void)
+ {
+ 	int ret;
+ 
+diff --git a/drivers/devfreq/governor_msm_adreno_tz.c b/drivers/devfreq/governor_msm_adreno_tz.c
+index 0c2136ceaa22fd3daba54e3fd9ef6784721ecac0..81c88d84b5c0679c702e9d36598b0c8f9e8ed955 100644
+--- a/drivers/devfreq/governor_msm_adreno_tz.c
++++ b/drivers/devfreq/governor_msm_adreno_tz.c
+@@ -1,4 +1,5 @@
+ // SPDX-License-Identifier: GPL-2.0-only
++#include <linux/of.h>
+ /*
+  * Copyright (c) 2010-2021, The Linux Foundation. All rights reserved.
+  * Copyright (c) 2022-2023 Qualcomm Innovation Center, Inc. All rights reserved.
+@@ -61,7 +62,7 @@ static unsigned long acc_total, acc_relative_busy;
+ /*
+  * Returns GPU suspend time in millisecond.
+  */
+-u64 suspend_time_ms(void)
++static u64 suspend_time_ms(void)
+ {
+ 	u64 suspend_sampling_time;
+ 	u64 time_diff = 0;
+@@ -161,7 +162,7 @@ static const struct device_attribute *adreno_tz_attr_list[] = {
+ 		NULL
+ };
+ 
+-void compute_work_load(struct devfreq_dev_status *stats,
++static void compute_work_load(struct devfreq_dev_status *stats,
+ 		struct devfreq_msm_adreno_tz_data *priv,
+ 		struct devfreq *devfreq)
+ {
+@@ -568,13 +569,13 @@ int msm_adreno_tz_reinit(struct devfreq *devfreq)
+ }
+ EXPORT_SYMBOL_GPL(msm_adreno_tz_reinit);
+ 
+-int msm_adreno_tz_init(void)
++static int msm_adreno_tz_init(void)
+ {
+ 	return devfreq_add_governor(&msm_adreno_tz);
+ }
+ subsys_initcall(msm_adreno_tz_init);
+ 
+-void msm_adreno_tz_exit(void)
++static void msm_adreno_tz_exit(void)
+ {
+ 	int ret = devfreq_remove_governor(&msm_adreno_tz);
+ 
+@@ -584,3 +585,5 @@ void msm_adreno_tz_exit(void)
+ module_exit(msm_adreno_tz_exit);
+ 
+ MODULE_LICENSE("GPL");
++
++MODULE_DESCRIPTION("governor msm adreno tz for Qualcomm Waipio");

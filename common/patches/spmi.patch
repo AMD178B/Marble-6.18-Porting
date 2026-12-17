@@ -1,0 +1,226 @@
+diff --git a/drivers/spmi/Kconfig b/drivers/spmi/Kconfig
+index a80cf4047b86e38d22d3750b30deacbb00e7059d..58fde50eba3e0f9f533e8ce063ff1cd849a71598 100644
+--- a/drivers/spmi/Kconfig
++++ b/drivers/spmi/Kconfig
+@@ -55,3 +55,13 @@ config SPMI_MTK_PMIF
+ 	  other devices that have the SPMI interface.
+ 
+ endif
++
++config SPMI_MSM_PMIC_ARB_DEBUG
++	tristate "QTI SPMI Debug Controller (PMIC Arbiter)"
++	depends on ARCH_QCOM || COMPILE_TEST
++	depends on HAS_IOMEM
++	help
++	  If you say yes to this option, support will be included for the
++	  built-in SPMI PMIC Arbiter debug interface on Qualcomm Technologies,
++	  Inc. (QTI) MSM family processors.  This feature is available on chips
++	  with PMIC arbiter version 5 and above.
+diff --git a/drivers/spmi/Makefile b/drivers/spmi/Makefile
+index 38ac635645ba65aa46cb5e8a50072ed9771e229b..f69d864c6032a7e4bee3dbcdd8582b7fb8d8c1a9 100644
+--- a/drivers/spmi/Makefile
++++ b/drivers/spmi/Makefile
+@@ -8,3 +8,5 @@ obj-$(CONFIG_SPMI_APPLE)	+= spmi-apple-controller.o
+ obj-$(CONFIG_SPMI_HISI3670)	+= hisi-spmi-controller.o
+ obj-$(CONFIG_SPMI_MSM_PMIC_ARB)	+= spmi-pmic-arb.o
+ obj-$(CONFIG_SPMI_MTK_PMIF)	+= spmi-mtk-pmif.o
++
++obj-$(CONFIG_SPMI_MSM_PMIC_ARB_DEBUG)	+= spmi-pmic-arb-debug.o
+diff --git a/drivers/spmi/spmi-pmic-arb-debug.c b/drivers/spmi/spmi-pmic-arb-debug.c
+index c83299c5d86f57ecbd0d23fd5316b2b813ee7006..267d962460bb87b5aa0a2f7d81a186bb77c291a5 100644
+--- a/drivers/spmi/spmi-pmic-arb-debug.c
++++ b/drivers/spmi/spmi-pmic-arb-debug.c
+@@ -341,14 +341,12 @@ err_put_ctrl:
+ 	return rc;
+ }
+ 
+-static int spmi_pmic_arb_debug_remove(struct platform_device *pdev)
++static void spmi_pmic_arb_debug_remove(struct platform_device *pdev)
+ {
+ 	struct spmi_controller *ctrl = platform_get_drvdata(pdev);
+ 
+ 	spmi_controller_remove(ctrl);
+ 	spmi_controller_put(ctrl);
+-
+-	return 0;
+ }
+ 
+ static const struct of_device_id spmi_pmic_arb_debug_match_table[] = {
+@@ -370,3 +368,5 @@ module_platform_driver(spmi_pmic_arb_debug_driver);
+ 
+ MODULE_LICENSE("GPL");
+ MODULE_ALIAS("platform:spmi_pmic_arb_debug");
++
++MODULE_DESCRIPTION("spmi pmic arb debug for Qualcomm Waipio");
+diff --git a/drivers/spmi/spmi-pmic-arb.c b/drivers/spmi/spmi-pmic-arb.c
+index 91581974ef84ea49f2b9c64846634ee2da8df2bb..0ff5ec4b653086c3869ca83965e360a5ccdb4935 100644
+--- a/drivers/spmi/spmi-pmic-arb.c
++++ b/drivers/spmi/spmi-pmic-arb.c
+@@ -18,6 +18,8 @@
+ #include <linux/platform_device.h>
+ #include <linux/slab.h>
+ #include <linux/spmi.h>
++#include <linux/of_platform.h>
++#include <linux/soc/qcom/spmi-pmic-arb.h>
+ 
+ /* PMIC Arbiter configuration registers */
+ #define PMIC_ARB_VERSION		0x0000
+@@ -1120,15 +1122,43 @@ static u16 pmic_arb_find_apid(struct spmi_pmic_arb_bus *bus, u16 ppid)
+ 	return apid;
+ }
+ 
++/* Waipio describes the two buses as separate arbiter devices. */
++static bool pmic_arb_has_split_buses(struct platform_device *pdev)
++{
++	struct device_node *np = pdev->dev.of_node;
++
++	return IS_ENABLED(CONFIG_ARCH_WAIPIO) &&
++	       of_device_is_compatible(np, "qcom,spmi-pmic-arb") &&
++	       of_property_present(np, "qcom,bus-id");
++}
++
++static void __iomem *pmic_arb_map_window(struct platform_device *pdev,
++					 const char *name)
++{
++	struct resource *res;
++	void __iomem *base;
++
++	if (!pmic_arb_has_split_buses(pdev))
++		return devm_platform_ioremap_resource_byname(pdev, name);
++
++	/* Only the observer and channel banks are shared in addition to core. */
++	res = platform_get_resource_byname(pdev, IORESOURCE_MEM, name);
++	if (!res || !resource_size(res))
++		return IOMEM_ERR_PTR(-EINVAL);
++
++	base = devm_ioremap(&pdev->dev, res->start, resource_size(res));
++	return base ?: IOMEM_ERR_PTR(-ENOMEM);
++}
++
+ static int pmic_arb_get_obsrvr_chnls_v2(struct platform_device *pdev)
+ {
+ 	struct spmi_pmic_arb *pmic_arb = platform_get_drvdata(pdev);
+ 
+-	pmic_arb->rd_base = devm_platform_ioremap_resource_byname(pdev, "obsrvr");
++	pmic_arb->rd_base = pmic_arb_map_window(pdev, "obsrvr");
+ 	if (IS_ERR(pmic_arb->rd_base))
+ 		return PTR_ERR(pmic_arb->rd_base);
+ 
+-	pmic_arb->wr_base = devm_platform_ioremap_resource_byname(pdev, "chnls");
++	pmic_arb->wr_base = pmic_arb_map_window(pdev, "chnls");
+ 	if (IS_ERR(pmic_arb->wr_base))
+ 		return PTR_ERR(pmic_arb->wr_base);
+ 
+@@ -1654,6 +1684,60 @@ static const struct pmic_arb_ver_ops pmic_arb_v7 = {
+ 	.apid_owner		= pmic_arb_apid_owner_v7,
+ };
+ 
++/* SDE needs the physical write window of the matching Waipio PMIC bus. */
++int spmi_pmic_arb_map_address(const struct device *dev, u32 address,
++			      struct resource *out)
++{
++	struct device_node *node;
++	struct platform_device *pdev;
++	struct spmi_pmic_arb *arb;
++	struct resource *channels;
++	resource_size_t span;
++	int i, offset, ret = -EPROBE_DEFER;
++
++	if (!dev || !dev->of_node || !out || address > 0xfffff)
++		return -EINVAL;
++	node = of_parse_phandle(dev->of_node, "qcom,pmic-arb", 0);
++	if (!node)
++		return -ENODEV;
++	pdev = of_find_device_by_node(node);
++	of_node_put(node);
++	if (!pdev)
++		return -EPROBE_DEFER;
++
++	device_lock(&pdev->dev);
++	arb = platform_get_drvdata(pdev);
++	if (!arb || !arb->buses_available)
++		goto done;
++	channels = platform_get_resource_byname(pdev, IORESOURCE_MEM, "chnls");
++	ret = -EOPNOTSUPP;
++	if (!channels || (arb->ver_ops != &pmic_arb_v5 && arb->ver_ops != &pmic_arb_v7))
++		goto done;
++	span = arb->ver_ops == &pmic_arb_v7 ? SZ_4K : SZ_64K;
++	for (i = 0; i < arb->buses_available; i++) {
++		offset = arb->ver_ops->offset(arb->buses[i], address >> 16,
++					      address & 0xffff, PMIC_ARB_CHANNEL_RW);
++		if (offset < 0) {
++			ret = offset;
++			if (ret == -EPERM)
++				break;
++			continue;
++		}
++		if (offset + span > resource_size(channels)) {
++			ret = -ERANGE;
++			break;
++		}
++		*out = (struct resource)DEFINE_RES_MEM(channels->start + offset, span);
++		ret = 0;
++		break;
++	}
++done:
++	device_unlock(&pdev->dev);
++	put_device(&pdev->dev);
++	return ret;
++}
++EXPORT_SYMBOL(spmi_pmic_arb_map_address);
++
+ static const struct irq_domain_ops pmic_arb_irq_domain_ops = {
+ 	.activate = qpnpint_irq_domain_activate,
+ 	.alloc = qpnpint_irq_domain_alloc,
+@@ -1666,6 +1750,7 @@ static int spmi_pmic_arb_bus_init(struct platform_device *pdev,
+ 				  struct spmi_pmic_arb *pmic_arb)
+ {
+ 	int bus_index = pmic_arb->buses_available;
++	u32 bus_id = bus_index;
+ 	struct spmi_pmic_arb_bus *bus;
+ 	struct device *dev = &pdev->dev;
+ 	struct spmi_controller *ctrl;
+@@ -1674,6 +1759,17 @@ static int spmi_pmic_arb_bus_init(struct platform_device *pdev,
+ 	int index, ret;
+ 	int irq;
+ 
++	if (bus_index >= PMIC_ARB_MAX_BUSES)
++		return -EINVAL;
++
++	/* Keep the per-device array dense even when this node is bus 1. */
++	if (pmic_arb_has_split_buses(pdev)) {
++		if (of_property_count_u32_elems(node, "qcom,bus-id") != 1 ||
++		    of_property_read_u32(node, "qcom,bus-id", &bus_id) ||
++		    bus_id >= PMIC_ARB_MAX_BUSES)
++			return dev_err_probe(dev, -EINVAL, "invalid qcom,bus-id\n");
++	}
++
+ 	ctrl = devm_spmi_controller_alloc(dev, sizeof(*bus));
+ 	if (IS_ERR(ctrl))
+ 		return PTR_ERR(ctrl);
+@@ -1729,13 +1825,13 @@ static int spmi_pmic_arb_bus_init(struct platform_device *pdev,
+ 	bus->cnfg = cnfg;
+ 	bus->irq = irq;
+ 	bus->spmic = ctrl;
+-	bus->id = bus_index;
++	bus->id = bus_id;
+ 
+-	ret = pmic_arb->ver_ops->init_apid(bus, bus_index);
++	ret = pmic_arb->ver_ops->init_apid(bus, bus->id);
+ 	if (ret)
+ 		return ret;
+ 
+-	dev_dbg(&pdev->dev, "adding irq domain for bus %d\n", bus_index);
++	dev_dbg(&pdev->dev, "adding irq domain for bus %d\n", bus->id);
+ 
+ 	bus->domain = irq_domain_create_tree(of_fwnode_handle(node), &pmic_arb_irq_domain_ops, bus);
+ 	if (!bus->domain) {
+@@ -1747,7 +1843,7 @@ static int spmi_pmic_arb_bus_init(struct platform_device *pdev,
+ 					 pmic_arb_chained_irq, bus);
+ 
+ 	ctrl->dev.of_node = node;
+-	dev_set_name(&ctrl->dev, "spmi-%d", bus_index);
++	dev_set_name(&ctrl->dev, "spmi-%d", bus->id);
+ 
+ 	ret = devm_spmi_controller_add(dev, ctrl);
+ 	if (ret)

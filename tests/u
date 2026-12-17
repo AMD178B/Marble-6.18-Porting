@@ -1,0 +1,326 @@
+#!/system/bin/sh
+# V3.25. v=charger (opt-in). p=ports e=EP0 m=MTP. h=IN o=OUT w=OTG/PC.
+# Marble USB screen. No file writes, mounts, role changes or reboot.
+# sh /sdcard/u    snapshot; sh /sdcard/u w    watch OTG -> PC
+export PATH=/system/bin:/sbin:/vendor/bin:/system/xbin
+export LC_ALL=C
+val() {
+    v=
+    if v=$(bounded "$1") && [ -n "$v" ]; then
+        printf '%s' "$v"
+    else
+        printf '?'
+    fi
+}
+role() {
+    v=$(val "$1")
+    case "$v" in
+        *'['*']'*) v=${v#*'['}; v=${v%%']'*} ;;
+        *' '*) v='?' ;;
+    esac
+    printf '%s' "$v"
+}
+checkpoint() {
+    fs=unknown; cp='?'; flag='?'; raw='?'; rw='?'
+    while read -r dev where type opts rest; do
+        [ "$where" = /data ] || continue
+        fs=$type; rw=${opts%%,*}
+        if [ "$type" != f2fs ]; then cp=n/a; break; fi
+        case ",$opts," in
+            *,checkpoint=disable,*|*,checkpoint=disable:*,*) cp=OFF ;;
+            *,checkpoint=enable,*) cp=ON ;;
+            *,checkpoint=*,*) cp='?' ;;
+            *) cp=ON ;;
+        esac
+        case "$dev" in /dev/*) real=$(readlink -f "$dev" 2>/dev/null) || real=$dev ;; *) real=$dev ;; esac
+        node=/sys/fs/f2fs/${real##*/}
+        raw=$(val "$node/stat/cp_status")
+        [ "$raw" != '?' ] || raw=$(val "$node/cp_status")
+        case "$raw" in
+            0x*|0X*) raw=${raw#??} ;;
+        esac
+        case "$raw" in
+            ''|*[!0123456789abcdefABCDEF]*|?????????*) raw='?' ;;
+            *) if [ $((0x$raw & 4096)) -ne 0 ]; then flag=OFF; else flag=ON; fi ;;
+        esac
+        break
+    done < /proc/self/mounts
+    warn=''
+    if [ "$fs" = f2fs ]; then
+        if [ "$cp" != '?' ] && [ "$flag" != '?' ] && [ "$cp" != "$flag" ]; then
+            warn=' MISMATCH'
+        elif [ "$cp" = OFF ] || [ "$flag" = OFF ]; then
+            warn=' NO-CP'
+        fi
+    fi
+}
+scan() {
+    port=/sys/class/typec/port0
+    dr=$(role "$port/data_role")
+    pr=$(role "$port/power_role")
+    partner='?'
+    if [ -d "$port" ]; then
+        partner=no
+        [ ! -d /sys/class/typec/port0-partner ] || partner=yes
+    fi
+    mode=$(val /sys/bus/platform/devices/a600000.ssusb/mode)
+    if [ "$mode" = '?' ]; then
+        for f in /sys/class/usb_role/a600000*/role; do
+            mode=$(val "$f")
+            [ "$mode" = '?' ] || break
+        done
+    fi
+    udc=none; speed=-
+    [ -r /sys/class/udc ] || udc='?'
+    for c in /sys/class/udc/*; do
+        [ -d "$c" ] || continue
+        udc=$(val "$c/state"); speed=$(val "$c/current_speed")
+        break
+    done
+    xh='?'; hubs=0; devices=0; mass=0
+    for bus in /sys/bus/platform/drivers/xhci*; do
+        [ -r "$bus" ] || continue
+        [ "$xh" = bound ] || xh=idle
+        for link in "$bus"/xhci*; do
+            [ ! -L "$link" ] || xh=bound
+        done
+    done
+    if [ -r /sys/bus/usb/devices ]; then
+        for e in /sys/bus/usb/devices/*; do
+            [ -d "$e" ] || continue
+            case "${e##*/}" in
+                usb[0-9]*) case "$(readlink -f "$e")" in
+                    *xhci*) xh=up; hubs=$((hubs+1));; esac ;;
+                *:*) [ "$(val "$e/bInterfaceClass")" != 08 ] || mass=$((mass+1)) ;;
+                [0-9]*-*) devices=$((devices+1)) ;;
+            esac
+        done
+    else
+        hubs='?'; devices='?'; mass='?'
+    fi
+    disk=none; count=0; parts=0
+    [ -r /sys/block ] || disk='?'
+    for b in /sys/block/sd*; do
+        [ -d "$b" ] || continue
+        path=$(readlink -f "$b") || { [ "$count" -ne 0 ] || disk='?'; continue; }
+        case "$path" in */usb[0-9]*/*|*/xhci*/*) ;; *) continue ;; esac
+        count=$((count+1))
+        [ "$count" -eq 1 ] || continue
+        name=${b##*/}; sectors=$(val "$b/size")
+        case "$sectors" in
+            ''|*[!0-9]*) mib='?' ;;
+            *) mib=$(awk -v s="$sectors" 'BEGIN {printf "%.0f", int(s/2048)}') ;;
+        esac
+        for part in "$b"/"$name"[0-9]*/partition; do
+            [ ! -r "$part" ] || parts=$((parts+1))
+        done
+        disk="$name ${mib}MiB p$parts"
+    done
+    [ "$count" -le 1 ] || disk="$disk +$((count-1))"
+    [ "$pr" != source ] || sawsource=Y
+    [ "$dr" != host ] || sawrole=Y
+    [ "$mode" != host ] || sawhost=Y
+    case "$xh" in up|bound) sawxh=Y ;; esac
+    case "$mass" in 0|'?') ;; *) sawmass=Y ;; esac
+    [ "$count" -eq 0 ] || sawdisk=$disk
+    [ "$udc" != configured ] || configured=Y
+}
+portsc() {
+    p2=?; p3=?
+    for a in /sys/bus/platform/drivers/xhci*/xhci*/marble_ports; do
+        [ -r "$a" ] || continue
+        if pair=$(bounded "$a"); then p2=${pair%% *}; p3=${pair##* }; break; fi
+    done
+}
+decode_port() {
+    case "$2" in
+        *[!0-9A-Fa-f]*|ffffffff|FFFFFFFF) echo "$1 unavailable"; return ;;
+        ????????) r=$((0x$2)) ;;
+        *) echo "$1 unavailable"; return ;;
+    esac
+    printf '%s %s P%d C%d D%d E%d R%d\n' "$1" "$2" $(((r>>9)&1)) $((r&1)) $(((r>>17)&1)) $(((r>>1)&1)) $(((r>>4)&1))
+    printf '  PLS:%d SPD:%d OC:%d PRC:%d\n' $(((r>>5)&15)) $(((r>>10)&15)) $(((r>>3)&1)) $(((r>>21)&1))
+}
+# Timed reads are best effort. Never fall back to an unbounded sysfs read.
+bounded() {
+    [ -r "$1" ] && command -v timeout >/dev/null 2>&1 || return 1
+    timeout -s KILL 1 cat "$1" 2>/dev/null
+}
+host_cache() {
+    snap=$(bounded /proc/marble_host) || snap=
+    printf '%s\n' "$snap" | awk '
+    function v(n) {return n in a ? a[n] : "?"}
+    {for(i=1;i<=NF;i++) {split($i,p,"="); a[p[1]]=p[2]}}
+    END {
+       print "U2last:" v("last") " #" v("epoch") " n:" v("changes")
+       print "CSC:" v("CSC") " PR:" v("PR") " PRC:" v("PRC") " PE:" v("PED")
+       print "Reset:" v("resets") " rc:" v("result") " 1st:" v("first")
+       print "F:" v("start") "/" v("phy_flags") " CFG:" v("cfg")
+       print "Rep:" v("repeater") " PHY:" v("phy") " Leg:" v("legacy")
+    }'
+}
+ep_screen() {
+    lines=$(bounded /proc/marble_ep0) || { echo 'EP0 unavailable'; return 1; }
+    printf '%s\n' "$lines" | tail -n 12
+}
+power_screen() {
+    host_cache
+    ep=$(bounded /proc/marble_ep0) || ep=
+    last=$(printf '%s\n' "$ep" | awk '/^GD 06\/0100/{s=$1" "$2" "$3" "$4} END{print s}')
+    echo "EP0:${last:-?}"
+    portsc
+    decode_port U2 "$p2"
+    decode_port U3 "$p3"
+    echo 'p core done'
+    # Only cached USB topology and roles below. Charger RPCs are opt-in.
+    scan
+    echo "$dr/$pr $mode xHCI:$xh"
+    echo "Hub:$hubs USB:$devices MSC:$mass"
+    echo "OTG $disk"
+    if command -v timeout >/dev/null 2>&1; then
+        timeout -s KILL 1 dmesg 2>/dev/null | awk '
+        /[Uu][Ss][Bb]|[Xx][Hh][Cc][Ii]|dwc3|repeater/ &&
+        !/serial|Serial|SERIAL|token|uuid|imei|MAC |address [0-9a-f][0-9a-f]:/ {
+           s=$0; sub(/^.*\] +/,"",s); a=b; b=(length(s)>39 ? substr(s,1,13) ".." substr(s,length(s)-23) : s)
+        }
+        END{if(a)print a; if(b)print b}'
+    fi
+    echo 'p done'
+}
+voltage() {
+    for name in online voltage_now; do
+        echo "read usb/$name"
+        bounded "/sys/class/power_supply/usb/$name" || echo '?'
+    done
+}
+# h selects the first tracked IN request. o selects OUT.
+# Prefer a fresh live sample. END is a saved pre-command sample, not live.
+hardware() {
+    if [ ! -r /proc/marble_usb ]; then
+        printf 'No readable /proc/marble_usb\n'
+        return 1
+    fi
+    {
+        bounded /proc/marble_usb
+        sleep 1
+        printf '\nNEXT\n'
+        bounded /proc/marble_usb
+    } | awk -v side="$1" '
+    BEGIN { roundno=1 }
+    $1=="NEXT" {roundno=2; next}
+    $1=="hw" && ($2=="live" || $2=="end") && $3~/^ep=[80][0-9a-fA-F]$/ {
+        if ((side=="IN") != ($3~/^ep=8/)) next
+        key=roundno "-" $2
+        if (NF!=23 || $NF!~/^hits=[0-9]+$/) next
+        for(i=3;i<=NF;i++) {
+            split($i,kv,"=")
+            v[key,kv[1]]=kv[2]
+        }
+    }
+    END {
+        a="1-live"; b="2-live"; e="2-end"; delta="?"
+        if (v[b,"id"]=="") {
+            if (v[e,"id"]!="") b=e
+            else if (v[a,"id"]!="") b=a
+            else {print side " no tracked HW sample"; exit}
+        }
+        print side " " b " ep:" v[b,"ep"] " q:" v[b,"deq"]
+        print "id:" v[b,"id"]
+        print "ns:" v[b,"ns"]
+        matchid=(b=="2-live" && "x"v[a,"id"]=="x"v[b,"id"] && v[a,"ep"]==v[b,"ep"] && v[a,"deq"]==v[b,"deq"] && v[a,"irq"]==v[b,"irq"])
+        if (matchid && v[b,"hits"]+0>=v[a,"hits"]+0)
+            delta=sprintf("%.0f",v[b,"hits"]-v[a,"hits"])
+        print "HWO:" v[b,"HWO"] " CHN:" v[b,"CHN"] " IOC:" v[b,"IOC"] " LST:" v[b,"LST"]
+        print "gev:" v[b,"gev"] " dsts:" v[b,"dsts"]
+        print "cache:" v[b,"cached"] " pend:" v[b,"pending"]
+        print "cmd:" v[b,"cmd"] " status:" v[b,"status"]
+        print "par:" v[b,"par"]
+        print "role:" v[b,"role"] "/" v[b,"sw"] " irq:" v[b,"irq"]
+        print "hits:" v[b,"hits"] " d:" delta
+        if(matchid) print "prev H:" v[a,"HWO"] " gev:" v[a,"gev"]
+        else print "No matched live pair"
+        if (b!=e && v[e,"id"]!="") print "end id:" v[e,"id"]
+    }'
+}
+mtp_screen() {
+    g=/config/usb_gadget/g1
+    echo "cfg:$(getprop sys.usb.config) state:$(getprop sys.usb.state)"
+    echo "UDC:$(val "$g/UDC")"
+    echo "OS:$(val "$g/os_desc/use") $(val "$g/os_desc/b_vendor_code") $(val "$g/os_desc/qw_sign")"
+    for f in f1 f2; do
+        x=$(readlink "$g/configs/b.1/$f" 2>/dev/null) || x=?
+        echo "$f ${x##*/}"
+    done
+    echo "FFS:$(val "$g/functions/ffs.mtp/ready") prop:$(getprop sys.usb.ffs.mtp.ready)"
+    nodes=
+    for e in 0 1 2 3; do
+        if [ -e "/dev/usb-ffs/mtp/ep$e" ]; then nodes="$nodes$e"; else nodes="$nodes-"; fi
+    done
+    echo "MTP nodes:$nodes"
+    # Only display endpoint numbers, never other fd targets.
+    seen=
+    for task in /proc/[0-9]*; do
+        IFS= read -r name 2>/dev/null < "$task/comm" || continue
+        case "$name" in *recovery*|*mtp*|*MTP*|*twrp*) ;; *) continue ;; esac
+        for fd in "$task"/fd/*; do
+            case "$(readlink "$fd" 2>/dev/null)" in
+                /dev/usb-ffs/mtp/ep0) seen="$seen 0" ;;
+                /dev/usb-ffs/mtp/ep1) seen="$seen 1" ;;
+                /dev/usb-ffs/mtp/ep2) seen="$seen 2" ;;
+                /dev/usb-ffs/mtp/ep3) seen="$seen 3" ;;
+                /dev/mtp_usb) seen="$seen legacy" ;;
+            esac
+        done
+    done
+    [ -n "$seen" ] || seen=' ?'
+    printf 'MTP fd:%.24s\n' "$seen"
+}
+case "$1" in
+    m) mtp_screen; exit $? ;;
+    p) power_screen; exit $? ;;
+    e) ep_screen; exit $? ;;
+    v) voltage; exit $? ;;
+    h) hardware IN; exit $? ;;
+    o) hardware OUT; exit $? ;;
+esac
+
+sawrole=-; sawsource=-; sawhost=-; sawxh=-; sawmass=-; sawdisk=-; configured=-
+case "$1" in
+    w)
+        printf 'OTG now. Wait for PC prompt.\n'
+        i=0; last=; lastports=-
+        while [ "$i" -lt 45 ]; do
+            if [ "$i" -eq 25 ]; then
+                printf 'PC now if disk unmounted.\n'
+                configured=-
+            fi
+            scan
+            portsc
+            case "$p2/$p3" in '?/?'|ffffffff/ffffffff) ;; *) lastports="$p2/$p3" ;; esac
+            now="$dr/$pr $mode $xh $devices $mass $udc $p2 $p3"
+            if [ "$now" != "$last" ]; then
+                printf '%02d %.3s/%.3s %.3s %.3s %s/%s %.4s\n' "$i" "$dr" "$pr" "$mode" "$xh" "$devices" "$mass" "$udc"
+                [ "$p2$p3" = '??' ] || echo "   U2/U3 $p2/$p3"
+                last=$now
+            fi
+            sleep 1
+            i=$((i+1))
+        done ;;
+    '') ;;
+    *) echo 'Usage: sh /sdcard/u [w|p|e|m|h|o|v]'; exit 2 ;;
+esac
+scan
+checkpoint
+printf 'Type-C %s/%s peer:%s\n' "$dr" "$pr" "$partner"
+printf 'DWC3 %s xHCI:%s\n' "$mode" "$xh"
+printf 'Hub:%s USB:%s Storage:%s\n' "$hubs" "$devices" "$mass"
+printf 'OTG %s\n' "$disk"
+printf 'UDC %s %s\n' "$udc" "$speed"
+printf '/data %s %s CP:%s\n' "$fs" "$rw" "$cp"
+printf 'CP flag:%s hex:%s%s\n' "$flag" "$raw" "$warn"
+if [ "$1" = w ]; then
+    printf 'Seen TypeC-H:%s DWC-H:%s Src:%s\n' "$sawrole" "$sawhost" "$sawsource"
+    printf 'xHCI:%s MSC:%s PC-cfg:%s\n' "$sawxh" "$sawmass" "$configured"
+    echo "Last U2/U3 $lastports"
+    printf 'Seen disk %s\n' "$sawdisk"
+fi

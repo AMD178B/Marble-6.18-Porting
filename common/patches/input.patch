@@ -1,0 +1,2136 @@
+diff --git a/drivers/input/Kconfig b/drivers/input/Kconfig
+index 88ecdf5218ee9ba35e1efec6341f8605b621bd49..72b300dfd93b69f0260b9bfea6bfe68f6ee1fcef 100644
+--- a/drivers/input/Kconfig
++++ b/drivers/input/Kconfig
+@@ -202,3 +202,17 @@ endmenu
+ 
+ endmenu
+ 
++
++source "drivers/input/stmvl53l5/Kconfig"
++
++menuconfig INPUT_FINGERPRINT
++	bool "Fingerprints"
++	help
++	  Say Y here, and a list of supported fingerprints will be displayed.
++	  This option doesn't affect the kernel.
++
++	  If unsure, say Y.
++
++source "drivers/input/fingerprint/fpc_1540/Kconfig"
++
++source "drivers/input/fingerprint/goodix_tee/Kconfig"
+diff --git a/drivers/input/Makefile b/drivers/input/Makefile
+index 2cd6e1c9a77844fe09cd3d99533e5d3efb038c7d..24e6960c8df5a152e719e8ad5a321aa01494c8ac 100644
+--- a/drivers/input/Makefile
++++ b/drivers/input/Makefile
+@@ -30,3 +30,9 @@ obj-$(CONFIG_INPUT_KUNIT_TEST)	+= tests/
+ obj-$(CONFIG_INPUT_APMPOWER)	+= apm-power.o
+ 
+ obj-$(CONFIG_RMI4_CORE)		+= rmi4/
++
++obj-y += stmvl53l5/
++
++obj-y += fingerprint/fpc_1540/
++
++obj-y += fingerprint/goodix_tee/
+diff --git a/drivers/input/fingerprint/fpc_1540/Kconfig b/drivers/input/fingerprint/fpc_1540/Kconfig
+index dfeea5099f5a47e8ff9d342b4334e3188d740808..0166097c286fb15072027d30871aa540b1caf562 100644
+--- a/drivers/input/fingerprint/fpc_1540/Kconfig
++++ b/drivers/input/fingerprint/fpc_1540/Kconfig
+@@ -6,4 +6,3 @@ config FINGERPRINT_FPC_1540
+ 	  Say Y here to enable support for retrieving self-test reports.
+ 	  If unsure, say N.
+ 	  To compile this driver as a module, choose M here.
+-
+diff --git a/drivers/input/fingerprint/fpc_1540/Makefile b/drivers/input/fingerprint/fpc_1540/Makefile
+index e2860595e0a592a97445ef137fa2d9fbe67f4d83..95ce93479a407113c8bc55aa689dce351b5b799e 100644
+--- a/drivers/input/fingerprint/fpc_1540/Makefile
++++ b/drivers/input/fingerprint/fpc_1540/Makefile
+@@ -1,20 +1,3 @@
+-ifneq ($(KERNELRELEASE),)
+-	fpc1540-objs := fpc1020_tee.o
+-	obj-$(CONFIG_FINGERPRINT_FPC_1540) += fpc1540.o
+-else
+-	KDIR = $(OUT)/obj/KERNEL_OBJ
+-	CROSS_COMPILE = $(ANDROID_TOOLCHAIN)/aarch64-linux-android-
+-	CLANG = $(ANDROID_BUILD_TOP)/prebuilts/clang/host/linux-x86/clang-r370808
+-	REAL_CC = $(CLANG)/bin/clang
+-	AR = $(CLANG)/bin/llvm-ar
+-	LLVM_NM = $(CLANG)/bin/llvm-nm
+-	LD = $(CLANG)/bin/ld.lld
+-
+-.PHONY: clean
+ 
+-default:
+-	$(MAKE) ARCH=arm64 CROSS_COMPILE=$(CROSS_COMPILE) REAL_CC=$(REAL_CC) CLANG_TRIPLE=aarch64-linux-gnu- AR=$(AR) LLVM_NM=$(LLVM_NM) LD=$(LD) -C $(KDIR) M=$(PWD) modules
+-clean:
+-	@rm -rf *.o* *.order *.symvers *.mod* .*.o.cmd .*.mod.o.cmd .*.ko.cmd .tmp_versions *.ko
+-
+-endif
++fpc1540-objs := fpc1020_tee.o
++	obj-$(CONFIG_FINGERPRINT_FPC_1540) += fpc1540.o
+diff --git a/drivers/input/fingerprint/fpc_1540/fpc1020_tee.c b/drivers/input/fingerprint/fpc_1540/fpc1020_tee.c
+index 0bb950e60557912b3f4f5896777120d8fd563cea..03343ec26af3b486acb1b17c48e9d9b5075f1c8a 100644
+--- a/drivers/input/fingerprint/fpc_1540/fpc1020_tee.c
++++ b/drivers/input/fingerprint/fpc_1540/fpc1020_tee.c
+@@ -126,7 +126,6 @@ struct fpc1020_data {
+ 	//struct notifier_block fb_notifier;
+ 	struct workqueue_struct *screen_state_wq;
+ 	struct delayed_work screen_state_dw;
+-	int panel_retry_count;
+ 	bool fb_black;
+ 	struct mutex fb_lock;
+ 	bool wait_finger_down;
+@@ -715,26 +714,12 @@ static int device_prepare(struct fpc1020_data *fpc1020, bool enable)
+ 		dev_dbg(dev, "fpc power on success. \n");
+ #ifndef FPC_DRM_INTERFACE_WA
+ 		if (fpc1020->screen_state_wq) {
+-			fpc1020->panel_retry_count = 0;
+ 			queue_delayed_work(fpc1020->screen_state_wq,
+-					   &fpc1020->screen_state_dw, 0);
++					   &fpc1020->screen_state_dw, 5 * HZ);
+ 			pr_info("%s:queue_delayed_work\n", __func__);
+ 		}
+ #endif
+ 	} else if (!enable && fpc1020->prepared) {
+-		fpc1020->prepared = false;
+-#ifndef FPC_DRM_INTERFACE_WA
+-		if (fpc1020->screen_state_wq) {
+-			cancel_delayed_work_sync(&fpc1020->screen_state_dw);
+-			pr_info("%s:cancel_delayed_work_sync\n", __func__);
+-		}
+-		if (!IS_ERR_OR_NULL(cookie)) {
+-			panel_event_notifier_unregister(cookie);
+-			cookie = NULL;
+-			active_panel = NULL;
+-			pr_info("%s:panel_event_notifier_unregister\n", __func__);
+-		}
+-#endif
+ 		rc = irq_setup(fpc1020, false);
+ 
+ 		if (rc) {
+@@ -759,6 +744,12 @@ static int device_prepare(struct fpc1020_data *fpc1020, bool enable)
+ 				goto exit;
+ 			}
+ 		}
++#ifndef FPC_DRM_INTERFACE_WA
++		if (fpc1020->screen_state_wq) {
++			cancel_delayed_work_sync(&fpc1020->screen_state_dw);
++			pr_info("%s:cancel_delayed_work_sync\n", __func__);
++		}
++#endif
+ 	exit:
+ 		fpc1020->prepared = false;
+ 	} else {
+@@ -1097,18 +1088,12 @@ static void fpc_screen_state_for_fingerprint_callback(
+ 			pr_info("%s:exit\n", __func__);
+ 			break;
+ 		case DRM_PANEL_EVENT_BLANK:
+-		case DRM_PANEL_EVENT_BLANK_LP:
+-			pr_info("%s:DRM_PANEL_EVENT_BLANK(%d)\n", __func__,
+-				notification->notif_type);
++			pr_info("%s:DRM_PANEL_EVENT_BLANK\n", __func__);
+ 			mutex_lock(&fpc1020->fb_lock);
+-			if (!fpc1020->fb_black) {
+-				fpc1020->fb_black = true;
+-				mutex_unlock(&fpc1020->fb_lock);
+-				sysfs_notify(&fpc1020->dev->kobj, NULL,
+-					     dev_attr_screen.attr.name);
+-			} else {
+-				mutex_unlock(&fpc1020->fb_lock);
+-			}
++			fpc1020->fb_black = true;
++			mutex_unlock(&fpc1020->fb_lock);
++			sysfs_notify(&fpc1020->dev->kobj, NULL,
++				     dev_attr_screen.attr.name);
+ 			pr_info("%s:exit\n", __func__);
+ 			break;
+ 		default:
+@@ -1122,11 +1107,8 @@ static void fpc_register_panel_notifier_work(struct work_struct *work)
+ 	struct fpc1020_data *fpc1020 =
+ 		container_of(work, struct fpc1020_data, screen_state_dw.work);
+ 	int error = 0;
++	static int retry_count = 0;
+ 	struct device_node *node;
+-
+-	if (!fpc1020->prepared || !IS_ERR_OR_NULL(cookie))
+-		return;
+-
+ 	node = of_find_node_by_name(NULL, "fingerprint-screen");
+ 	if (!node) {
+ 		pr_err("%s ERROR: Cannot find node with panel!", __func__);
+@@ -1134,10 +1116,9 @@ static void fpc_register_panel_notifier_work(struct work_struct *work)
+ 	}
+ 
+ 	error = fpc_check_panel(node);
+-	of_node_put(node);
+ 	if (active_panel) {
+ 		pr_info("success to get active panel, retry times = %d",
+-			fpc1020->panel_retry_count);
++			retry_count);
+ 		if (!cookie) {
+ 			cookie = panel_event_notifier_register(
+ 				PANEL_EVENT_NOTIFICATION_PRIMARY,
+@@ -1145,27 +1126,22 @@ static void fpc_register_panel_notifier_work(struct work_struct *work)
+ 				active_panel,
+ 				fpc_screen_state_for_fingerprint_callback,
+ 				(void *)fpc1020);
+-			if (IS_ERR(cookie)) {
+-				pr_err("%s:Failed to register for active_panel events: %ld\n",
+-				       __func__, PTR_ERR(cookie));
+-				cookie = NULL;
+-			} else {
++			if (IS_ERR(cookie))
++				pr_err("%s:Failed to register for active_panel events\n",
++				       __func__);
++			else
+ 				pr_info("%s:active_panel_event_notifier_register register succeed\n",
+ 					__func__);
+-				return;
+-			}
+-		} else {
+-			return;
+ 		}
+-	}
+-
+-	if (fpc1020->panel_retry_count++ < 15) {
+-		pr_info("Failed to register panel notifier, retrying (%d/15)\n",
+-			fpc1020->panel_retry_count);
+-		queue_delayed_work(fpc1020->screen_state_wq,
+-				   &fpc1020->screen_state_dw, 1 * HZ);
+ 	} else {
+-		pr_err("Failed to register panel notifier, not try\n");
++		pr_err("Failed to register panel notifier, try again\n");
++		if (retry_count++ < 5) {
++			queue_delayed_work(fpc1020->screen_state_wq,
++					   &fpc1020->screen_state_dw, 5 * HZ);
++		} else {
++			pr_err("Failed to register panel notifier, not try\n");
++		}
++		return;
+ 	}
+ }
+ 
+@@ -1305,7 +1281,6 @@ static int fpc1020_probe(struct platform_device *pdev)
+ 	}
+ 	fpc1020->fb_black = false;
+ 	fpc1020->wait_finger_down = false;
+-	fpc1020->panel_retry_count = 0;
+ 	//rc = hw_reset(fpc1020);
+ 
+ 	dev_info(dev, "%s: ok\n", __func__);
+@@ -1322,22 +1297,21 @@ exit:
+ 	return rc;
+ }
+ 
+-static int fpc1020_remove(struct platform_device *pdev)
++static void fpc1020_remove(struct platform_device *pdev)
+ {
+ 	struct fpc1020_data *fpc1020 = platform_get_drvdata(pdev);
+ 
+ #ifndef FPC_DRM_INTERFACE_WA
+ 	if (fpc1020->screen_state_wq) {
+-		cancel_delayed_work_sync(&fpc1020->screen_state_dw);
+ 		destroy_workqueue(fpc1020->screen_state_wq);
+-		fpc1020->screen_state_wq = NULL;
+ 	}
+ 
+-	if (!IS_ERR_OR_NULL(cookie)) {
++	if (active_panel && !IS_ERR(cookie)) {
+ 		panel_event_notifier_unregister(cookie);
+-		cookie = NULL;
+-		active_panel = NULL;
+ 		pr_info("%s:panel_event_notifier_unregister\n", __func__);
++	} else {
++		pr_err("%s:active_panel_event_notifier_unregister falt\n",
++		       __func__);
+ 	}
+ #endif
+ 	sysfs_remove_group(&pdev->dev.kobj, &attribute_group);
+@@ -1352,8 +1326,6 @@ static int fpc1020_remove(struct platform_device *pdev)
+ 	   (void)vreg_setup(fpc1020, "vcc_spi", false);
+ 	 */
+ 	dev_info(&pdev->dev, "%s\n", __func__);
+-
+-	return 0;
+ }
+ 
+ static const struct of_device_id fpc1020_of_match[] = {
+diff --git a/drivers/input/fingerprint/goodix_tee/Kconfig b/drivers/input/fingerprint/goodix_tee/Kconfig
+index dfd4ad30bb153b0415ac4dfb91d235d4ab27fecd..4897866a9e31404e8d5a9de48dca2cb7765e63a2 100644
+--- a/drivers/input/fingerprint/goodix_tee/Kconfig
++++ b/drivers/input/fingerprint/goodix_tee/Kconfig
+@@ -7,4 +7,3 @@ config FINGERPRINT_GOODIX_TEE
+ 	  If unsure, say N.
+ 
+ 	  To compile this driver as a module, choose M here.
+-
+diff --git a/drivers/input/fingerprint/goodix_tee/Makefile b/drivers/input/fingerprint/goodix_tee/Makefile
+index 9b9cbfb4bba6d8740b7bae752ab77f960bb514ea..e9539d3aa0e37811d8d1d9bf316d5432ff883ac0 100644
+--- a/drivers/input/fingerprint/goodix_tee/Makefile
++++ b/drivers/input/fingerprint/goodix_tee/Makefile
+@@ -1,20 +1,3 @@
+-ifneq ($(KERNELRELEASE),)
+-	goodix_tee-objs := gf_spi.o platform.o netlink.o
+-	obj-$(CONFIG_FINGERPRINT_GOODIX_TEE) += goodix_tee.o
+-else
+-	KDIR = $(OUT)/obj/KERNEL_OBJ
+-	CROSS_COMPILE = $(ANDROID_TOOLCHAIN)/aarch64-linux-android-
+-	CLANG = $(ANDROID_BUILD_TOP)/prebuilts/clang/host/linux-x86/clang-r370808
+-	REAL_CC = $(CLANG)/bin/clang
+-	AR = $(CLANG)/bin/llvm-ar
+-	LLVM_NM = $(CLANG)/bin/llvm-nm
+-	LD = $(CLANG)/bin/ld.lld
+-
+-.PHONY: clean
+ 
+-default:
+-	$(MAKE) ARCH=arm64 CROSS_COMPILE=$(CROSS_COMPILE) REAL_CC=$(REAL_CC) CLANG_TRIPLE=aarch64-linux-gnu- AR=$(AR) LLVM_NM=$(LLVM_NM) LD=$(LD) -C $(KDIR) M=$(PWD) modules
+-clean:
+-	@rm -rf *.o* *.order *.symvers *.mod* .*.o.cmd .*.mod.o.cmd .*.ko.cmd .tmp_versions *.ko
+-
+-endif
++goodix_tee-objs := gf_spi.o platform.o netlink.o
++	obj-$(CONFIG_FINGERPRINT_GOODIX_TEE) += goodix_tee.o
+diff --git a/drivers/input/fingerprint/goodix_tee/gf_spi.c b/drivers/input/fingerprint/goodix_tee/gf_spi.c
+index 2f83624b1fb0a015b39ae92e5407f9b7bf3565dd..faa80850df0987be3fc4f19bb87e1df89a2eee3a 100644
+--- a/drivers/input/fingerprint/goodix_tee/gf_spi.c
++++ b/drivers/input/fingerprint/goodix_tee/gf_spi.c
+@@ -11,6 +11,8 @@
+  */
+ #define pr_fmt(fmt) KBUILD_MODNAME ": " fmt
+ 
++#define GOODIX_DRM_INTERFACE_WA
++
+ #include <linux/init.h>
+ #include <linux/module.h>
+ #include <linux/ioctl.h>
+@@ -38,9 +40,10 @@
+ #include <linux/pm_qos.h>
+ #include <linux/cpufreq.h>
+ #include <linux/pm_wakeup.h>
+-#include <linux/workqueue.h>
+-#include <drm/drm_panel.h>
+-#include <linux/soc/qcom/panel_event_notifier.h>
++#include <drm/drm_bridge.h>
++#ifndef GOODIX_DRM_INTERFACE_WA
++#include <drm/drm_notifier_mi.h>
++#endif
+ 
+ #include "gf_spi.h"
+ 
+@@ -74,8 +77,6 @@ static DECLARE_BITMAP(minors, N_SPI_MINORS);
+ static LIST_HEAD(device_list);
+ static DEFINE_MUTEX(device_list_lock);
+ static struct wakeup_source *fp_wakelock = NULL;
+-static struct drm_panel *active_panel;
+-static void *cookie;
+ static struct gf_dev gf;
+ 
+ #if defined(SUPPORT_NAV_EVENT)
+@@ -97,33 +98,43 @@ struct gf_key_map maps[] = {
+ };
+ #endif
+ 
+-static int gf_init_regulators(struct device *dev, struct gf_supplies *supplies)
++static void disable_regulators(struct gf_supplies *supplies)
+ {
+-	int rc = 0;
++	if (!IS_ERR_OR_NULL(supplies->vdda))
++		regulator_disable(supplies->vdda);
++	if (!IS_ERR_OR_NULL(supplies->vddb))
++		regulator_disable(supplies->vddb);
++}
+ 
+-	mutex_init(&supplies->lock);
+-	supplies->enabled = false;
++static int enable_regulators(struct device *dev, struct gf_supplies *supplies)
++{
++	int rc = 0;
+ 
+ 	supplies->vdda = devm_regulator_get_optional(dev, "vdda");
+ 	if (IS_ERR(supplies->vdda)) {
+ 		rc = PTR_ERR(supplies->vdda);
+-		if (rc == -ENODEV) {
+-			supplies->vdda = NULL;
+-			rc = 0;
+-		} else {
+-			return rc;
+-		}
++		return rc;
+ 	}
+ 
+ 	supplies->vddb = devm_regulator_get_optional(dev, "vddb");
+ 	if (IS_ERR(supplies->vddb)) {
+ 		rc = PTR_ERR(supplies->vddb);
+-		if (rc == -ENODEV) {
++		if (rc == -ENODEV)
+ 			supplies->vddb = NULL;
+-			rc = 0;
+-		} else {
++		else
+ 			return rc;
+-		}
++	}
++
++	rc = regulator_set_load(supplies->vdda, 200000);
++	if (rc) return rc;
++	rc = regulator_enable(supplies->vdda);
++	if (rc) return rc;
++
++	if (supplies->vddb) {
++		rc = regulator_set_load(supplies->vddb, 200000);
++		if (rc) return rc;
++		rc = regulator_enable(supplies->vddb);
++		if (rc) return rc;
+ 	}
+ 
+ 	return rc;
+@@ -515,10 +526,10 @@ static long gf_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
+ 		if (gf_dev->device_available == 1) {
+ 			pr_debug("Sensor has already powered-on.\n");
+ 		} else {
+-			retval = gf_power_on(gf_dev);
+-			if (!retval)
+-				gf_dev->device_available = 1;
++			gf_power_on(gf_dev);
+ 		}
++
++		gf_dev->device_available = 1;
+ 		break;
+ 
+ 	case GF_IOC_DISABLE_POWER:
+@@ -575,11 +586,20 @@ static long gf_compat_ioctl(struct file *filp, unsigned int cmd,
+ }
+ #endif /*CONFIG_COMPAT*/
+ 
++#ifndef GOODIX_DRM_INTERFACE_WA
++static void notification_work(struct work_struct *work)
++{
++	pr_debug("%s unblank\n", __func__);
++	dsi_bridge_interface_enable(FP_UNLOCK_REJECTION_TIMEOUT);
++}
++#endif
++
+ static irqreturn_t gf_irq(int irq, void *handle)
+ {
+ 	struct gf_dev *gf_dev = &gf;
+ #if defined(GF_NETLINK_ENABLE)
+ 	char temp[4] = { 0x0 };
++	uint32_t key_input = 0;
+ 	temp[0] = GF_NET_EVENT_IRQ;
+ 	pr_debug("%s enter\n", __func__);
+ 	if (fp_wakelock != NULL)
+@@ -588,7 +608,13 @@ static irqreturn_t gf_irq(int irq, void *handle)
+ 
+ 	if ((gf_dev->wait_finger_down == true) &&
+ 	    (gf_dev->device_available == 1) && (gf_dev->fb_black == 1)) {
++		key_input = KEY_RIGHT;
++		input_report_key(gf_dev->input, key_input, 1);
++		input_sync(gf_dev->input);
++		input_report_key(gf_dev->input, key_input, 0);
++		input_sync(gf_dev->input);
+ 		gf_dev->wait_finger_down = false;
++		schedule_work(&gf_dev->work);
+ 	}
+ 
+ #elif defined(GF_FASYNC)
+@@ -624,6 +650,7 @@ static int gf_open(struct inode *inode, struct file *filp)
+ 		if (rc) {
+ 			dev_err(&gf_dev->spi->dev,
+ 				"Failed to request PWR GPIO. rc = %d\n", rc);
++			mutex_unlock(&device_list_lock);
+ 			err = -EPERM;
+ 			goto open_error1;
+ 		}
+@@ -634,6 +661,7 @@ static int gf_open(struct inode *inode, struct file *filp)
+ 		if (rc) {
+ 			dev_err(&gf_dev->spi->dev,
+ 				"Failed to request RESET GPIO. rc = %d\n", rc);
++			mutex_unlock(&device_list_lock);
+ 			err = -EPERM;
+ 			goto open_error1;
+ 		}
+@@ -644,6 +672,7 @@ static int gf_open(struct inode *inode, struct file *filp)
+ 		if (rc) {
+ 			dev_err(&gf_dev->spi->dev,
+ 				"Failed to request IRQ GPIO. rc = %d\n", rc);
++			mutex_unlock(&device_list_lock);
+ 			err = -EPERM;
+ 			goto open_error2;
+ 		}
+@@ -666,11 +695,6 @@ static int gf_open(struct inode *inode, struct file *filp)
+ 		filp->private_data = gf_dev;
+ 		nonseekable_open(inode, filp);
+ 		pr_debug("Succeed to open device. irq = %d\n", gf_dev->irq);
+-		if (gf_dev->screen_state_wq) {
+-			gf_dev->panel_retry_count = 0;
+-			queue_delayed_work(gf_dev->screen_state_wq,
+-					   &gf_dev->screen_state_dw, 0);
+-		}
+ 	} else {
+ 		pr_debug("No device for minor %d\n", iminor(inode));
+ 	}
+@@ -682,7 +706,6 @@ open_error3:
+ open_error2:
+ 	gpio_free(gf_dev->reset_gpio);
+ open_error1:
+-	mutex_unlock(&device_list_lock);
+ 	return err;
+ }
+ 
+@@ -712,13 +735,6 @@ static int gf_release(struct inode *inode, struct file *filp)
+ 		gf_disable_irq(gf_dev);
+ 		/*power off the sensor*/
+ 		gf_dev->device_available = 0;
+-		if (gf_dev->screen_state_wq)
+-			cancel_delayed_work_sync(&gf_dev->screen_state_dw);
+-		if (!IS_ERR_OR_NULL(cookie)) {
+-			panel_event_notifier_unregister(cookie);
+-			cookie = NULL;
+-			active_panel = NULL;
+-		}
+ 		free_irq(gf_dev->irq, gf_dev);
+ 		gpio_free(gf_dev->irq_gpio);
+ 		gpio_free(gf_dev->reset_gpio);
+@@ -749,146 +765,78 @@ static const struct file_operations gf_fops = {
+ #endif
+ };
+ 
+-static int goodix_check_panel(struct device_node *np)
+-{
+-	int i;
+-	int count;
+-	struct device_node *node;
+-	struct drm_panel *panel = ERR_PTR(-ENODEV);
+-
+-	if (!np) {
+-		pr_err("device is null, failed to find active panel\n");
+-		return -ENODEV;
+-	}
+-
+-	count = of_count_phandle_with_args(np, "panel", NULL);
+-	pr_debug("%s: of_count_phandle_with_args: count=%d\n", __func__, count);
+-	if (count <= 0)
+-		return -ENODEV;
+-
+-	for (i = 0; i < count; i++) {
+-		node = of_parse_phandle(np, "panel", i);
+-		panel = of_drm_find_panel(node);
+-		of_node_put(node);
+-		if (!IS_ERR(panel)) {
+-			active_panel = panel;
+-			pr_info("%s: active_panel found\n", __func__);
+-			return 0;
+-		}
+-		active_panel = NULL;
+-	}
+-
+-	return PTR_ERR(panel);
+-}
+-
+-static void goodix_screen_state_for_fingerprint_callback(
+-	enum panel_event_notifier_tag notifier_tag,
+-	struct panel_event_notification *notification, void *client_data)
++#ifndef GOODIX_DRM_INTERFACE_WA
++static int goodix_fb_state_chg_callback(struct notifier_block *nb,
++					unsigned long val, void *data)
+ {
+-	struct gf_dev *gf_dev = client_data;
++	struct gf_dev *gf_dev;
++	struct fb_event *evdata = data;
++	unsigned int blank;
+ 	char temp[4] = { 0x0 };
+ 
+-	if (!gf_dev)
+-		return;
+-
+-	if (!notification) {
+-		pr_err("%s: invalid notification\n", __func__);
+-		return;
++	if (val != MI_DRM_EVENT_BLANK) {
++		return 0;
+ 	}
+ 
+-	if (notifier_tag != PANEL_EVENT_NOTIFICATION_PRIMARY ||
+-	    notification->notif_data.early_trigger) {
+-		return;
+-	}
++	pr_debug(
++		"[info] %s go to the goodix_fb_state_chg_callback value = %d\n",
++		__func__, (int)val);
++	gf_dev = container_of(nb, struct gf_dev, notifier);
++
++	if (evdata && evdata->data && val == MI_DRM_EVENT_BLANK && gf_dev) {
++		blank = *(int *)(evdata->data);
+ 
+-	switch (notification->notif_type) {
+-	case DRM_PANEL_EVENT_BLANK:
+-	case DRM_PANEL_EVENT_BLANK_LP:
+-		pr_debug("%s: DRM_PANEL_EVENT_BLANK(%d)\n", __func__,
+-			 notification->notif_type);
+-		if (!gf_dev->fb_black) {
+-			gf_dev->fb_black = 1;
++		switch (blank) {
++		case MI_DRM_BLANK_POWERDOWN:
+ 			if (gf_dev->device_available == 1) {
++				gf_dev->fb_black = 1;
+ 				gf_dev->wait_finger_down = true;
+ #if defined(GF_NETLINK_ENABLE)
+ 				temp[0] = GF_NET_EVENT_FB_BLACK;
+ 				sendnlmsg(temp);
+ #elif defined(GF_FASYNC)
+-				if (gf_dev->async)
+-					kill_fasync(&gf_dev->async, SIGIO, POLL_IN);
++
++				if (gf_dev->async) {
++					kill_fasync(&gf_dev->async, SIGIO,
++						    POLL_IN);
++				}
++
+ #endif
+ 			}
+-		}
+-		break;
++			break;
+ 
+-	case DRM_PANEL_EVENT_UNBLANK:
+-		pr_debug("%s: DRM_PANEL_EVENT_UNBLANK\n", __func__);
+-		if (gf_dev->fb_black) {
+-			gf_dev->fb_black = 0;
++		case MI_DRM_BLANK_UNBLANK:
+ 			if (gf_dev->device_available == 1) {
++				gf_dev->fb_black = 0;
+ #if defined(GF_NETLINK_ENABLE)
+ 				temp[0] = GF_NET_EVENT_FB_UNBLACK;
+ 				sendnlmsg(temp);
+ #elif defined(GF_FASYNC)
+-				if (gf_dev->async)
+-					kill_fasync(&gf_dev->async, SIGIO, POLL_IN);
+-#endif
+-			}
+-		}
+-		break;
+ 
+-	default:
+-		break;
+-	}
+-}
++				if (gf_dev->async) {
++					kill_fasync(&gf_dev->async, SIGIO,
++						    POLL_IN);
++				}
+ 
+-static void goodix_register_panel_notifier_work(struct work_struct *work)
+-{
+-	struct gf_dev *gf_dev =
+-		container_of(work, struct gf_dev, screen_state_dw.work);
+-	struct device_node *node;
+-
+-	if (cookie && !IS_ERR(cookie))
+-		return;
++#endif
++			}
+ 
+-	node = of_find_node_by_name(NULL, "fingerprint-screen");
+-	if (!node) {
+-		pr_err("%s: cannot find fingerprint-screen node\n", __func__);
+-		return;
+-	}
++			break;
+ 
+-	goodix_check_panel(node);
+-	of_node_put(node);
+-
+-	if (active_panel) {
+-		cookie = panel_event_notifier_register(
+-			PANEL_EVENT_NOTIFICATION_PRIMARY,
+-			PANEL_EVENT_NOTIFIER_CLIENT_FINGERPRINT,
+-			active_panel,
+-			goodix_screen_state_for_fingerprint_callback,
+-			(void *)gf_dev);
+-		if (IS_ERR(cookie)) {
+-			pr_err("%s: failed to register panel notifier: %ld\n",
+-			       __func__, PTR_ERR(cookie));
+-			cookie = NULL;
+-		} else {
+-			pr_info("%s: panel_event_notifier_register succeeded\n",
+-				__func__);
+-			return;
++		default:
++			pr_debug("%s defalut\n", __func__);
++			break;
+ 		}
+ 	}
+ 
+-	if (gf_dev->panel_retry_count++ < 15) {
+-		pr_info("%s: panel not ready, retrying (%d/15)\n", __func__,
+-			gf_dev->panel_retry_count);
+-		queue_delayed_work(gf_dev->screen_state_wq,
+-				   &gf_dev->screen_state_dw, 1 * HZ);
+-	} else {
+-		pr_err("%s: failed to register panel notifier after retries\n",
+-		       __func__);
+-	}
++	return NOTIFY_OK;
+ }
+ 
++static struct notifier_block goodix_noti_block = {
++	.notifier_call = goodix_fb_state_chg_callback,
++};
++#endif
++
+ static struct class *gf_class;
+ #if defined(USE_SPI_BUS)
+ static int gf_probe(struct spi_device *spi)
+@@ -915,7 +863,9 @@ static int gf_probe(struct platform_device *pdev)
+ 	gf_dev->device_available = 0;
+ 	gf_dev->fb_black = 0;
+ 	gf_dev->wait_finger_down = false;
+-	gf_dev->panel_retry_count = 0;
++#ifndef GOODIX_DRM_INTERFACE_WA
++	INIT_WORK(&gf_dev->work, notification_work);
++#endif
+ 
+ 	if (gf_parse_dts(gf_dev)) {
+ 		goto error_hw;
+@@ -978,7 +928,7 @@ static int gf_probe(struct platform_device *pdev)
+ 		}
+ 	}
+ 
+-	status = gf_init_regulators(&gf_dev->spi->dev, &gf_dev->supplies);
++	status = enable_regulators(&gf_dev->spi->dev, &gf_dev->supplies);
+ 	if (status) {
+ 		goto error_regulator;
+ 	}
+@@ -997,12 +947,10 @@ static int gf_probe(struct platform_device *pdev)
+ 
+ 	spi_clock_set(gf_dev, 1000000);
+ #endif
+-	gf_dev->screen_state_wq =
+-		create_singlethread_workqueue("goodix_screen_state_wq");
+-	if (gf_dev->screen_state_wq) {
+-		INIT_DELAYED_WORK(&gf_dev->screen_state_dw,
+-				  goodix_register_panel_notifier_work);
+-	}
++#ifndef GOODIX_DRM_INTERFACE_WA
++	gf_dev->notifier = goodix_noti_block;
++	mi_drm_register_client(&gf_dev->notifier);
++#endif
+ 	gf_dev->irq = gf_irq_num(gf_dev);
+ 	fp_wakelock = wakeup_source_register(&gf_dev->spi->dev, "fp_wakelock");
+ 	pr_debug("version V%d.%d.%02d\n", VER_MAJOR, VER_MINOR, PATCH_LEVEL);
+@@ -1013,13 +961,11 @@ gfspi_probe_clk_enable_failed:
+ gfspi_probe_clk_init_failed:
+ #endif
+ error_regulator:
+-	gf_power_off(gf_dev);
++	disable_regulators(&gf_dev->supplies);
+ 
+-	if (gf_dev->input != NULL) {
+-		/* input_unregister_device calls input_free_device */
+-		input_unregister_device(gf_dev->input);
+-		gf_dev->input = NULL;
+-	}
++	/* input_unregister_device calls input_free_device */
++	input_unregister_device(gf_dev->input);
++	gf_dev->input = NULL;
+ 
+ error_input:
+ 
+@@ -1047,24 +993,12 @@ error_hw:
+ #if defined(USE_SPI_BUS)
+ static void gf_remove(struct spi_device *spi)
+ #elif defined(USE_PLATFORM_BUS)
+-static int gf_remove(struct platform_device *pdev)
++static void gf_remove(struct platform_device *pdev)
+ #endif
+ {
+ 	struct gf_dev *gf_dev = &gf;
+ 
+-	if (gf_dev->screen_state_wq) {
+-		cancel_delayed_work_sync(&gf_dev->screen_state_dw);
+-		destroy_workqueue(gf_dev->screen_state_wq);
+-		gf_dev->screen_state_wq = NULL;
+-	}
+-
+-	if (active_panel && !IS_ERR_OR_NULL(cookie)) {
+-		panel_event_notifier_unregister(cookie);
+-		cookie = NULL;
+-		active_panel = NULL;
+-	}
+-
+-	gf_power_off(gf_dev);
++	disable_regulators(&gf_dev->supplies);
+ 
+ 	wakeup_source_unregister(fp_wakelock);
+ 	fp_wakelock = NULL;
+@@ -1075,8 +1009,9 @@ static int gf_remove(struct platform_device *pdev)
+ 
+ 	if (gf_dev->input != NULL) {
+ 		input_unregister_device(gf_dev->input);
+-		gf_dev->input = NULL;
+ 	}
++
++	input_free_device(gf_dev->input);
+ 	/* prevent new opens */
+ 	mutex_lock(&device_list_lock);
+ 	list_del(&gf_dev->device_entry);
+@@ -1087,9 +1022,12 @@ static int gf_remove(struct platform_device *pdev)
+ 		gf_cleanup(gf_dev);
+ 	}
+ 
++#ifndef GOODIX_DRM_INTERFACE_WA
++	mi_drm_unregister_client(&gf_dev->notifier);
++#endif
+ 	mutex_unlock(&device_list_lock);
+ #if defined(USE_PLATFORM_BUS)
+-	return 0;
++	return;
+ #endif
+ }
+ 
+diff --git a/drivers/input/fingerprint/goodix_tee/gf_spi.h b/drivers/input/fingerprint/goodix_tee/gf_spi.h
+index 52d04c969a730276dac4dafb0687fb90ea0f90ff..30459bda79444967ef590b496e2422de2c08bd1c 100644
+--- a/drivers/input/fingerprint/goodix_tee/gf_spi.h
++++ b/drivers/input/fingerprint/goodix_tee/gf_spi.h
+@@ -7,9 +7,7 @@
+ #define __GF_SPI_H
+ 
+ #include <linux/types.h>
+-#include <linux/mutex.h>
+ #include <linux/notifier.h>
+-#include <linux/workqueue.h>
+ /**********************************************************/
+ enum FP_MODE {
+ 	GF_IMAGE_MODE = 0,
+@@ -83,8 +81,6 @@ struct gf_ioc_chip_info {
+ struct gf_supplies {
+ 	struct regulator *vdda;
+ 	struct regulator *vddb;
+-	bool enabled;
+-	struct mutex lock;
+ };
+ 
+ #define GF_IOC_MAGIC 'g' /*define magic number*/
+@@ -149,12 +145,11 @@ struct gf_dev {
+ #ifdef GF_FASYNC
+ 	struct fasync_struct *async;
+ #endif
+-	struct workqueue_struct *screen_state_wq;
+-	struct delayed_work screen_state_dw;
+-	int panel_retry_count;
++	struct notifier_block notifier;
+ 	char device_available;
+ 	char fb_black;
+ 	char wait_finger_down;
++	struct work_struct work;
+ 	struct gf_supplies supplies;
+ };
+ 
+diff --git a/drivers/input/fingerprint/goodix_tee/netlink.c b/drivers/input/fingerprint/goodix_tee/netlink.c
+index 10e45b45677e0a2231b285e8b0193c68446539a0..45c26e498130b94ed64cc67f957789fc0a94c926 100644
+--- a/drivers/input/fingerprint/goodix_tee/netlink.c
++++ b/drivers/input/fingerprint/goodix_tee/netlink.c
+@@ -13,6 +13,8 @@
+ 
+ #define NETLINK_TEST 25
+ #define MAX_MSGSIZE 32
++int netlink_init(void);
++void netlink_exit(void);
+ int stringlength(char *s);
+ void sendnlmsg(char *message);
+ static int pid = -1;
+@@ -26,7 +28,7 @@ void sendnlmsg(char *message)
+ 	int slen = 0;
+ 	int ret = 0;
+ 
+-	if (!message || !nl_sk || pid <= 0) {
++	if (!message || !nl_sk || !pid) {
+ 		return;
+ 	}
+ 
+@@ -52,7 +54,7 @@ void sendnlmsg(char *message)
+ 	}
+ }
+ 
+-void nl_data_ready(struct sk_buff *__skb)
++static void nl_data_ready(struct sk_buff *__skb)
+ {
+ 	struct sk_buff *skb;
+ 	struct nlmsghdr *nlh;
+@@ -74,7 +76,6 @@ int netlink_init(void)
+ 	netlink_cfg.groups = 0;
+ 	netlink_cfg.flags = 0;
+ 	netlink_cfg.input = nl_data_ready;
+-	netlink_cfg.cb_mutex = NULL;
+ 	nl_sk = netlink_kernel_create(&init_net, NETLINK_TEST, &netlink_cfg);
+ 
+ 	if (!nl_sk) {
+diff --git a/drivers/input/fingerprint/goodix_tee/platform.c b/drivers/input/fingerprint/goodix_tee/platform.c
+index 09c7a68c95613c6cc0819373e866247e9f9a26f1..26f3072e8a37ba479fc3dfb4fc289c89e5f7b925 100644
+--- a/drivers/input/fingerprint/goodix_tee/platform.c
++++ b/drivers/input/fingerprint/goodix_tee/platform.c
+@@ -95,63 +95,13 @@ int gf_power_on(struct gf_dev *gf_dev)
+ 	}
+ 
+ #endif
+-	mutex_lock(&gf_dev->supplies.lock);
+-	if (!gf_dev->supplies.enabled) {
+-		if (!IS_ERR_OR_NULL(gf_dev->supplies.vdda)) {
+-			rc = regulator_set_load(gf_dev->supplies.vdda, 200000);
+-			if (rc) {
+-				pr_err("failed to set vdda load: %d\n", rc);
+-				goto out_unlock;
+-			}
+-			rc = regulator_enable(gf_dev->supplies.vdda);
+-			if (rc) {
+-				pr_err("failed to enable vdda: %d\n", rc);
+-				goto out_unlock;
+-			}
+-		}
+-
+-		if (!IS_ERR_OR_NULL(gf_dev->supplies.vddb)) {
+-			rc = regulator_set_load(gf_dev->supplies.vddb, 200000);
+-			if (rc) {
+-				pr_err("failed to set vddb load: %d\n", rc);
+-				goto err_disable_vdda;
+-			}
+-			rc = regulator_enable(gf_dev->supplies.vddb);
+-			if (rc) {
+-				pr_err("failed to enable vddb: %d\n", rc);
+-				goto err_disable_vdda;
+-			}
+-		}
+-
+-		gf_dev->supplies.enabled = true;
+-	}
+-	mutex_unlock(&gf_dev->supplies.lock);
+-
+ 	msleep(10);
+ 	return rc;
+-
+-err_disable_vdda:
+-	if (!IS_ERR_OR_NULL(gf_dev->supplies.vdda))
+-		regulator_disable(gf_dev->supplies.vdda);
+-out_unlock:
+-	mutex_unlock(&gf_dev->supplies.lock);
+-	return rc;
+ }
+ 
+ int gf_power_off(struct gf_dev *gf_dev)
+ {
+ 	int rc = 0;
+-
+-	mutex_lock(&gf_dev->supplies.lock);
+-	if (gf_dev->supplies.enabled) {
+-		if (!IS_ERR_OR_NULL(gf_dev->supplies.vddb))
+-			regulator_disable(gf_dev->supplies.vddb);
+-		if (!IS_ERR_OR_NULL(gf_dev->supplies.vdda))
+-			regulator_disable(gf_dev->supplies.vdda);
+-		gf_dev->supplies.enabled = false;
+-	}
+-	mutex_unlock(&gf_dev->supplies.lock);
+-
+ #ifdef GF_PW_CTL
+ 
+ 	if (gpio_is_valid(gf_dev->pwr_gpio)) {
+diff --git a/drivers/input/misc/Kconfig b/drivers/input/misc/Kconfig
+index cc2558630797e6913b6f2f76d7047e95b3a2fd5c..ad7bf1d35e851a52a3a765be13f82e4c60f6a554 100644
+--- a/drivers/input/misc/Kconfig
++++ b/drivers/input/misc/Kconfig
+@@ -993,3 +993,18 @@ config INPUT_STPMIC1_ONKEY
+ 	  module will be called stpmic1_onkey.
+ 
+ endif
++
++config INPUT_QCOM_HV_HAPTICS
++	tristate "QTI High Voltage Haptics support"
++	depends on MFD_SPMI_PMIC
++	help
++	  This option enables device driver support for the high voltage haptics
++	  peripheral found on Qualcomm Technologies, Inc. PMICs.  The high voltage
++	  haptics peripheral is capable of driving either LRA or ERM vibrators with
++	  drive voltage up to 10 V, and its 5 integrated pattern sources can be used
++	  for playing different vibration effects. To compile this driver as a module,
++	  choose M here: the module will be called qcom-hv-haptics.
++
++source "drivers/input/misc/aw8622x_haptic/Kconfig"
++
++source "drivers/input/misc/aw86927_haptic/Kconfig"
+diff --git a/drivers/input/misc/Makefile b/drivers/input/misc/Makefile
+index f5ebfa9d99831436dc1c0ad982b60921035dce77..1758d5edfd87706901043891c073422ab21bb7c6 100644
+--- a/drivers/input/misc/Makefile
++++ b/drivers/input/misc/Makefile
+@@ -95,3 +95,9 @@ obj-$(CONFIG_INPUT_WM831X_ON)		+= wm831x-on.o
+ obj-$(CONFIG_INPUT_XEN_KBDDEV_FRONTEND)	+= xen-kbdfront.o
+ obj-$(CONFIG_INPUT_YEALINK)		+= yealink.o
+ obj-$(CONFIG_INPUT_IDEAPAD_SLIDEBAR)	+= ideapad_slidebar.o
++
++obj-$(CONFIG_INPUT_QCOM_HV_HAPTICS)	+= qcom-hv-haptics.o
++
++obj-y += aw8622x_haptic/
++
++obj-y += aw86927_haptic/
+diff --git a/drivers/input/misc/aw8622x_haptic/Makefile b/drivers/input/misc/aw8622x_haptic/Makefile
+index 8900f328f9e2fdb600fc55e86ecae1c999e87266..fa3d4dbfe2942c11bc5a6bcdcfda893a306c19c7 100644
+--- a/drivers/input/misc/aw8622x_haptic/Makefile
++++ b/drivers/input/misc/aw8622x_haptic/Makefile
+@@ -1,2 +1,3 @@
++
+ obj-$(CONFIG_INPUT_AW862XX_HAPTIC) +=  aw862xx_haptic.o
+ aw862xx_haptic-objs := aw_haptic.o aw8622x.o aw8624.o
+diff --git a/drivers/input/misc/aw8622x_haptic/aw8622x.c b/drivers/input/misc/aw8622x_haptic/aw8622x.c
+index 33716e0a2be00625e66408fea6e9494d19e05e18..f6e10964de184b13571c822b4ef8b8b295c35a8f 100644
+--- a/drivers/input/misc/aw8622x_haptic/aw8622x.c
++++ b/drivers/input/misc/aw8622x_haptic/aw8622x.c
+@@ -10,6 +10,7 @@
+  * Free Software Foundation;  either version 2 of the  License, or (at your
+  * option) any later version.
+  */
++#include <linux/vmalloc.h>
+ #include <linux/module.h>
+ #include <linux/kernel.h>
+ #include <linux/i2c.h>
+@@ -250,7 +251,7 @@ static int aw8622x_i2c_write(struct aw8622x *aw8622x, unsigned char reg_addr,
+ 	return ret;
+ }
+ 
+-int aw8622x_i2c_read(struct aw8622x *aw8622x, unsigned char reg_addr,
++static int aw8622x_i2c_read(struct aw8622x *aw8622x, unsigned char reg_addr,
+ 		     unsigned char *reg_data)
+ {
+ 	int ret = -1;
+@@ -274,7 +275,7 @@ int aw8622x_i2c_read(struct aw8622x *aw8622x, unsigned char reg_addr,
+ 	return ret;
+ }
+ 
+-int aw8622x_i2c_writes(struct aw8622x *aw8622x, unsigned char reg_addr,
++static int aw8622x_i2c_writes(struct aw8622x *aw8622x, unsigned char reg_addr,
+ 		       unsigned char *buf, unsigned int len)
+ {
+ 	int ret = -1;
+@@ -320,7 +321,7 @@ static int aw8622x_i2c_write_bits(struct aw8622x *aw8622x,
+ 	return 0;
+ }
+ 
+-unsigned char aw8622x_haptic_rtp_get_fifo_afs(struct aw8622x *aw8622x)
++static unsigned char aw8622x_haptic_rtp_get_fifo_afs(struct aw8622x *aw8622x)
+ {
+ 	unsigned char ret = 0;
+ 	unsigned char reg_val = 0;
+@@ -336,7 +337,7 @@ unsigned char aw8622x_haptic_rtp_get_fifo_afs(struct aw8622x *aw8622x)
+  * rtp
+  *
+  *****************************************************/
+-void aw8622x_haptic_set_rtp_aei(struct aw8622x *aw8622x, bool flag)
++static void aw8622x_haptic_set_rtp_aei(struct aw8622x *aw8622x, bool flag)
+ {
+ 	if (flag) {
+ 		aw8622x_i2c_write_bits(aw8622x, AW8622X_REG_SYSINTM,
+@@ -3623,8 +3624,7 @@ int aw8622x_vibrator_init(struct aw8622x *aw8622x)
+ 		return ret;
+ 	}
+ #endif
+-	hrtimer_init(&aw8622x->timer, CLOCK_MONOTONIC, HRTIMER_MODE_REL);
+-	aw8622x->timer.function = aw8622x_vibrator_timer_func;
++	hrtimer_setup(&aw8622x->timer, aw8622x_vibrator_timer_func, CLOCK_MONOTONIC, HRTIMER_MODE_REL);
+ 	INIT_WORK(&aw8622x->long_vibrate_work,
+ 		  aw8622x_long_vibrate_work_routine);
+ 	INIT_WORK(&aw8622x->rtp_work, aw8622x_rtp_work_routine);
+@@ -3841,9 +3841,7 @@ int aw8622x_haptic_init(struct aw8622x *aw8622x)
+ 	aw8622x->haptic_audio.delay_val = 1;
+ 	aw8622x->haptic_audio.timer_val = 21318;
+ 	INIT_LIST_HEAD(&(aw8622x->haptic_audio.ctr_list));
+-	hrtimer_init(&aw8622x->haptic_audio.timer, CLOCK_MONOTONIC,
+-		     HRTIMER_MODE_REL);
+-	aw8622x->haptic_audio.timer.function = aw8622x_haptic_audio_timer_func;
++	hrtimer_setup(&aw8622x->haptic_audio.timer, aw8622x_haptic_audio_timer_func, CLOCK_MONOTONIC, HRTIMER_MODE_REL);
+ 	INIT_WORK(&aw8622x->haptic_audio.work,
+ 		  aw8622x_haptic_audio_work_routine);
+ 	mutex_init(&aw8622x->haptic_audio.lock);
+diff --git a/drivers/input/misc/aw8622x_haptic/aw8624.c b/drivers/input/misc/aw8622x_haptic/aw8624.c
+index 9aec2237896bd2f65fe6bce17cacb9140480a7bb..e6062633fd480fe9b872103d79955e6a544a8177 100644
+--- a/drivers/input/misc/aw8622x_haptic/aw8624.c
++++ b/drivers/input/misc/aw8622x_haptic/aw8624.c
+@@ -12,6 +12,7 @@
+  * Free Software Foundation;  either version 2 of the  License, or (at your
+  * option) any later version.
+  */
++#include <linux/vmalloc.h>
+ #include <linux/module.h>
+ #include <linux/kernel.h>
+ #include <linux/i2c.h>
+@@ -4147,8 +4148,7 @@ int aw8624_vibrator_init(struct aw8624 *aw8624)
+ 		pr_info("%s error creating sysfs attr files\n", __func__);
+ 		return ret;
+ 	}
+-	hrtimer_init(&aw8624->timer, CLOCK_MONOTONIC, HRTIMER_MODE_REL);
+-	aw8624->timer.function = aw8624_vibrator_timer_func;
++	hrtimer_setup(&aw8624->timer, aw8624_vibrator_timer_func, CLOCK_MONOTONIC, HRTIMER_MODE_REL);
+ 	INIT_WORK(&aw8624->vibrator_work, aw8624_vibrator_work_routine);
+ 	INIT_WORK(&aw8624->rtp_work, aw8624_rtp_work_routine);
+ 	mutex_init(&aw8624->lock);
+@@ -4180,18 +4180,13 @@ int aw8624_haptic_init(struct aw8624 *aw8624)
+ 	aw8624->haptic_audio.delay_val = 1;
+ 	aw8624->haptic_audio.timer_val = 21318;
+ 
+-	hrtimer_init(&aw8624->haptic_audio.timer, CLOCK_MONOTONIC,
+-		     HRTIMER_MODE_REL);
+-	aw8624->haptic_audio.timer.function = aw8624_haptic_audio_timer_func;
++	hrtimer_setup(&aw8624->haptic_audio.timer, aw8624_haptic_audio_timer_func, CLOCK_MONOTONIC, HRTIMER_MODE_REL);
+ 	INIT_WORK(&aw8624->haptic_audio.work, aw8624_haptic_audio_work_routine);
+ 
+ 	mutex_init(&aw8624->haptic_audio.lock);
+ 
+-	hrtimer_init(&aw8624->stop_timer, CLOCK_MONOTONIC, HRTIMER_MODE_REL);
+-	aw8624->stop_timer.function = qti_hap_stop_timer;
+-	hrtimer_init(&aw8624->hap_disable_timer, CLOCK_MONOTONIC,
+-		     HRTIMER_MODE_REL);
+-	aw8624->hap_disable_timer.function = qti_hap_disable_timer;
++	hrtimer_setup(&aw8624->stop_timer, qti_hap_stop_timer, CLOCK_MONOTONIC, HRTIMER_MODE_REL);
++	hrtimer_setup(&aw8624->hap_disable_timer, qti_hap_disable_timer, CLOCK_MONOTONIC, HRTIMER_MODE_REL);
+ 
+ 	/* haptic init */
+ 	mutex_lock(&aw8624->lock);
+diff --git a/drivers/input/misc/aw8622x_haptic/aw_haptic.c b/drivers/input/misc/aw8622x_haptic/aw_haptic.c
+index 1e723e96330b8dbf5fe4ee23fd071667fa8f384a..d97669641e91fcc15b85a995a26010a1331fa594 100644
+--- a/drivers/input/misc/aw8622x_haptic/aw_haptic.c
++++ b/drivers/input/misc/aw8622x_haptic/aw_haptic.c
+@@ -1,3 +1,4 @@
++#include <linux/gpio.h>
+ #include <linux/module.h>
+ #include <linux/pinctrl/consumer.h>
+ #include <linux/kernel.h>
+@@ -382,7 +383,7 @@ static int awinic_i2c_probe(struct i2c_client *i2c)
+ 	}
+ 	if (gpio_is_valid(awinic->irq_gpio)) {
+ 		ret = gpio_request_one(awinic->irq_gpio,
+-					    GPIOF_DIR_IN, "awinic_int");
++					    GPIOF_IN, "awinic_int");
+ 		if (ret) {
+ 			aw_dev_err(&i2c->dev, "%s: int request failed\n",
+ 				   __func__);
+diff --git a/drivers/input/misc/aw86927_haptic/Makefile b/drivers/input/misc/aw86927_haptic/Makefile
+new file mode 100644
+index 0000000000000000000000000000000000000000..c10f6b6ba67f4a1bb7cde9c59ee718a965f561e7
+--- /dev/null
++++ b/drivers/input/misc/aw86927_haptic/Makefile
+@@ -0,0 +1,3 @@
++
++aw8697-haptic-objs = aw_haptic.o ringbuffer.o aw86927.o aw8697.o
++obj-$(CONFIG_INPUT_AW86927_HAPTIC)	+= aw8697-haptic.o
+diff --git a/drivers/input/misc/aw86927_haptic/aw86927.c b/drivers/input/misc/aw86927_haptic/aw86927.c
+index a5e1546525e43a09a069cbedc850d9350494542d..3bf29017830a4c11b2bac186d093f10fd8d64105 100644
+--- a/drivers/input/misc/aw86927_haptic/aw86927.c
++++ b/drivers/input/misc/aw86927_haptic/aw86927.c
+@@ -12,6 +12,7 @@
+  * Free Software Foundation;  either version 2 of the  License, or (at your
+  * option) any later version.
+  */
++#include <linux/vmalloc.h>
+ #include <linux/module.h>
+ #include <linux/kernel.h>
+ #include <linux/i2c.h>
+@@ -142,7 +143,7 @@ static int aw86927_i2c_writes(struct aw86927 *aw86927, unsigned char reg_addr,
+ 
+ 	return ret;
+ }
+-int aw86927_i2c_reads(struct aw86927 *aw86927, unsigned char reg_addr,
++static int aw86927_i2c_reads(struct aw86927 *aw86927, unsigned char reg_addr,
+ 		      unsigned char *buf, unsigned int len)
+ {
+ 	int ret;
+@@ -1161,7 +1162,7 @@ static int aw86927_haptic_get_lra_resistance(struct aw86927 *aw86927)
+ 	return 0;
+ }
+ 
+-void aw86927_vibrate_params_init(struct aw86927 *aw86927)
++static void aw86927_vibrate_params_init(struct aw86927 *aw86927)
+ {
+ 	unsigned char i = 0;
+ 	unsigned char reg_val = 0;
+@@ -1223,11 +1224,8 @@ static void aw86927_haptic_misc_para_init(struct aw86927 *aw86927)
+ 	aw86927->f0_cali_status = true;
+ 	aw86927->rtp_routine_on = 0;
+ 	aw86927->rtp_num_max = awinic_rtp_name_len;
+-	hrtimer_init(&aw86927->stop_timer, CLOCK_MONOTONIC, HRTIMER_MODE_REL);
+-	aw86927->stop_timer.function = qti_hap_stop_timer;
+-	hrtimer_init(&aw86927->hap_disable_timer, CLOCK_MONOTONIC,
+-		     HRTIMER_MODE_REL);
+-	aw86927->hap_disable_timer.function = qti_hap_disable_timer;
++	hrtimer_setup(&aw86927->stop_timer, qti_hap_stop_timer, CLOCK_MONOTONIC, HRTIMER_MODE_REL);
++	hrtimer_setup(&aw86927->hap_disable_timer, qti_hap_disable_timer, CLOCK_MONOTONIC, HRTIMER_MODE_REL);
+ 	/* Unlock register */
+ 	aw86927_i2c_write(aw86927, AW86927_REG_TMCFG,
+ 			  AW86927_BIT_TMCFG_TM_UNLOCK);
+@@ -3759,9 +3757,7 @@ static void aw86927_haptic_audio_init(struct aw86927 *aw86927)
+ 
+ 	aw86927->haptic_audio.delay_val = 1;
+ 	aw86927->haptic_audio.timer_val = 21318;
+-	hrtimer_init(&aw86927->haptic_audio.timer, CLOCK_MONOTONIC,
+-		     HRTIMER_MODE_REL);
+-	aw86927->haptic_audio.timer.function = aw86927_haptic_audio_timer_func;
++	hrtimer_setup(&aw86927->haptic_audio.timer, aw86927_haptic_audio_timer_func, CLOCK_MONOTONIC, HRTIMER_MODE_REL);
+ 	INIT_WORK(&aw86927->haptic_audio.work,
+ 		  aw86927_haptic_audio_work_routine);
+ 	mutex_init(&aw86927->haptic_audio.lock);
+@@ -4324,8 +4320,7 @@ int aw86927_vibrator_init(struct aw86927 *aw86927)
+ 		return ret;
+ 	}
+ 
+-	hrtimer_init(&aw86927->timer, CLOCK_MONOTONIC, HRTIMER_MODE_REL);
+-	aw86927->timer.function = aw86927_vibrator_timer_func;
++	hrtimer_setup(&aw86927->timer, aw86927_vibrator_timer_func, CLOCK_MONOTONIC, HRTIMER_MODE_REL);
+ 	INIT_WORK(&aw86927->vibrator_work, aw86927_vibrator_work_routine);
+ 	INIT_WORK(&aw86927->rtp_work, aw86927_rtp_work_routine);
+ 	mutex_init(&aw86927->lock);
+diff --git a/drivers/input/misc/aw86927_haptic/aw8697.c b/drivers/input/misc/aw86927_haptic/aw8697.c
+index 29ecb49354cadc1cfbe554a6479902f0c0a22470..2c349c5a4574399a098c7eb735d842eb2af9fbc2 100644
+--- a/drivers/input/misc/aw86927_haptic/aw8697.c
++++ b/drivers/input/misc/aw86927_haptic/aw8697.c
+@@ -12,6 +12,7 @@
+  * Free Software Foundation;  either version 2 of the  License, or (at your
+  * option) any later version.
+  */
++#include <linux/vmalloc.h>
+ #include <linux/module.h>
+ #include <linux/kernel.h>
+ #include <linux/i2c.h>
+@@ -242,7 +243,7 @@ static int aw8697_i2c_writes(struct aw8697 *aw8697, unsigned char reg_addr,
+ 	return ret;
+ }
+ 
+-int aw8697_i2c_reads(struct aw8697 *aw8697, unsigned char reg_addr,
++static int aw8697_i2c_reads(struct aw8697 *aw8697, unsigned char reg_addr,
+ 		     unsigned char *buf, unsigned int len)
+ {
+ 	int ret;
+@@ -4419,8 +4420,7 @@ int aw8697_vibrator_init(struct aw8697 *aw8697)
+ 		return ret;
+ 	}
+ 	g_aw8697 = aw8697;
+-	hrtimer_init(&aw8697->timer, CLOCK_MONOTONIC, HRTIMER_MODE_REL);
+-	aw8697->timer.function = aw8697_vibrator_timer_func;
++	hrtimer_setup(&aw8697->timer, aw8697_vibrator_timer_func, CLOCK_MONOTONIC, HRTIMER_MODE_REL);
+ 	INIT_WORK(&aw8697->vibrator_work, aw8697_vibrator_work_routine);
+ 	INIT_WORK(&aw8697->rtp_work, aw8697_rtp_work_routine);
+ 
+@@ -4454,18 +4454,13 @@ int aw8697_haptic_init(struct aw8697 *aw8697)
+ 	aw8697->haptic_audio.timer_val = 21318;
+ 	aw8697->f0_cali_status = true;
+ 
+-	hrtimer_init(&aw8697->haptic_audio.timer, CLOCK_MONOTONIC,
+-		     HRTIMER_MODE_REL);
+-	aw8697->haptic_audio.timer.function = aw8697_haptic_audio_timer_func;
++	hrtimer_setup(&aw8697->haptic_audio.timer, aw8697_haptic_audio_timer_func, CLOCK_MONOTONIC, HRTIMER_MODE_REL);
+ 	INIT_WORK(&aw8697->haptic_audio.work, aw8697_haptic_audio_work_routine);
+ 
+ 	mutex_init(&aw8697->haptic_audio.lock);
+ 
+-	hrtimer_init(&aw8697->stop_timer, CLOCK_MONOTONIC, HRTIMER_MODE_REL);
+-	aw8697->stop_timer.function = qti_hap_stop_timer;
+-	hrtimer_init(&aw8697->hap_disable_timer, CLOCK_MONOTONIC,
+-		     HRTIMER_MODE_REL);
+-	aw8697->hap_disable_timer.function = qti_hap_disable_timer;
++	hrtimer_setup(&aw8697->stop_timer, qti_hap_stop_timer, CLOCK_MONOTONIC, HRTIMER_MODE_REL);
++	hrtimer_setup(&aw8697->hap_disable_timer, qti_hap_disable_timer, CLOCK_MONOTONIC, HRTIMER_MODE_REL);
+ 
+ 	/* haptic init */
+ 	mutex_lock(&aw8697->lock);
+diff --git a/drivers/input/misc/aw86927_haptic/aw_haptic.c b/drivers/input/misc/aw86927_haptic/aw_haptic.c
+index 6994e5671389389bd0eacee1e4419914fec8dd5d..9cf430539df91402dab56981d11b7e81ec921d77 100644
+--- a/drivers/input/misc/aw86927_haptic/aw_haptic.c
++++ b/drivers/input/misc/aw86927_haptic/aw_haptic.c
+@@ -26,6 +26,7 @@
+ 
+  */
+ 
++#include <linux/gpio.h>
+ #include <linux/module.h>
+ #include <linux/pinctrl/consumer.h>
+ 
+@@ -1012,7 +1013,7 @@ static int awinic_i2c_probe(struct i2c_client *i2c)
+ 	if (gpio_is_valid(awinic->irq_gpio)) {
+ 		ret = gpio_request_one(awinic->irq_gpio,
+ 
+-					    GPIOF_DIR_IN, "awinic_int");
++					    GPIOF_IN, "awinic_int");
+ 
+ 		if (ret) {
+ 			aw_err("%s: int request failed\n", __func__);
+diff --git a/drivers/input/misc/aw86927_haptic/ringbuffer.c b/drivers/input/misc/aw86927_haptic/ringbuffer.c
+index 62ef3997272579ec20c06a047740f169d4a02999..901eae7e3b6f6406af3d0c32181ada8454dfd9da 100644
+--- a/drivers/input/misc/aw86927_haptic/ringbuffer.c
++++ b/drivers/input/misc/aw86927_haptic/ringbuffer.c
+@@ -26,7 +26,7 @@ struct rb {
+ 
+ struct rb *grb;
+ 
+-int32_t get_free_size(int32_t tail, int32_t head)
++static int32_t get_free_size(int32_t tail, int32_t head)
+ {
+ 	if (head == tail)
+ 		return BUFFER_SIZE - 1;
+diff --git a/drivers/input/misc/qcom-hv-haptics-debugfs.c b/drivers/input/misc/qcom-hv-haptics-debugfs.c
+index f5cf75039108ceca5795e4aa9eae7f8dabadea51..f3df2afce0bd0579e1cc1de9b8c7ebb3b8f0cba9 100644
+--- a/drivers/input/misc/qcom-hv-haptics-debugfs.c
++++ b/drivers/input/misc/qcom-hv-haptics-debugfs.c
+@@ -656,12 +656,12 @@ static int haptics_add_debugfs(struct dentry *hap_dir, struct haptics_effect *ef
+ 	return rc;
+ }
+ 
+-void haptics_remove_debugfs(struct haptics_chip *chip)
++static void haptics_remove_debugfs(struct haptics_chip *chip)
+ {
+ 	debugfs_remove_recursive(chip->debugfs_dir);
+ }
+ 
+-int haptics_create_debugfs(struct haptics_chip *chip)
++static int haptics_create_debugfs(struct haptics_chip *chip)
+ {
+ 	struct dentry *hap_dir, *file;
+ 	int rc = 0;
+diff --git a/drivers/input/misc/qcom-hv-haptics.c b/drivers/input/misc/qcom-hv-haptics.c
+index 7cc9c3521fe91740ced75924a1f6eb5ae98162c0..c0fb8e5944f3d97491d18f2cf1609ae66f5d4e73 100644
+--- a/drivers/input/misc/qcom-hv-haptics.c
++++ b/drivers/input/misc/qcom-hv-haptics.c
+@@ -16,6 +16,7 @@
+ #include <linux/jiffies.h>
+ #include <linux/kernel.h>
+ #include <linux/module.h>
++#include <linux/vmalloc.h>
+ #include <linux/nvmem-consumer.h>
+ #include <linux/of.h>
+ #include <linux/of_address.h>
+@@ -6361,8 +6362,7 @@ static int haptics_probe(struct platform_device *pdev)
+ 	mutex_init(&chip->play.lock);
+ 	disable_irq_nosync(chip->fifo_empty_irq);
+ 	chip->fifo_empty_irq_en = false;
+-	hrtimer_init(&chip->hbst_off_timer, CLOCK_MONOTONIC, HRTIMER_MODE_REL);
+-	chip->hbst_off_timer.function = haptics_disable_hbst_timer;
++	hrtimer_setup(&chip->hbst_off_timer, haptics_disable_hbst_timer, CLOCK_MONOTONIC, HRTIMER_MODE_REL);
+ 	INIT_DELAYED_WORK(&chip->stop_work, haptics_stop_constant_effect_play);
+ 	INIT_WORK(&chip->set_gain_work, haptics_set_gain_work);
+ 
+@@ -6460,7 +6460,7 @@ destroy_ff:
+ 	return rc;
+ }
+ 
+-static int haptics_remove(struct platform_device *pdev)
++static void haptics_remove(struct platform_device *pdev)
+ {
+ 	struct haptics_chip *chip = dev_get_drvdata(&pdev->dev);
+ 
+@@ -6476,8 +6476,6 @@ static int haptics_remove(struct platform_device *pdev)
+ 	haptics_remove_debugfs(chip);
+ 	input_unregister_device(chip->input_dev);
+ 	dev_set_drvdata(chip->dev, NULL);
+-
+-	return 0;
+ }
+ 
+ static void haptics_ds_suspend_config(struct device *dev)
+diff --git a/drivers/input/stmvl53l5/Kconfig b/drivers/input/stmvl53l5/Kconfig
+index 96c6e06b2355be29db9679463f665105b449e51b..db71be69425ee92beb981db625383abb575ec96e 100644
+--- a/drivers/input/stmvl53l5/Kconfig
++++ b/drivers/input/stmvl53l5/Kconfig
+@@ -7,4 +7,3 @@ config STMVL53L5
+ 	help
+ 	This enables the ST stmvl53l5 driver
+ endmenu
+-
+diff --git a/drivers/input/stmvl53l5/Makefile b/drivers/input/stmvl53l5/Makefile
+index 680b8f9e7e8f406d85d1e2457a81ca7338a95886..61b4d95cc8160e06e9f862d701fe65c12c317bf0 100644
+--- a/drivers/input/stmvl53l5/Makefile
++++ b/drivers/input/stmvl53l5/Makefile
+@@ -1,2 +1,3 @@
++
+ obj-$(CONFIG_STMVL53L5) += stmvl53l5.o
+ stmvl53l5-objs := stmvl53l5_register_utils.o stmvl53l5_power.o stmvl53l5_platform.o stmvl53l5_load_firmware.o stmvl53l5_module.o
+diff --git a/drivers/input/stmvl53l5/stmvl53l5_load_firmware.c b/drivers/input/stmvl53l5/stmvl53l5_load_firmware.c
+index c410479f8a962496072289cd7aa88e293e4b024f..c948b5fa7957255555c4ca3012cbbda2f4782158 100644
+--- a/drivers/input/stmvl53l5/stmvl53l5_load_firmware.c
++++ b/drivers/input/stmvl53l5/stmvl53l5_load_firmware.c
+@@ -1007,7 +1007,7 @@ exit:
+ 	return status;
+ }
+ 
+-int32_t stmvl53l5_load_firmware(struct stmvl53l5_dev_t *p_dev)
++static int32_t stmvl53l5_load_firmware(struct stmvl53l5_dev_t *p_dev)
+ {
+ 	int32_t status = STATUS_OK;
+ 
+diff --git a/drivers/input/stmvl53l5/stmvl53l5_module.c b/drivers/input/stmvl53l5/stmvl53l5_module.c
+index adcb3f3b2668af9d7a650b18f56d63870acbce6a..be0e5ad1ab2cbec37b7dd48b0505b0e25c4dcf34 100644
+--- a/drivers/input/stmvl53l5/stmvl53l5_module.c
++++ b/drivers/input/stmvl53l5/stmvl53l5_module.c
+@@ -984,3 +984,5 @@ static void __exit stmvl53l5_module_exit(void)
+ module_init(stmvl53l5_module_init);
+ module_exit(stmvl53l5_module_exit);
+ MODULE_LICENSE("GPL");
++
++MODULE_DESCRIPTION("stmvl53l5 for Qualcomm Waipio");
+diff --git a/drivers/input/touchscreen/Kconfig b/drivers/input/touchscreen/Kconfig
+index 7d5b72ee07fa1313da39a625b5129a0459720865..958515cf35405501a26563a61851e8ca8aba2fa3 100644
+--- a/drivers/input/touchscreen/Kconfig
++++ b/drivers/input/touchscreen/Kconfig
+@@ -1425,3 +1425,9 @@ config TOUCHSCREEN_HIMAX_HX83112B
+ 	  module will be called himax_hx83112b.
+ 
+ endif
++
++source "drivers/input/touchscreen/xiaomi/Kconfig"
++
++source "drivers/input/touchscreen/fts_spi/Kconfig"
++
++source "drivers/input/touchscreen/synaptics_s3907/Kconfig"
+diff --git a/drivers/input/touchscreen/Makefile b/drivers/input/touchscreen/Makefile
+index ab9abd151078831a4b22d6998e00ef74fe01c356..c7c26b2d2bcae708cb05c8dff2f7b04d6939113b 100644
+--- a/drivers/input/touchscreen/Makefile
++++ b/drivers/input/touchscreen/Makefile
+@@ -120,3 +120,9 @@ obj-$(CONFIG_TOUCHSCREEN_IQS5XX)	+= iqs5xx.o
+ obj-$(CONFIG_TOUCHSCREEN_IQS7211)	+= iqs7211.o
+ obj-$(CONFIG_TOUCHSCREEN_ZINITIX)	+= zinitix.o
+ obj-$(CONFIG_TOUCHSCREEN_HIMAX_HX83112B)	+= himax_hx83112b.o
++
++obj-$(CONFIG_TOUCHSCREEN_XIAOMI_TOUCHFEATURE) += xiaomi/
++
++obj-y += fts_spi/
++
++obj-y += synaptics_s3907/
+diff --git a/drivers/input/touchscreen/fts_spi/Makefile b/drivers/input/touchscreen/fts_spi/Makefile
+index d50fc42a73140c747924ee1ab985c86303c78b68..0c9aba0df075f2ba2cd18f44a0370f8f9e6ff116 100644
+--- a/drivers/input/touchscreen/fts_spi/Makefile
++++ b/drivers/input/touchscreen/fts_spi/Makefile
+@@ -1,5 +1,6 @@
++
+ ccflags-y += -DCONFIG_I2C_BY_DMA
+-ifneq ($(KERNELRELEASE),)
++
+     ccflags-y += -I$(srctree)/drivers/misc/hwid/
+     obj-$(CONFIG_TOUCHSCREEN_ST_FTS_V521_SPI) := fts_touch_spi.o
+     fts_touch_spi-y := fts_lib/ftsCompensation.o \
+@@ -13,20 +14,3 @@ ifneq ($(KERNELRELEASE),)
+ 			fts_lib/ftsGesture.o \
+ 			fts_proc.o \
+ 			fts.o
+-else
+-    KDIR = $(OUT)/obj/KERNEL_OBJ
+-    CROSS_COMPILE = $(ANDROID_TOOLCHAIN)/aarch64-linux-android-
+-    CLANG = $(ANDROID_BUILD_TOP)/prebuilts/clang/host/linux-x86/clang-r370808
+-    REAL_CC = $(CLANG)/bin/clang
+-    AR = $(CLANG)/bin/llvm-ar
+-    LLVM_NM = $(CLANG)/bin/llvm-nm
+-    LD = $(CLANG)/bin/ld.lld
+-
+-.PHONY: clean
+-
+-default:
+-	$(MAKE) ARCH=arm64 CROSS_COMPILE=$(CROSS_COMPILE) REAL_CC=$(REAL_CC) CLANG_TRIPLE=aarch64-linux-gnu- AR=$(AR) LLVM_NM=$(LLVM_NM) LD=$(LD) -C $(KDIR) M=$(PWD) modules
+-clean:
+-	@rm -rf *.o* *.order *.symvers *.mod* .*.o.cmd .*.mod.o.cmd .*.ko.cmd .tmp_versions *.ko
+-	@find -name *.o | xargs rm -f
+-endif
+diff --git a/drivers/input/touchscreen/fts_spi/fts.c b/drivers/input/touchscreen/fts_spi/fts.c
+index 53552466d04e259598a2116d84a4cb7a192d0239..6def6fc8e4e91c2febfe0c0e3b32b1f50ce810f9 100644
+--- a/drivers/input/touchscreen/fts_spi/fts.c
++++ b/drivers/input/touchscreen/fts_spi/fts.c
+@@ -27,6 +27,7 @@
+ * \file fts.c
+ * \brief It is the main file which contains all the most important functions generally used by a device driver the driver
+ */
++#include <linux/vmalloc.h>
+ #include <linux/device.h>
+ #include <linux/init.h>
+ #include <linux/kernel.h>
+@@ -196,7 +197,7 @@ static int fts_set_vsync_mode(struct fts_ts_info *info, u32 fps);
+ * Release all the touches in the linux input subsystem
+ * @param info pointer to fts_ts_info which contains info about the device and its hw setup
+ */
+-void release_all_touches(struct fts_ts_info *info)
++static void release_all_touches(struct fts_ts_info *info)
+ {
+ 	unsigned int type = MT_TOOL_FINGER;
+ 	int i;
+@@ -376,7 +377,7 @@ static ssize_t fts_fw_test_show(struct device *dev,
+  * @param feature code of the feature that want to be tested
+  * @return OK if is possible to enable/disable feature, ERROR_OP_NOT_ALLOW in case of any other conflict
+  */
+-int check_feature_feasibility(struct fts_ts_info *info, unsigned int feature)
++static int check_feature_feasibility(struct fts_ts_info *info, unsigned int feature)
+ {
+ 	int res = OK;
+ 
+@@ -2590,6 +2591,8 @@ static int fts_set_report_rate(struct fts_ts_info *info, u32 rate)
+ 
+ static const char *fts_get_config(struct fts_ts_info *info);
+ 
++int fts_enable_touch_delta(bool en);
++
+ int fts_enable_touch_delta(bool en)
+ {
+ 	if (en)
+@@ -2601,7 +2604,7 @@ int fts_enable_touch_delta(bool en)
+ 	return 0;
+ }
+ 
+-void fts_enable_thp_onoff(int enable)
++static void fts_enable_thp_onoff(int enable)
+ {
+ 	u8 cmd_off[] = { 0xa0, 0x00, 0x00 };
+ 	u8 cmd_on[] = { 0xa0, 0x00, 0x01 };
+@@ -2640,7 +2643,7 @@ void fts_enable_thp_onoff(int enable)
+ 	return;
+ }
+ 
+-int fts_hover_auto_tune(struct fts_ts_info *info)
++static int fts_hover_auto_tune(struct fts_ts_info *info)
+ {
+ 	int res = OK;
+ 	u8 sett[2];
+@@ -3526,7 +3529,7 @@ DEVICE_ATTR(secure_touch, (S_IRUGO | S_IWUSR | S_IWGRP), fts_secure_touch_show,
+  * @param info pointer to fts_ts_info which contains info about the device and its hw setup
+  * @param key_code	button value
+  */
+-void fts_input_report_key(struct fts_ts_info *info, int key_code)
++static void fts_input_report_key(struct fts_ts_info *info, int key_code)
+ {
+ 	mutex_lock(&info->input_report_mutex);
+ 	input_report_key(info->input_dev, key_code, 1);
+@@ -4682,7 +4685,7 @@ const char *fts_get_limit(struct fts_ts_info *info)
+ *	The function perform a fw update of the IC in case of crc error or a new fw version and then understand if the IC need to be re-initialized again.
+ *	@return  OK if success or an error code which specify the type of error encountered
+ */
+-int fts_fw_update(struct fts_ts_info *info, const char *fw_name, int force)
++static int fts_fw_update(struct fts_ts_info *info, const char *fw_name, int force)
+ {
+ 	u8 error_to_search[4] = { EVT_TYPE_ERROR_CRC_CX_HEAD,
+ 				  EVT_TYPE_ERROR_CRC_CX,
+diff --git a/drivers/input/touchscreen/fts_spi/fts_lib/Makefile b/drivers/input/touchscreen/fts_spi/fts_lib/Makefile
+index 64a9a5c0a3a9fcab13523a864b7dbc816ef86c06..0bf20d65bc6f1c6366dad422dd4b87c001708d6b 100644
+--- a/drivers/input/touchscreen/fts_spi/fts_lib/Makefile
++++ b/drivers/input/touchscreen/fts_spi/fts_lib/Makefile
+@@ -1,7 +1,7 @@
++
+ #
+ # Makefile for the FTS touchscreen driver.
+ #
+ 
+ 
+ obj-$(CONFIG_TOUCHSCREEN_ST_FTS_V521) += ftsCompensation.o ftsCore.o ftsError.o ftsFrame.o ftsIO.o ftsTest.o ftsTool.o ftsFlash.o ftsGesture.o
+-
+diff --git a/drivers/input/touchscreen/fts_spi/fts_lib/ftsCompensation.c b/drivers/input/touchscreen/fts_spi/fts_lib/ftsCompensation.c
+index a5d3e6c2cc4fd99e47a165b3d7f347c4d9b4ee76..000e3eb69d922f23b28ea15c6d9c8103d9df10df 100644
+--- a/drivers/input/touchscreen/fts_spi/fts_lib/ftsCompensation.c
++++ b/drivers/input/touchscreen/fts_spi/fts_lib/ftsCompensation.c
+@@ -438,7 +438,7 @@ int readSelfSenseCompensationData(u8 type, SelfSenseData *data)
+ * @param global pointer to a variable which will contain the TOT MS initialization data
+ * @return OK if success or an error code which specify the type of error encountered
+ */
+-int readTotMutualSenseGlobalData(u64 *address, TotMutualSenseData *global)
++static int readTotMutualSenseGlobalData(u64 *address, TotMutualSenseData *global)
+ {
+ 	int ret;
+ 	u8 data[COMP_DATA_GLOBAL];
+@@ -470,7 +470,7 @@ int readTotMutualSenseGlobalData(u64 *address, TotMutualSenseData *global)
+ * @param node pointer to MutualSenseData variable which will contain the TOT MS initialization data
+ * @return OK if success or an error code which specify the type of error encountered
+ */
+-int readTotMutualSenseNodeData(u64 address, TotMutualSenseData *node)
++static int readTotMutualSenseNodeData(u64 address, TotMutualSenseData *node)
+ {
+ 	int ret, i;
+ 	int size = node->header.force_node * node->header.sense_node;
+diff --git a/drivers/input/touchscreen/fts_spi/fts_lib/ftsCore.c b/drivers/input/touchscreen/fts_spi/fts_lib/ftsCore.c
+index 5960942b262a34664d03f0dd6b2ac065d07842a0..25bce0735167cf5e052ba8729446280a73de7a4d 100644
+--- a/drivers/input/touchscreen/fts_spi/fts_lib/ftsCore.c
++++ b/drivers/input/touchscreen/fts_spi/fts_lib/ftsCore.c
+@@ -1018,7 +1018,7 @@ int requestSyncFrame(u8 type)
+ 	return ret;
+ }
+ 
+-int calculateCRC8(u8 *u8_srcBuff, int size, u8 *crc)
++static int calculateCRC8(u8 *u8_srcBuff, int size, u8 *crc)
+ {
+ 	u8 u8_remainder;
+ 	u8 bit;
+diff --git a/drivers/input/touchscreen/fts_spi/fts_lib/ftsIO.c b/drivers/input/touchscreen/fts_spi/fts_lib/ftsIO.c
+index ac09f486f34cdb99c25a9c6476c8afd247eb0f42..f358d842ecacfc875dad45cb60a3a84406b6fec4 100644
+--- a/drivers/input/touchscreen/fts_spi/fts_lib/ftsIO.c
++++ b/drivers/input/touchscreen/fts_spi/fts_lib/ftsIO.c
+@@ -61,7 +61,7 @@ int openChannel(void *clt)
+ 	logError(0, "%s openChannel: SAD: %02X \n", tag, I2CSAD);
+ #else
+ 	logError(1, "%s %s: spi_master: flags = %04X !\n", tag, __func__,
+-		 ((struct spi_device *)client)->master->flags);
++		 ((struct spi_device *)client)->controller->flags);
+ 	logError(
+ 		1,
+ 		"%s %s: spi_device: max_speed = %d chip select = %02X bits_per_words = %d mode = %04X !\n",
+diff --git a/drivers/input/touchscreen/fts_spi/fts_lib/ftsTest.c b/drivers/input/touchscreen/fts_spi/fts_lib/ftsTest.c
+index 180bc50f64253a105994cdc7c25a2c017462ef40..0f8760047fd2eb29036654d5576f4a3919a6f891 100644
+--- a/drivers/input/touchscreen/fts_spi/fts_lib/ftsTest.c
++++ b/drivers/input/touchscreen/fts_spi/fts_lib/ftsTest.c
+@@ -58,7 +58,7 @@ int initTestToDo(void)
+ 	/*** Initialize Limit File ***/
+ 	limit_file.size = 0;
+ 	limit_file.data = NULL;
+-	strlcpy(limit_file.name, " ", MAX_LIMIT_FILE_NAME);
++	strscpy(limit_file.name, " ", MAX_LIMIT_FILE_NAME);
+ 	tests.SelfHoverForceRaw = 0; /* /< SS Hover Force Raw min/Max test */
+ 	tests.SelfHoverSenceRaw = 0; /* /< SS Hover Sence Raw min/Max test */
+ 	tests.SelfHoverForceIxTotal =
+@@ -511,7 +511,7 @@ int checkLimitsMinMax(short *data, int row, int column, int min, int max)
+  * @param threshold threshold value allowed
+  * @return OK if the difference is <= to threshold otherwise ERROR_TEST_CHECK_FAIL
+  */
+-int checkLimitsGap(short *data, int row, int column, int threshold)
++static int checkLimitsGap(short *data, int row, int column, int threshold)
+ {
+ 	int i, j;
+ 	int min_node;
+@@ -3434,7 +3434,7 @@ ERROR_LIMITS:
+ 	return ret;
+ }
+ 
+-int production_test_ss_hover_raw(const char *path_limits, int stop_on_fail,
++static int production_test_ss_hover_raw(const char *path_limits, int stop_on_fail,
+ 				 TestToDo *todo)
+ {
+ 	int ret;
+@@ -4361,7 +4361,7 @@ ERROR_LIMITS:
+ 	return ret;
+ }
+ 
+-int production_test_ss_hover_ix(const char *path_limits, int stop_on_fail,
++static int production_test_ss_hover_ix(const char *path_limits, int stop_on_fail,
+ 				TestToDo *todo)
+ {
+ 	TotSelfSenseData ssHoverCompData;
+@@ -6185,7 +6185,7 @@ int getLimitsFile(const char *path, LimitFile *file)
+ 		file->size = 0;
+ 	}
+ 
+-	strlcpy(file->name, path, MAX_LIMIT_FILE_NAME);
++	strscpy(file->name, path, MAX_LIMIT_FILE_NAME);
+ 
+ 	if (strncmp(path, "NULL", 4) == 0) {
+ #ifdef LIMITS_H_FILE
+@@ -6277,7 +6277,7 @@ int freeLimitsFile(LimitFile *file)
+ 			logError(0, "%s Limit File was already freed!\n", tag);
+ 
+ 		file->size = 0;
+-		strlcpy(file->name, " ", MAX_LIMIT_FILE_NAME);
++		strscpy(file->name, " ", MAX_LIMIT_FILE_NAME);
+ 		return OK;
+ 	} else {
+ 		logError(1, "%s Passed a NULL argument! ERROR %08X \n", tag,
+diff --git a/drivers/input/touchscreen/fts_spi/fts_lib/ftsTool.c b/drivers/input/touchscreen/fts_spi/fts_lib/ftsTool.c
+index 2ca3a4c83633448b0694ca53b7acf735bed80b00..ae4809f76284cd5e806f78ad8519d2241ae6f6a9 100644
+--- a/drivers/input/touchscreen/fts_spi/fts_lib/ftsTool.c
++++ b/drivers/input/touchscreen/fts_spi/fts_lib/ftsTool.c
+@@ -53,7 +53,7 @@ char *printHex(char *label, u8 *buff, int count, u8 *result)
+ 
+ 	offset = strlen(label);
+ 
+-	strlcpy(result, label, offset);
++	strscpy(result, label, offset);
+ 
+ 	for (i = 0; i < count; i++) {
+ 		snprintf(temp, 4, "%02X ", buff[i]);
+@@ -72,7 +72,7 @@ char *printHex_data(char *label, u8 *buff, int count)
+ 	result = (char *)kmalloc(((offset + 4 * count) + 1) * sizeof(char),
+ 				 GFP_KERNEL);
+ 	if (result != NULL) {
+-		strlcpy(result, label, offset);
++		strscpy(result, label, offset);
+ 
+ 		for (i = 0; i < count; i++) {
+ 			snprintf(&result[offset], 4, "%02X ", buff[i]);
+diff --git a/drivers/input/touchscreen/fts_spi/fts_limits.h b/drivers/input/touchscreen/fts_spi/fts_limits.h
+index 7d34aa93c02ad94afa1c5a9740e798deb5cdedec..6591d89e0c2f647c35f4121fe45be0403a82037c 100644
+--- a/drivers/input/touchscreen/fts_spi/fts_limits.h
++++ b/drivers/input/touchscreen/fts_spi/fts_limits.h
+@@ -1,6 +1,6 @@
+ /*!
+ * \file fts_limits.h
+-* \brief Contains the size and the byte array of the production test limit file which contains thresholds used to test data 
++* \brief Contains the size and the byte array of the production test limit file which contains thresholds used to test data
+ */
+ 
+ #ifndef FTS_LIMITS_H
+diff --git a/drivers/input/touchscreen/synaptics_s3907/Makefile b/drivers/input/touchscreen/synaptics_s3907/Makefile
+index ef3c2bc5817c1ead5eff4c50a4c2aabfa5b13560..b9572bf2fac285a7d5989ceaebef285e6870d0f3 100644
+--- a/drivers/input/touchscreen/synaptics_s3907/Makefile
++++ b/drivers/input/touchscreen/synaptics_s3907/Makefile
+@@ -1,8 +1,9 @@
++
+ # Makefile for the Synaptics TCM touchscreen driver.
+ # Each configuration option enables a list of files.
+ # Makefile for the Synaptics TCM touchscreen driver.
+ # Each configuration option enables a list of files.
+-ifneq ($(KERNELRELEASE),)
++
+ 		obj-$(CONFIG_TOUCHSCREEN_SYNAPTICS_TCM_SPI)	+= synaptics_tcm_spi.o
+ 		obj-$(CONFIG_TOUCHSCREEN_SYNAPTICS_TCM_CORE)	+= synaptics_tcm_core_module.o
+ 		synaptics_tcm_core_module-y := synaptics_tcm_core.o synaptics_tcm_touch.o
+@@ -10,21 +11,3 @@ ifneq ($(KERNELRELEASE),)
+ 		obj-$(CONFIG_TOUCHSCREEN_SYNAPTICS_TCM_DEVICE)	+= synaptics_tcm_device.o
+ 		obj-$(CONFIG_TOUCHSCREEN_SYNAPTICS_TCM_TESTING) += synaptics_tcm_testing.o
+ 		obj-$(CONFIG_TOUCHSCREEN_SYNAPTICS_TCM_DIAGNOSTIC) += synaptics_tcm_diagnostics.o
+-
+-else
+-    KDIR = $(OUT)/obj/KERNEL_OBJ
+-    CROSS_COMPILE = $(ANDROID_TOOLCHAIN)/aarch64-linux-android-
+-    CLANG = $(ANDROID_BUILD_TOP)/prebuilts/clang/host/linux-x86/clang-r370808
+-    REAL_CC = $(CLANG)/bin/clang
+-    AR = $(CLANG)/bin/llvm-ar
+-    LLVM_NM = $(CLANG)/bin/llvm-nm
+-    LD = $(CLANG)/bin/ld.lld
+-
+-.PHONY: clean
+-
+-default:
+-	$(MAKE) ARCH=arm64 CROSS_COMPILE=$(CROSS_COMPILE) REAL_CC=$(REAL_CC) CLANG_TRIPLE=aarch64-linux-gnu- AR=$(AR) LLVM_NM=$(LLVM_NM) LD=$(LD) -C $(KDIR) M=$(PWD) modules
+-clean:
+-	@rm -rf *.o* *.order *.symvers *.mod* .*.o.cmd .*.mod.o.cmd .*.ko.cmd .tmp_versions *.ko
+-	@find -name *.o | xargs rm -f
+-endif
+diff --git a/drivers/input/touchscreen/synaptics_s3907/synaptics_tcm_core.c b/drivers/input/touchscreen/synaptics_s3907/synaptics_tcm_core.c
+index 3e52d2aa08e074cfdb5589e186a1adaa9a069e6b..8645ed65c4fa30fe8dd215e9d05884e388d5db63 100644
+--- a/drivers/input/touchscreen/synaptics_s3907/synaptics_tcm_core.c
++++ b/drivers/input/touchscreen/synaptics_s3907/synaptics_tcm_core.c
+@@ -2445,7 +2445,7 @@ exit:
+ 
+ /**
+  * syna_tcm_set_gpio() - request system gpio and set gpio config O/I
+- * 
++ *
+  * gpio_request --- request system gpio
+  * gpio_direction_input  --- input gpio
+  * gpio_direction_output --- output gpio
+@@ -2491,7 +2491,7 @@ static int syna_tcm_set_gpio(struct syna_tcm_hcd *tcm_hcd, int gpio,
+ 
+ /**
+  * syna_tcm_config_gpio() - set gpio config
+- * 
++ *
+  */
+ static int syna_tcm_config_gpio(struct syna_tcm_hcd *tcm_hcd)
+ {
+@@ -5005,7 +5005,7 @@ err_alloc_mem:
+ 	return retval;
+ }
+ 
+-static int syna_tcm_remove(struct platform_device *pdev)
++static void syna_tcm_remove(struct platform_device *pdev)
+ {
+ 	int idx;
+ 	struct syna_tcm_module_handler *mod_handler;
+@@ -5137,15 +5137,11 @@ static int syna_tcm_remove(struct platform_device *pdev)
+ 	kfree(tcm_hcd);
+ 	tcm_hcd = NULL;
+ 	gloab_tcm_hcd = NULL;
+-
+-	return 0;
+ }
+ 
+ static void syna_tcm_shutdown(struct platform_device *pdev)
+ {
+-	int retval;
+-
+-	retval = syna_tcm_remove(pdev);
++	syna_tcm_remove(pdev);
+ }
+ 
+ #ifdef CONFIG_PM
+diff --git a/drivers/input/touchscreen/synaptics_s3907/synaptics_tcm_reflash.c b/drivers/input/touchscreen/synaptics_s3907/synaptics_tcm_reflash.c
+index 6d6ee14f44c56113ea8aa4a78a81d799e42c6889..6cc450c5287afd36103aeb7d2b2cddfd3cd18f48 100644
+--- a/drivers/input/touchscreen/synaptics_s3907/synaptics_tcm_reflash.c
++++ b/drivers/input/touchscreen/synaptics_s3907/synaptics_tcm_reflash.c
+@@ -221,43 +221,43 @@ static struct device_attribute *attrs[] = {
+ 
+ static ssize_t reflash_sysfs_image_store(struct file *data_file,
+ 					 struct kobject *kobj,
+-					 struct bin_attribute *attributes,
++					 const struct bin_attribute *attributes,
+ 					 char *buf, loff_t pos, size_t count);
+ 
+ static ssize_t reflash_sysfs_lockdown_show(struct file *data_file,
+ 					   struct kobject *kobj,
+-					   struct bin_attribute *attributes,
++					   const struct bin_attribute *attributes,
+ 					   char *buf, loff_t pos, size_t count);
+ 
+ static ssize_t reflash_sysfs_lockdown_store(struct file *data_file,
+ 					    struct kobject *kobj,
+-					    struct bin_attribute *attributes,
++					    const struct bin_attribute *attributes,
+ 					    char *buf, loff_t pos,
+ 					    size_t count);
+ 
+ static ssize_t reflash_sysfs_lcm_show(struct file *data_file,
+ 				      struct kobject *kobj,
+-				      struct bin_attribute *attributes,
++				      const struct bin_attribute *attributes,
+ 				      char *buf, loff_t pos, size_t count);
+ 
+ static ssize_t reflash_sysfs_lcm_store(struct file *data_file,
+ 				       struct kobject *kobj,
+-				       struct bin_attribute *attributes,
++				       const struct bin_attribute *attributes,
+ 				       char *buf, loff_t pos, size_t count);
+ 
+ static ssize_t reflash_sysfs_oem_show(struct file *data_file,
+ 				      struct kobject *kobj,
+-				      struct bin_attribute *attributes,
++				      const struct bin_attribute *attributes,
+ 				      char *buf, loff_t pos, size_t count);
+ 
+ static ssize_t reflash_sysfs_oem_store(struct file *data_file,
+ 				       struct kobject *kobj,
+-				       struct bin_attribute *attributes,
++				       const struct bin_attribute *attributes,
+ 				       char *buf, loff_t pos, size_t count);
+ 
+ static ssize_t reflash_sysfs_cs_show(struct file *data_file,
+ 				     struct kobject *kobj,
+-				     struct bin_attribute *attributes,
++				     const struct bin_attribute *attributes,
+ 				     char *buf, loff_t pos, size_t count);
+ 
+ static struct bin_attribute bin_attrs[] = {
+@@ -557,7 +557,7 @@ exit:
+ 
+ static ssize_t reflash_sysfs_image_store(struct file *data_file,
+ 					 struct kobject *kobj,
+-					 struct bin_attribute *attributes,
++					 const struct bin_attribute *attributes,
+ 					 char *buf, loff_t pos, size_t count)
+ {
+ 	int retval;
+@@ -585,7 +585,7 @@ exit:
+ 
+ static ssize_t reflash_sysfs_lockdown_show(struct file *data_file,
+ 					   struct kobject *kobj,
+-					   struct bin_attribute *attributes,
++					   const struct bin_attribute *attributes,
+ 					   char *buf, loff_t pos, size_t count)
+ {
+ 	int retval;
+@@ -613,7 +613,7 @@ exit:
+ 
+ static ssize_t reflash_sysfs_lockdown_store(struct file *data_file,
+ 					    struct kobject *kobj,
+-					    struct bin_attribute *attributes,
++					    const struct bin_attribute *attributes,
+ 					    char *buf, loff_t pos, size_t count)
+ {
+ 	int retval;
+@@ -640,7 +640,7 @@ exit:
+ 
+ static ssize_t reflash_sysfs_lcm_show(struct file *data_file,
+ 				      struct kobject *kobj,
+-				      struct bin_attribute *attributes,
++				      const struct bin_attribute *attributes,
+ 				      char *buf, loff_t pos, size_t count)
+ {
+ 	int retval;
+@@ -665,7 +665,7 @@ exit:
+ 
+ static ssize_t reflash_sysfs_lcm_store(struct file *data_file,
+ 				       struct kobject *kobj,
+-				       struct bin_attribute *attributes,
++				       const struct bin_attribute *attributes,
+ 				       char *buf, loff_t pos, size_t count)
+ {
+ 	int retval;
+@@ -693,7 +693,7 @@ exit:
+ 
+ static ssize_t reflash_sysfs_oem_show(struct file *data_file,
+ 				      struct kobject *kobj,
+-				      struct bin_attribute *attributes,
++				      const struct bin_attribute *attributes,
+ 				      char *buf, loff_t pos, size_t count)
+ {
+ 	int retval;
+@@ -719,7 +719,7 @@ exit:
+ 
+ static ssize_t reflash_sysfs_oem_store(struct file *data_file,
+ 				       struct kobject *kobj,
+-				       struct bin_attribute *attributes,
++				       const struct bin_attribute *attributes,
+ 				       char *buf, loff_t pos, size_t count)
+ {
+ 	int retval;
+@@ -746,7 +746,7 @@ exit:
+ 
+ static ssize_t reflash_sysfs_cs_show(struct file *data_file,
+ 				     struct kobject *kobj,
+-				     struct bin_attribute *attributes,
++				     const struct bin_attribute *attributes,
+ 				     char *buf, loff_t pos, size_t count)
+ {
+ 	int retval;
+diff --git a/drivers/input/touchscreen/synaptics_s3907/synaptics_tcm_spi.c b/drivers/input/touchscreen/synaptics_s3907/synaptics_tcm_spi.c
+index f2c16f6103767cb41a69e2d64cdb3d8ef0a4eab8..97354b7215581c1cdc8a1bec4b12fd7ddc24a063 100644
+--- a/drivers/input/touchscreen/synaptics_s3907/synaptics_tcm_spi.c
++++ b/drivers/input/touchscreen/synaptics_s3907/synaptics_tcm_spi.c
+@@ -719,7 +719,7 @@ static int syna_tcm_spi_probe(struct spi_device *spi)
+ 	int retval;
+ 
+ 	LOGE(&spi->dev, "-----enter-----%s\n", __func__);
+-	if (spi->master->flags & SPI_MASTER_HALF_DUPLEX) {
++	if (spi->controller->flags & SPI_CONTROLLER_HALF_DUPLEX) {
+ 		LOGE(&spi->dev, "Full duplex not supported by host\n");
+ 		return -EIO;
+ 	}
+diff --git a/drivers/input/touchscreen/xiaomi/xiaomi_touch.c b/drivers/input/touchscreen/xiaomi/xiaomi_touch.c
+index 74d05aed52483265ef8149ebb4906433773fab02..a1e6ee522b6c882ab4199d0ad3773d6db3c88143 100644
+--- a/drivers/input/touchscreen/xiaomi/xiaomi_touch.c
++++ b/drivers/input/touchscreen/xiaomi/xiaomi_touch.c
+@@ -125,7 +125,7 @@ int unregister_xiaomi_touch_client(enum touch_id touch_id)
+ }
+ EXPORT_SYMBOL_GPL(unregister_xiaomi_touch_client);
+ 
+-int notify_oneshot_sensor(enum oneshot_sensor_type sensor_type, int value)
++static int queue_oneshot_sensor(enum oneshot_sensor_type sensor_type, int value)
+ {
+ 	struct oneshot_sensor *sensor;
+ 
+@@ -138,20 +138,36 @@ int notify_oneshot_sensor(enum oneshot_sensor_type sensor_type, int value)
+ 	if (atomic_read(&pocket_disable_gestures)) {
+ 		pr_info("gesture of type %d with value %d ignored due to pocket/nonui mode\n",
+ 			sensor_type, value);
+-	} else if (!atomic_read(&suspended)) {
++		return -EAGAIN;
++	}
++	if (!atomic_read(&suspended)) {
+ 		pr_info("gesture of type %d with value %d ignored because touch"
+ 			"screen is in resume state\n",
+ 			sensor_type, value);
+-	} else {
+-		sensor = oneshot_sensor_map[sensor_type];
+-		atomic_set(&sensor->pending_event, value);
+-		sysfs_notify(&touch_dev->kobj, NULL, sensor->status_name);
++		return -EAGAIN;
+ 	}
+ 
++	sensor = oneshot_sensor_map[sensor_type];
++	atomic_set(&sensor->pending_event, value);
++	sysfs_notify(&touch_dev->kobj, NULL, sensor->status_name);
++
+ 	return 0;
+ }
++
++int notify_oneshot_sensor(enum oneshot_sensor_type sensor_type, int value)
++{
++	int ret = queue_oneshot_sensor(sensor_type, value);
++
++	return ret == -EAGAIN ? 0 : ret;
++}
+ EXPORT_SYMBOL_GPL(notify_oneshot_sensor);
+ 
++bool xiaomi_touch_notify_double_tap(void)
++{
++	return !queue_oneshot_sensor(ONESHOT_SENSOR_DOUBLE_TAP, 1);
++}
++EXPORT_SYMBOL_GPL(xiaomi_touch_notify_double_tap);
++
+ /**
+  * oneshot_sensor_update_driver: - Enable/disable the touchscreen drivers gestures
+  *                                 related to the the oneshot sensors.
+@@ -447,35 +463,71 @@ const struct attribute_group *touch_attr_groups[] = {
+ 	NULL,
+ };
+ 
++/* Official HyperOS uses un-sized 0x54xx commands and an id/mode/value buffer.
++ * Keep this ABI separate from the sized upstream two-word request. Only the
++ * two identically named boolean gesture modes are translated for Marble.
++ * Other modes need individual semantic validation; never acknowledge a no-op.
++ */
++static int xiaomi_touch_legacy_mode(int mode)
++{
++	switch (mode) {
++	case 14: /* Touch_Doubletap_Mode in the Marble legacy header */
++		return TOUCH_MODE_DOUBLETAP_GESTURE;
++	case 21: /* Touch_Singletap_Gesture in the Marble legacy header */
++		return TOUCH_MODE_SINGLETAP_GESTURE;
++	default:
++		return -EOPNOTSUPP;
++	}
++}
++
+ static long xiaomi_touch_dev_ioctl(struct file *file, unsigned int cmd,
+ 				   unsigned long arg)
+ {
+ 	struct touch_mode_request request;
+-	int retval = 0;
+-
+-	if (copy_from_user(&request, (int __user *)arg, sizeof(request)))
+-		return -EFAULT;
+-
+-	pr_debug("cmd: %d, mode: %d, value: %d\n", _IOC_NR(cmd), request.mode,
+-		 request.value);
+-
+-	switch (_IOC_NR(cmd)) {
+-	case TOUCH_MODE_SET:
+-		retval = touch_mode_set(request.mode, request.value);
+-		break;
+-	case TOUCH_MODE_GET:
+-		request.value = touch_mode_get(request.mode);
+-		if (request.value < 0)
+-			retval = -EINVAL;
+-		else
+-			retval = copy_to_user((int __user *)arg, &request,
+-					      sizeof(request));
+-		break;
+-	default:
+-		retval = -EINVAL;
++	int legacy[3];
++	int mode, value, ret;
++
++	if (_IOC_TYPE(cmd) != 'T')
++		return -ENOTTY;
++	if (_IOC_SIZE(cmd) == 0 && _IOC_DIR(cmd) == _IOC_NONE) {
++		if (cmd != 0x5400 && cmd != 0x5401)
++			return -EOPNOTSUPP;
++		/* GET only promises two initialized input words. */
++		if (copy_from_user(legacy, (void __user *)arg,
++				   cmd == 0x5400 ? sizeof(legacy) : 2 * sizeof(int)))
++			return -EFAULT;
++		/* Marble has one primary touch surface; do not redirect other IDs. */
++		if (legacy[0] != 0 || active_touch_id != TOUCH_ID_PRIMARY)
++			return -EINVAL;
++		mode = xiaomi_touch_legacy_mode(legacy[1]);
++		if (mode < 0)
++			return mode;
++		if (cmd == 0x5400) {
++			if (legacy[2] != 0 && legacy[2] != 1)
++				return -EINVAL;
++			return touch_mode_set(mode, legacy[2]);
++		}
++		value = touch_mode_get(mode);
++		if (value < 0)
++			return value;
++		/* Official GET reads the first output word, not request.value. */
++		return copy_to_user((void __user *)arg, &value, sizeof(value)) ?
++			-EFAULT : 0;
+ 	}
+-
+-	return retval;
++	if (cmd != TOUCH_IOC_SET_CUR_VALUE && cmd != TOUCH_IOC_GET_CUR_VALUE)
++		return -ENOTTY;
++	if (copy_from_user(&request, (void __user *)arg, sizeof(request)))
++		return -EFAULT;
++	if ((unsigned int)request.mode >= TOUCH_MODE_NUM)
++		return -EINVAL;
++	if (cmd == TOUCH_IOC_SET_CUR_VALUE)
++		return touch_mode_set(request.mode, request.value);
++	ret = touch_mode_get(request.mode);
++	if (ret < 0)
++		return ret;
++	request.value = ret;
++	return copy_to_user((void __user *)arg, &request, sizeof(request)) ?
++		-EFAULT : 0;
+ }
+ 
+ static const struct file_operations xiaomitouch_dev_fops = {
+@@ -548,7 +600,7 @@ static bool touch_register_panel_event_notifier(
+ 	struct device_node *node;
+ 	struct drm_panel *panel;
+ 
+-	if (*cookie)
++	if (!IS_ERR_OR_NULL(*cookie))
+ 		return true;
+ 	count = of_count_phandle_with_args(np, property_name, NULL);
+ 	if (count <= 0)
+@@ -566,7 +618,7 @@ static bool touch_register_panel_event_notifier(
+ 	*cookie = panel_event_notifier_register(
+ 		tag, client, panel, touch_panel_event_callback, NULL);
+ 
+-	return !IS_ERR(*cookie);
++	return !IS_ERR_OR_NULL(*cookie);
+ }
+ 
+ static void *panel_cookie_primary, *panel_cookie_secondary;
+@@ -577,6 +629,10 @@ static void register_panel_handler(struct work_struct *work)
+ 	bool primary, secondary;
+ 
+ 	node = of_find_node_by_name(NULL, "xiaomi-touch");
++	if (!node) {
++		pr_err("missing xiaomi-touch node\n");
++		return;
++	}
+ 	primary = touch_register_panel_event_notifier(
+ 		node, "panel-primary", PANEL_EVENT_NOTIFICATION_PRIMARY,
+ 		PANEL_EVENT_NOTIFIER_CLIENT_XIAOMI_TOUCH_PRIMARY,
+@@ -585,6 +641,7 @@ static void register_panel_handler(struct work_struct *work)
+ 		node, "panel-secondary", PANEL_EVENT_NOTIFICATION_SECONDARY,
+ 		PANEL_EVENT_NOTIFIER_CLIENT_XIAOMI_TOUCH_SECONDARY,
+ 		&panel_cookie_secondary);
++	of_node_put(node);
+ 	if (!primary || !secondary) {
+ 		pr_info("Failed to register panel event notifier, trying again in 5 seconds!\n");
+ 		queue_delayed_work(register_panel_wq, &register_panel_work,
+@@ -608,7 +665,8 @@ static int __init xiaomi_touch_init(void)
+ 
+ 	oneshot_sensor_enable_wq =
+ 		create_singlethread_workqueue("oneshot_sensor_enable_wq");
+-	if (IS_ERR(oneshot_sensor_enable_wq)) {
++	if (!oneshot_sensor_enable_wq) {
++		ret = -ENOMEM;
+ 		pr_err("failed to create workqueue for oneshot sensor enabling\n");
+ 		goto create_oneshot_workqueue_err;
+ 	}
+@@ -623,6 +681,7 @@ static int __init xiaomi_touch_init(void)
+ 
+ 	touch_class = class_create("touch");
+ 	if (IS_ERR(touch_class)) {
++		ret = PTR_ERR(touch_class);
+ 		pr_err("failed to create class\n");
+ 		goto class_create_err;
+ 	}
+@@ -631,13 +690,15 @@ static int __init xiaomi_touch_init(void)
+ 		device_create_with_groups(touch_class, NULL, MKDEV(0, 0), NULL,
+ 					  touch_attr_groups, "touch_dev");
+ 	if (IS_ERR(touch_dev)) {
++		ret = PTR_ERR(touch_dev);
+ 		pr_err("failed to create device with sysfs group\n");
+ 		goto device_create_err;
+ 	}
+ 
+ 	register_panel_wq =
+ 		create_singlethread_workqueue("touch_register_panel_wq");
+-	if (IS_ERR(register_panel_wq)) {
++	if (!register_panel_wq) {
++		ret = -ENOMEM;
+ 		pr_err("failed to create workqueue for panel work\n");
+ 		goto create_workqueue_err;
+ 	}
+@@ -662,9 +723,9 @@ static void __exit xiaomi_touch_exit(void)
+ {
+ 	cancel_delayed_work_sync(&register_panel_work);
+ 	destroy_workqueue(register_panel_wq);
+-	if (!IS_ERR(panel_cookie_primary))
++	if (!IS_ERR_OR_NULL(panel_cookie_primary))
+ 		panel_event_notifier_unregister(panel_cookie_primary);
+-	if (!IS_ERR(panel_cookie_secondary))
++	if (!IS_ERR_OR_NULL(panel_cookie_secondary))
+ 		panel_event_notifier_unregister(panel_cookie_secondary);
+ 	device_unregister(touch_dev);
+ 	class_destroy(touch_class);
+diff --git a/drivers/input/touchscreen/xiaomi/xiaomi_touch.h b/drivers/input/touchscreen/xiaomi/xiaomi_touch.h
+index e3ccf472c758658bbdaf189027b778f11a680eff..669f06e9f205d81282943a4d0b546d10e29f6f4a 100644
+--- a/drivers/input/touchscreen/xiaomi/xiaomi_touch.h
++++ b/drivers/input/touchscreen/xiaomi/xiaomi_touch.h
+@@ -77,5 +77,7 @@ enum oneshot_sensor_type {
+  * happened or was revoked.
+  */
+ int notify_oneshot_sensor(enum oneshot_sensor_type sensor_type, int value);
++/* True only when the suspended touch device accepted the double tap. */
++bool xiaomi_touch_notify_double_tap(void);
+ 
+ #endif

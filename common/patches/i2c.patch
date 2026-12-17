@@ -1,0 +1,158 @@
+diff --git a/drivers/i2c/busses/Kconfig b/drivers/i2c/busses/Kconfig
+index 4515ded4338c56b7ca24bc100c24331fa1a78878..fbc44527efd43119f692322cf4ec8e9fcb7884ab 100644
+--- a/drivers/i2c/busses/Kconfig
++++ b/drivers/i2c/busses/Kconfig
+@@ -1597,3 +1597,17 @@ config I2C_VIRTIO
+           will be called i2c-virtio.
+ 
+ endmenu
++
++config I2C_MSM_GENI
++	tristate "Qualcomm Technologies Inc.'s GENI based I2C controller"
++	depends on ARCH_QCOM || COMPILE_TEST
++	depends on QCOM_GENI_SE
++	default n
++	help
++	  This driver supports GENI serial engine based I2C controller in
++	  master mode on the Qualcomm Technologies Inc.'s SoCs. If you say
++	  yes to this option, support will be included for the built-in I2C
++	  interface on the Qualcomm Technologies Inc.'s SoCs.
++
++	  This driver can also be built as a module.  If so, the module
++	  will be called i2c-msm-geni.
+diff --git a/drivers/i2c/busses/Makefile b/drivers/i2c/busses/Makefile
+index fb985769f5ff78a8de8aaa93668c7c4a7af590ac..bf72c94b9cb25622d3a6e4ccb116deee13894be2 100644
+--- a/drivers/i2c/busses/Makefile
++++ b/drivers/i2c/busses/Makefile
+@@ -163,3 +163,5 @@ obj-$(CONFIG_I2C_FSI)		+= i2c-fsi.o
+ obj-$(CONFIG_I2C_VIRTIO)	+= i2c-virtio.o
+ 
+ ccflags-$(CONFIG_I2C_DEBUG_BUS) := -DDEBUG
++
++obj-$(CONFIG_I2C_MSM_GENI)	+= i2c-msm-geni.o
+diff --git a/drivers/i2c/busses/i2c-msm-geni.c b/drivers/i2c/busses/i2c-msm-geni.c
+index d421d74f2b4293cc8fcae918ffc6568c17f15253..3ca60420c7492061ec81d4cf8b5a24e44657cfd1 100644
+--- a/drivers/i2c/busses/i2c-msm-geni.c
++++ b/drivers/i2c/busses/i2c-msm-geni.c
+@@ -34,7 +34,6 @@
+ #define SE_I2C_TX_TRANS_LEN		(0x26C)
+ #define SE_I2C_RX_TRANS_LEN		(0x270)
+ #define SE_I2C_SCL_COUNTERS		(0x278)
+-#define SE_GENI_M_GP_LENGTH		(0x910)
+ 
+ /* M_CMD OP codes for I2C */
+ #define I2C_WRITE		(0x1)
+@@ -131,7 +130,7 @@ enum i2c_line_state {
+ };
+ 
+ /* FTRACE Logging */
+-void i2c_trace_log(struct device *dev, const char *fmt, ...)
++static void i2c_trace_log(struct device *dev, const char *fmt, ...)
+ {
+ 	struct va_format vaf = {
+ 		.fmt = fmt,
+@@ -358,7 +357,7 @@ static int geni_i2c_clk_map_idx(struct geni_i2c_dev *gi2c)
+  *
+  * Return:	None
+  */
+-void geni_i2c_se_dump_dbg_regs(struct geni_se *se, void __iomem *base,
++static void geni_i2c_se_dump_dbg_regs(struct geni_se *se, void __iomem *base,
+ 				void *ipc)
+ {
+ 	u32 m_cmd0 = 0;
+@@ -527,7 +526,7 @@ static ssize_t capture_kpi_store(struct device *dev,
+ }
+ static DEVICE_ATTR_RW(capture_kpi);
+ 
+-struct geni_i2c_clk_fld *geni_i2c_get_itr_value(struct geni_i2c_dev *gi2c)
++static struct geni_i2c_clk_fld *geni_i2c_get_itr_value(struct geni_i2c_dev *gi2c)
+ {
+ 	struct geni_i2c_clk_fld *itr;
+ 
+@@ -1190,7 +1189,7 @@ static void gi2c_gsi_cb_err(struct msm_gpi_dma_async_tx_cb_param *cb,
+  *
+  * Return:  None.
+  */
+-void gi2c_gsi_tx_unmap(struct geni_i2c_dev *gi2c, u32 msg_idx, u32 wr_idx)
++static void gi2c_gsi_tx_unmap(struct geni_i2c_dev *gi2c, u32 msg_idx, u32 wr_idx)
+ {
+ 	if (gi2c->msgs[msg_idx].len > IMMEDIATE_DMA_LEN) {
+ 		geni_se_common_iommu_unmap_buf(gi2c->wrapper_dev, &gi2c->tx_ph[wr_idx],
+@@ -1449,7 +1448,7 @@ static struct msm_gpi_tre *setup_rx_tre(struct geni_i2c_dev *gi2c,
+ 	return rx_t;
+ }
+ 
+-void geni_i2c_get_immediate_dma_data(u8 *dword, int len, uint8_t *buf)
++static void geni_i2c_get_immediate_dma_data(u8 *dword, int len, uint8_t *buf)
+ {
+ 	int i = 0;
+ 
+@@ -2467,7 +2466,7 @@ static void gi2c_se_dma_clear_process(struct geni_i2c_dev *gi2c, struct i2c_msg
+  *
+  * Return: None
+  */
+-void geni_i2c_fifo_dma_rw(struct geni_i2c_dev *gi2c, struct i2c_msg msgs[], u32 msg_idx,
++static void geni_i2c_fifo_dma_rw(struct geni_i2c_dev *gi2c, struct i2c_msg msgs[], u32 msg_idx,
+ 			  enum geni_se_xfer_mode *mode, dma_addr_t *rx_dma, dma_addr_t *tx_dma,
+ 			  u8 *dma_buf, u32 m_param)
+ {
+@@ -3150,16 +3149,13 @@ static int geni_i2c_probe(struct platform_device *pdev)
+ 	return 0;
+ }
+ 
+-static int geni_i2c_remove(struct platform_device *pdev)
++static void geni_i2c_remove(struct platform_device *pdev)
+ {
+ 	struct geni_i2c_dev *gi2c = platform_get_drvdata(pdev);
+ 	int i;
+ 
+-	if (atomic_read(&gi2c->is_xfer_in_progress)) {
+-		I2C_LOG_ERR(gi2c->ipcl, true, gi2c->dev,
+-			    "%s: Xfer is in progress\n", __func__);
+-		return -EBUSY;
+-	}
++	/* Unregister clients and drain transfers before releasing DMA and PM. */
++	i2c_del_adapter(&gi2c->adap);
+ 
+ 	if (!pm_runtime_status_suspended(gi2c->dev)) {
+ 		if (geni_i2c_runtime_suspend(gi2c->dev))
+@@ -3183,7 +3179,6 @@ static int geni_i2c_remove(struct platform_device *pdev)
+ 	pm_runtime_put_noidle(gi2c->dev);
+ 	pm_runtime_set_suspended(gi2c->dev);
+ 	pm_runtime_disable(gi2c->dev);
+-	i2c_del_adapter(&gi2c->adap);
+ 
+ 	for (i = 0; i < arr_idx; i++)
+ 		gi2c_dev_dbg[i] = NULL;
+@@ -3196,7 +3191,6 @@ static int geni_i2c_remove(struct platform_device *pdev)
+ 
+ 	if (gi2c->ipcl)
+ 		ipc_log_context_destroy(gi2c->ipcl);
+-	return 0;
+ }
+ 
+ /**
+@@ -3559,3 +3553,5 @@ module_init(i2c_dev_init);
+ module_exit(i2c_dev_exit);
+ MODULE_LICENSE("GPL");
+ MODULE_ALIAS("platform:i2c_geni");
++
++MODULE_DESCRIPTION("i2c msm geni for Qualcomm Waipio");
+diff --git a/drivers/i2c/busses/i2c-qup-trace.h b/drivers/i2c/busses/i2c-qup-trace.h
+index f02e8cde72ecb023677a22e6a219501e8e313272..20f369d8c26bf987deec709b08f057836eda3735 100644
+--- a/drivers/i2c/busses/i2c-qup-trace.h
++++ b/drivers/i2c/busses/i2c-qup-trace.h
+@@ -27,7 +27,7 @@ TRACE_EVENT(i2c_log_info,
+ 		),
+ 
+ 		TP_fast_assign(
+-			__assign_str(name, name);
++			__assign_str(name);
+ 			WARN_ON_ONCE(vsnprintf(__get_dynamic_array(msg),
+ 									MAX_MSG_LEN, vaf->fmt,
+ 									*vaf->va) >= MAX_MSG_LEN);
+@@ -43,4 +43,3 @@ TRACE_EVENT(i2c_log_info,
+ #define TRACE_INCLUDE_PATH .
+ #define TRACE_INCLUDE_FILE i2c-qup-trace
+ #include <trace/define_trace.h>
+-

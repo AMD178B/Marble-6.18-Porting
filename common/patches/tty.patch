@@ -1,0 +1,392 @@
+diff --git a/drivers/tty/hvc/Kconfig b/drivers/tty/hvc/Kconfig
+index c2a4e88b328f35888cb44c0fe1ca5f57f2040e66..1e4169799e6fcb9d7de7afb214a7201f2bbad5f3 100644
+--- a/drivers/tty/hvc/Kconfig
++++ b/drivers/tty/hvc/Kconfig
+@@ -134,3 +134,13 @@ config HVCS
+ 	  will depend on arch specific APIs exported from hvcserver.ko
+ 	  which will also be compiled when this driver is built as a
+ 	  module.
++
++config HVC_GUNYAH
++	  tristate "Gunyah tty support"
++	  depends on GH_RM_DRV
++	  select HVC_DRIVER
++	  help
++	  This console exposes communication with other
++	  virtual machines in the Gunyah hypervisor. This
++	  option may also be used as an early console
++	  to another VM.
+diff --git a/drivers/tty/hvc/Makefile b/drivers/tty/hvc/Makefile
+index 98880e357941e88cb707f24398ed3fe02edb4812..8c744349a0aa133120d678be3f494f6cd90ddfa5 100644
+--- a/drivers/tty/hvc/Makefile
++++ b/drivers/tty/hvc/Makefile
+@@ -11,3 +11,5 @@ obj-$(CONFIG_HVC_IUCV)		+= hvc_iucv.o
+ obj-$(CONFIG_HVC_UDBG)		+= hvc_udbg.o
+ obj-$(CONFIG_HVC_RISCV_SBI)	+= hvc_riscv_sbi.o
+ obj-$(CONFIG_HVCS)		+= hvcs.o
++
++obj-$(CONFIG_HVC_GUNYAH)	+= hvc_gunyah.o
+diff --git a/drivers/tty/hvc/hvc_gunyah.c b/drivers/tty/hvc/hvc_gunyah.c
+index eb18ed8a795eabdc307852fc82d70947c67d8835..715170e8b9772a73bb330f132c5dd43d679a091a 100644
+--- a/drivers/tty/hvc/hvc_gunyah.c
++++ b/drivers/tty/hvc/hvc_gunyah.c
+@@ -122,7 +122,7 @@ static void gh_hvc_put_work_fn(struct work_struct *ws)
+ 	}
+ }
+ 
+-static int gh_hvc_get_chars(uint32_t vtermno, char *buf, int count)
++static ssize_t gh_hvc_get_chars(uint32_t vtermno, u8 *buf, size_t count)
+ {
+ 	int vm_name = vtermno_to_gh_vm_name(vtermno);
+ 
+@@ -133,7 +133,7 @@ static int gh_hvc_get_chars(uint32_t vtermno, char *buf, int count)
+ 				    buf, count, &fifo_lock);
+ }
+ 
+-static int gh_hvc_put_chars(uint32_t vtermno, const char *buf, int count)
++static ssize_t gh_hvc_put_chars(uint32_t vtermno, const u8 *buf, size_t count)
+ {
+ 	int ret, vm_name = vtermno_to_gh_vm_name(vtermno);
+ 
+diff --git a/drivers/tty/serial/Kconfig b/drivers/tty/serial/Kconfig
+index 51b64a74e9df1508c3c63be1e06407576e3a906e..304fd4b5a4e800d6ea6b28b645e781ba0257c655 100644
+--- a/drivers/tty/serial/Kconfig
++++ b/drivers/tty/serial/Kconfig
+@@ -1624,3 +1624,8 @@ config SERIAL_MCTRL_GPIO
+ 	tristate
+ 
+ source "drivers/tty/serial/pkvm-pl011/Kconfig"
++
++config SERIAL_MSM_GENI
++    tristate "MSM on-chip GENI HW based serial port support"
++    depends on ARCH_QCOM
++    depends on QCOM_GENI_SE
+diff --git a/drivers/tty/serial/Makefile b/drivers/tty/serial/Makefile
+index a6e5bbddc9fd581d16a1dfb7b8a799ea1740ede5..6946afb196d557ccd0a75d4c688b21673faa58fa 100644
+--- a/drivers/tty/serial/Makefile
++++ b/drivers/tty/serial/Makefile
+@@ -102,3 +102,5 @@ obj-$(CONFIG_KGDB_SERIAL_CONSOLE) += kgdboc.o
+ obj-$(CONFIG_SERIAL_NUVOTON_MA35D1) += ma35d1_serial.o
+ 
+ obj-$(CONFIG_SERIAL_PKVM_PL011) += pkvm-pl011/
++
++obj-$(CONFIG_SERIAL_MSM_GENI) += msm_geni_serial.o
+diff --git a/drivers/tty/serial/msm_geni_serial.c b/drivers/tty/serial/msm_geni_serial.c
+index 0b6cce8df2568bd0267d1453339a7189e38e0cc8..e1fa778fb40718144c258e965c53e9f7dcef8e4d 100644
+--- a/drivers/tty/serial/msm_geni_serial.c
++++ b/drivers/tty/serial/msm_geni_serial.c
+@@ -516,7 +516,7 @@ static void msm_geni_uart_gsi_rx_cb(void *ptr);
+  *
+  * Return: None
+  */
+-void geni_se_dump_dbg_regs(struct uart_port *uport)
++static void geni_se_dump_dbg_regs(struct uart_port *uport)
+ {
+ 	u32 m_cmd0 = 0, m_irq_status = 0, s_cmd0 = 0;
+ 	u32 s_irq_status = 0, geni_status = 0, geni_ios = 0;
+@@ -659,7 +659,7 @@ void geni_se_dump_dbg_regs(struct uart_port *uport)
+ 		     dma_if_en, geni_clk_ctrl, fifo_if_disable);
+ }
+ 
+-int msm_geni_serial_resources_on(struct msm_geni_serial_port *port)
++static int msm_geni_serial_resources_on(struct msm_geni_serial_port *port)
+ {
+ 	int ret = 0;
+ 	struct msm_geni_serial_rsc *rsc = &port->serial_rsc;
+@@ -716,7 +716,7 @@ int msm_geni_serial_resources_on(struct msm_geni_serial_port *port)
+ 	return ret;
+ }
+ 
+-int msm_geni_serial_resources_off(struct msm_geni_serial_port *port)
++static int msm_geni_serial_resources_off(struct msm_geni_serial_port *port)
+ {
+ 	int ret = 0;
+ 	struct msm_geni_serial_rsc *rsc = &port->serial_rsc;
+@@ -1169,7 +1169,7 @@ static bool check_transfers_inflight(struct uart_port *uport)
+ 	struct msm_geni_serial_port *port = GET_DEV_PORT(uport);
+ 	unsigned char __iomem *membase = uport->membase;
+ 	u32 geni_status = geni_read_reg(membase, SE_GENI_STATUS);
+-	struct circ_buf *xmit = &uport->state->xmit;
++	struct tty_port *tport = &uport->state->port;
+ 
+ 	/* Possible stop tx is called multiple times. */
+ 	m_cmd_active = geni_status & M_GENI_CMD_ACTIVE;
+@@ -1183,7 +1183,7 @@ static bool check_transfers_inflight(struct uart_port *uport)
+ 	tx_active = m_cmd_active || tx_fifo_status;
+ 	rx_active =  rx_fifo_status ? true : false;
+ 
+-	if (rx_active || tx_active || !uart_circ_empty(xmit))
++	if (rx_active || tx_active || !kfifo_is_empty(&tport->xmit_fifo))
+ 		xfer_on = true;
+ 
+ 	return xfer_on;
+@@ -1796,7 +1796,7 @@ static void msm_geni_serial_console_write(struct console *co, const char *s, uns
+ 		msm_geni_serial_enable_interrupts(uport);
+ 
+ 		/* Enable WM interrupt for every new console write op */
+-		if (uart_circ_chars_pending(&uport->state->xmit)) {
++		if (kfifo_len(&uport->state->port.xmit_fifo)) {
+ 			irq_en = geni_read_reg(membase, SE_GENI_M_IRQ_EN);
+ 			geni_write_reg(irq_en | M_TX_FIFO_WATERMARK_EN, membase, SE_GENI_M_IRQ_EN);
+ 		}
+@@ -1925,17 +1925,19 @@ static void msm_geni_uart_gsi_tx_cb(void *ptr)
+ 	struct msm_gpi_dma_async_tx_cb_param *tx_cb = ptr;
+ 	struct msm_geni_serial_port *port = tx_cb->userdata;
+ 	struct uart_port *uport = &port->uport;
+-	struct circ_buf *xmit = &uport->state->xmit;
++	struct tty_port *tport = &uport->state->port;
+ 
+ 	UART_LOG_DBG(port->ipc_log_misc, port->uport.dev,
+ 		     "%s: Start\n", __func__);
+-	xmit->tail = (xmit->tail + port->xmit_size) & (UART_XMIT_SIZE - 1);
++	/* A flush may have discarded the pending DMA region. */
++	if (port->xmit_size <= kfifo_len(&tport->xmit_fifo))
++		kfifo_skip_count(&tport->xmit_fifo, port->xmit_size);
+ 	geni_se_tx_dma_unprep(&port->se, port->tx_dma, port->xmit_size);
+ 	uport->icount.tx += port->xmit_size;
+ 	port->tx_dma = (dma_addr_t)NULL;
+ 	port->xmit_size = 0;
+ 	complete(&port->tx_xfer);
+-	if (!uart_circ_empty(xmit)) {
++	if (!kfifo_is_empty(&tport->xmit_fifo)) {
+ 		queue_work(port->tx_wq, &port->tx_xfer_work);
+ 	} else {
+ 		/*
+@@ -2080,7 +2082,8 @@ static void msm_geni_uart_gsi_xfer_tx(struct work_struct *work)
+ 	struct msm_geni_serial_port *port = container_of(work, struct msm_geni_serial_port,
+ 							 tx_xfer_work);
+ 	struct uart_port *uport = &port->uport;
+-	struct circ_buf *xmit = &uport->state->xmit;
++	u8 *tail;
++	struct tty_port *tport = &uport->state->port;
+ 	dma_cookie_t tx_cookie;
+ 	struct msm_gpi_tre *go_t = &port->gsi->tx_go_t;
+ 	struct device *tx_dev = port->wrapper_dev;
+@@ -2089,18 +2092,17 @@ static void msm_geni_uart_gsi_xfer_tx(struct work_struct *work)
+ 
+ 	UART_LOG_DBG(port->ipc_log_misc, uport->dev,
+ 		     "%s: Start\n", __func__);
+-	xmit_size = uart_circ_chars_pending(xmit);
++	xmit_size = kfifo_len(&tport->xmit_fifo);
+ 	if (xmit_size < WAKEUP_CHARS)
+ 		uart_write_wakeup(uport);
+ 
+-	if (xmit_size > (UART_XMIT_SIZE - xmit->tail))
+-		xmit_size = UART_XMIT_SIZE - xmit->tail;
++	xmit_size = kfifo_out_linear_ptr(&tport->xmit_fifo, &tail, xmit_size);
+ 
+ 	if (!xmit_size || port->tx_dma)
+ 		return;
+ 
+ 	dump_ipc(uport, port->ipc_log_tx, "DMA Tx",
+-		 (char *)&xmit->buf[xmit->tail], 0, xmit_size);
++		 (char *)tail, 0, xmit_size);
+ 
+ 	ret = msm_geni_allocate_chan(uport);
+ 	if (ret) {
+@@ -2117,7 +2119,7 @@ static void msm_geni_uart_gsi_xfer_tx(struct work_struct *work)
+ 
+ 	sg_set_buf(&port->gsi->tx_sg[index++], go_t, sizeof(*go_t));
+ 
+-	ret = geni_se_common_iommu_map_buf(tx_dev, &port->tx_dma, &xmit->buf[xmit->tail],
++	ret = geni_se_common_iommu_map_buf(tx_dev, &port->tx_dma, tail,
+ 					   xmit_size, DMA_TO_DEVICE);
+ 	if (!ret) {
+ 		port->xmit_size = xmit_size;
+@@ -2275,7 +2277,8 @@ exit_gsi_xfer_rx:
+ static int msm_geni_serial_prep_dma_tx(struct uart_port *uport)
+ {
+ 	struct msm_geni_serial_port *port = GET_DEV_PORT(uport);
+-	struct circ_buf *xmit = &uport->state->xmit;
++	u8 *tail;
++	struct tty_port *tport = &uport->state->port;
+ 	unsigned int xmit_size;
+ 	unsigned int dma_dbg;
+ 	bool timeout, is_irq_masked;
+@@ -2288,18 +2291,17 @@ static int msm_geni_serial_prep_dma_tx(struct uart_port *uport)
+ 	if (atomic_read(&port->flush_buffers))
+ 		return -EIO;
+ 
+-	xmit_size = uart_circ_chars_pending(xmit);
++	xmit_size = kfifo_len(&tport->xmit_fifo);
+ 	if (xmit_size < WAKEUP_CHARS)
+ 		uart_write_wakeup(uport);
+ 
+-	if (xmit_size > (UART_XMIT_SIZE - xmit->tail))
+-		xmit_size = UART_XMIT_SIZE - xmit->tail;
++	xmit_size = kfifo_out_linear_ptr(&tport->xmit_fifo, &tail, xmit_size);
+ 
+ 	if (!xmit_size)
+ 		return -EPERM;
+ 
+ 	dump_ipc(uport, port->ipc_log_tx, "DMA Tx",
+-		 (char *)&xmit->buf[xmit->tail], 0, xmit_size);
++		 (char *)tail, 0, xmit_size);
+ 	UART_LOG_DBG(port->ipc_log_misc, uport->dev,
+ 		     "%s: cts_count:%d\n", __func__, uport->icount.cts);
+ 
+@@ -2312,7 +2314,7 @@ static int msm_geni_serial_prep_dma_tx(struct uart_port *uport)
+ 	}
+ 
+ 	msm_geni_serial_setup_tx(uport, xmit_size);
+-	ret = geni_se_tx_dma_prep(&port->se, &xmit->buf[xmit->tail], xmit_size, &port->tx_dma);
++	ret = geni_se_tx_dma_prep(&port->se, tail, xmit_size, &port->tx_dma);
+ 
+ 	if (!ret) {
+ 		port->xmit_size = xmit_size;
+@@ -3022,7 +3024,7 @@ static int msm_geni_serial_handle_rx(struct uart_port *uport, bool drop_rx)
+ static int msm_geni_serial_handle_tx(struct uart_port *uport, bool done, bool active)
+ {
+ 	struct msm_geni_serial_port *port = GET_DEV_PORT(uport);
+-	struct circ_buf *xmit = &uport->state->xmit;
++	struct tty_port *tport = &uport->state->port;
+ 	unsigned char __iomem *membase = uport->membase;
+ 	int avail_fifo_bytes = 0;
+ 	unsigned int bytes_remaining = 0;
+@@ -3031,13 +3033,12 @@ static int msm_geni_serial_handle_tx(struct uart_port *uport, bool done, bool ac
+ 	unsigned int tx_fifo_status;
+ 	unsigned int xmit_size;
+ 	unsigned int fifo_width_bytes = (uart_console(uport) ? 1 : (port->tx_fifo_width >> 3));
+-	int temp_tail = 0;
+ 	int irq_en;
+ 
+ 	tx_fifo_status = geni_read_reg(membase, SE_GENI_TX_FIFO_STATUS);
+ 
+ 	/* Complete the current tx command before taking newly added data */
+-	pending = active ? port->cur_tx_remaining : uart_circ_chars_pending(xmit);
++	pending = active ? port->cur_tx_remaining : kfifo_len(&tport->xmit_fifo);
+ 
+ 	/* All data has been transmitted and acknowledged as received */
+ 	if (!pending && !tx_fifo_status && done)
+@@ -3048,8 +3049,8 @@ static int msm_geni_serial_handle_tx(struct uart_port *uport, bool done, bool ac
+ 	if (avail_fifo_bytes < 0)
+ 		avail_fifo_bytes = 0;
+ 
+-	temp_tail = xmit->tail;
+-	xmit_size = min_t(unsigned int, avail_fifo_bytes, pending);
++	xmit_size = min3((unsigned int)avail_fifo_bytes, (unsigned int)pending,
++			 kfifo_len(&tport->xmit_fifo));
+ 	if (!xmit_size)
+ 		goto exit_handle_tx;
+ 
+@@ -3068,15 +3069,10 @@ static int msm_geni_serial_handle_tx(struct uart_port *uport, bool done, bool ac
+ 	while (i < xmit_size) {
+ 		unsigned int tx_bytes;
+ 		unsigned int buf = 0;
+-		int c;
+-
+-		tx_bytes = ((bytes_remaining < fifo_width_bytes) ?
+-					bytes_remaining : fifo_width_bytes);
+-
+-		for (c = 0; c < tx_bytes ; c++) {
+-			buf |= (xmit->buf[temp_tail++] << (c * 8));
+-			temp_tail &= UART_XMIT_SIZE - 1;
+-		}
++		tx_bytes = min_t(unsigned int, bytes_remaining, fifo_width_bytes);
++		if (WARN_ON_ONCE(tx_bytes > sizeof(buf) ||
++				 kfifo_out(&tport->xmit_fifo, (u8 *)&buf, tx_bytes) != tx_bytes))
++			break;
+ 
+ 		geni_write_reg(buf, membase, SE_GENI_TX_FIFOn);
+ 
+@@ -3087,7 +3083,6 @@ static int msm_geni_serial_handle_tx(struct uart_port *uport, bool done, bool ac
+ 		/* Ensure FIFO write goes through */
+ 		wmb();
+ 	}
+-	xmit->tail = temp_tail;
+ 
+ 	/*
+ 	 * The tx fifo watermark is level triggered and latched. Though we had
+@@ -3102,7 +3097,7 @@ exit_handle_tx:
+ 		/* Clear WM interrupt post each transfer completion */
+ 		geni_write_reg(irq_en & ~M_TX_FIFO_WATERMARK_EN, membase, SE_GENI_M_IRQ_EN);
+ 
+-	if (uart_circ_chars_pending(xmit) < WAKEUP_CHARS)
++	if (kfifo_len(&tport->xmit_fifo) < WAKEUP_CHARS)
+ 		uart_write_wakeup(uport);
+ 	return 0;
+ }
+@@ -3275,11 +3270,13 @@ static int msm_geni_serial_handle_dma_rx(struct uart_port *uport, bool drop_rx)
+ static int msm_geni_serial_handle_dma_tx(struct uart_port *uport)
+ {
+ 	struct msm_geni_serial_port *port = GET_DEV_PORT(uport);
+-	struct circ_buf *xmit = &uport->state->xmit;
++	struct tty_port *tport = &uport->state->port;
+ 	unsigned int len = 0;
+ 	unsigned long long exec_time = 0, sw_time, comp_time;
+ 
+-	xmit->tail = (xmit->tail + port->xmit_size) & (UART_XMIT_SIZE - 1);
++	/* A flush may have discarded the pending DMA region. */
++	if (port->xmit_size <= kfifo_len(&tport->xmit_fifo))
++		kfifo_skip_count(&tport->xmit_fifo, port->xmit_size);
+ 	if (port->tx_dma)
+ 		geni_se_tx_dma_unprep(&port->se, port->tx_dma, port->xmit_size);
+ 
+@@ -3309,7 +3306,7 @@ static int msm_geni_serial_handle_dma_tx(struct uart_port *uport)
+ 	port->tx_dma = (dma_addr_t)NULL;
+ 	port->xmit_size = 0;
+ 
+-	if (!uart_circ_empty(xmit))
++	if (!kfifo_is_empty(&tport->xmit_fifo))
+ 		msm_geni_serial_prep_dma_tx(uport);
+ 	else {
+ 		/*
+@@ -3774,7 +3771,7 @@ static void msm_geni_serial_shutdown(struct uart_port *uport)
+ 
+ 	/* Stop the console before stopping the current tx */
+ 	if (uart_console(uport)) {
+-		console_stop(uport->cons);
++		console_suspend(uport->cons);
+ 		disable_irq(uport->irq);
+ 	} else {
+ 		if (!port->ioctl_count)
+@@ -5291,7 +5288,7 @@ exit_geni_serial_probe:
+ 	return ret;
+ }
+ 
+-static int msm_geni_serial_remove(struct platform_device *pdev)
++static void msm_geni_serial_remove(struct platform_device *pdev)
+ {
+ 	struct msm_geni_serial_port *port = platform_get_drvdata(pdev);
+ 	struct uart_driver *drv = (struct uart_driver *)port->uport.private_data;
+@@ -5300,7 +5297,7 @@ static int msm_geni_serial_remove(struct platform_device *pdev)
+ 	 * is disabled from cmdline simply return success.
+ 	 */
+ 	if (port->is_console && !con_enabled)
+-		return 0;
++		return;
+ 	if (port->wakeup_irq > 0)
+ 		destroy_workqueue(port->wakeup_irq_wq);
+ 	if (!uart_console(&port->uport)) {
+@@ -5328,7 +5325,7 @@ static int msm_geni_serial_remove(struct platform_device *pdev)
+ 	debugfs_remove(port->dbg);
+ 
+ 	dev_info(&pdev->dev, "%s driver removed %d\n", __func__, true);
+-	return 0;
++	return;
+ }
+ 
+ /*
+@@ -5786,4 +5783,3 @@ module_exit(msm_geni_serial_exit);
+ MODULE_DESCRIPTION("Serial driver for GENI based QTI serial cores");
+ MODULE_LICENSE("GPL");
+ MODULE_ALIAS("tty:msm_geni_geni_serial");
+-
+diff --git a/drivers/tty/serial/serial_trace.h b/drivers/tty/serial/serial_trace.h
+index d2d35e8e3817a12decda1cbbe3c0bcabb032574e..928161bc62b927fd24b1f3f5e3e87fa7998786c7 100644
+--- a/drivers/tty/serial/serial_trace.h
++++ b/drivers/tty/serial/serial_trace.h
+@@ -23,7 +23,7 @@ TRACE_EVENT(serial_info,
+ 		__dynamic_array(char, msg, MAX_MSG_LEN)
+ 	),
+ 	TP_fast_assign(
+-		__assign_str(name, name);
++		__assign_str(name);
+ 		WARN_ON_ONCE(vsnprintf(__get_dynamic_array(msg),
+ 					MAX_MSG_LEN, vaf->fmt,
+ 					*vaf->va) >= MAX_MSG_LEN);
+@@ -38,4 +38,3 @@ TRACE_EVENT(serial_info,
+ #define TRACE_INCLUDE_PATH .
+ #define TRACE_INCLUDE_FILE serial_trace
+ #include <trace/define_trace.h>
+-

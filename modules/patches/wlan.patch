@@ -1,0 +1,274 @@
+diff --git a/qcom/opensource/wlan/qca-wifi-host-cmn/hif/src/ath_procfs.c b/qcom/opensource/wlan/qca-wifi-host-cmn/hif/src/ath_procfs.c
+index 6a24176a1f767e4a483b0212f5b55eb69b6239ac..0246add79e85d22bcb450279b1bec0fc67a47336 100644
+--- a/qcom/opensource/wlan/qca-wifi-host-cmn/hif/src/ath_procfs.c
++++ b/qcom/opensource/wlan/qca-wifi-host-cmn/hif/src/ath_procfs.c
+@@ -600,6 +600,10 @@ void athdiag_procfs_remove(void)
+ 	}
+ }
+ #else
++/* Match hif_main.h when diagnostic includes are compiled out. */
++int athdiag_procfs_init(void *scn);
++void athdiag_procfs_remove(void);
++
+ int athdiag_procfs_init(void *scn)
+ {
+ 	return 0;
+diff --git a/qcom/opensource/wlan/qcacld-3.0/core/hdd/src/wlan_hdd_cfg80211.c b/qcom/opensource/wlan/qcacld-3.0/core/hdd/src/wlan_hdd_cfg80211.c
+index c9579dc5a741b0be089e14165666bb25dccae1fa..f6d7134e2d6112439ce6e7fdf38ffe5e1770cdb0 100644
+--- a/qcom/opensource/wlan/qcacld-3.0/core/hdd/src/wlan_hdd_cfg80211.c
++++ b/qcom/opensource/wlan/qcacld-3.0/core/hdd/src/wlan_hdd_cfg80211.c
+@@ -25789,6 +25789,157 @@ bool wlan_hdd_cfg80211_rx_control_port(struct net_device *dev,
+ }
+ #endif
+ 
++/*
++ * QCA6490 exposes one radio and a single link per interface. Keep the
++ * netdev-based HDD handlers (and their vdev synchronization) as the only
++ * dispatch path. Do not map requests for other radios or links to link 0.
++ */
++static int hdd_ack_add_key(struct wiphy *wiphy, struct wireless_dev *wdev, int link_id,
++		u8 key_index, bool pairwise, const u8 *mac_addr, struct key_params *params)
++{
++	if (!wdev || !wdev->netdev)
++		return -EOPNOTSUPP;
++
++	return wlan_hdd_cfg80211_add_key(wiphy, wdev->netdev, link_id, key_index, pairwise,
++		mac_addr, params);
++}
++
++static int hdd_ack_del_key(struct wiphy *wiphy, struct wireless_dev *wdev, int link_id,
++		u8 key_index, bool pairwise, const u8 *mac_addr)
++{
++	if (!wdev || !wdev->netdev)
++		return -EOPNOTSUPP;
++
++	return wlan_hdd_cfg80211_del_key(wiphy, wdev->netdev, link_id, key_index, pairwise,
++		mac_addr);
++}
++
++static int hdd_ack_get_key(struct wiphy *wiphy, struct wireless_dev *wdev, int link_id,
++		u8 key_index, bool pairwise, const u8 *mac_addr, void *cookie,
++		void (*callback)(void *cookie, struct key_params *))
++{
++	if (!wdev || !wdev->netdev)
++		return -EOPNOTSUPP;
++
++	return wlan_hdd_cfg80211_get_key(wiphy, wdev->netdev, link_id, key_index, pairwise,
++		mac_addr, cookie, callback);
++}
++
++static int hdd_ack_set_default_mgmt_key(struct wiphy *wiphy, struct wireless_dev *wdev,
++		int link_id, u8 key_index)
++{
++	if (!wdev || !wdev->netdev)
++		return -EOPNOTSUPP;
++
++	return wlan_hdd_set_default_mgmt_key(wiphy, wdev->netdev, link_id, key_index);
++}
++
++static int hdd_ack_set_default_beacon_key(struct wiphy *wiphy, struct wireless_dev *wdev,
++		int link_id, u8 key_index)
++{
++	if (!wdev || !wdev->netdev)
++		return -EOPNOTSUPP;
++
++	return wlan_hdd_cfg80211_set_default_beacon_key(wiphy, wdev->netdev, link_id, key_index);
++}
++
++static int hdd_ack_add_station(struct wiphy *wiphy, struct wireless_dev *wdev,
++		const u8 *mac, struct station_parameters *params)
++{
++	if (!wdev || !wdev->netdev)
++		return -EOPNOTSUPP;
++
++	return wlan_hdd_cfg80211_add_station(wiphy, wdev->netdev, mac, params);
++}
++
++static int hdd_ack_del_station(struct wiphy *wiphy, struct wireless_dev *wdev,
++		struct station_del_parameters *params)
++{
++	if (!wdev || !wdev->netdev)
++		return -EOPNOTSUPP;
++
++	return wlan_hdd_cfg80211_del_station(wiphy, wdev->netdev, params);
++}
++
++static int hdd_ack_get_station(struct wiphy *wiphy, struct wireless_dev *wdev,
++		const u8 *mac, struct station_info *sinfo)
++{
++	if (!wdev || !wdev->netdev)
++		return -EOPNOTSUPP;
++
++	return wlan_hdd_cfg80211_get_station(wiphy, wdev->netdev, mac, sinfo);
++}
++
++static int hdd_ack_dump_station(struct wiphy *wiphy, struct wireless_dev *wdev, int idx,
++		u8 *mac, struct station_info *sinfo)
++{
++	if (!wdev || !wdev->netdev)
++		return -EOPNOTSUPP;
++
++	return wlan_hdd_cfg80211_dump_station(wiphy, wdev->netdev, idx, mac, sinfo);
++}
++
++static int hdd_ack_change_station(struct wiphy *wiphy, struct wireless_dev *wdev,
++		const u8 *mac, struct station_parameters *params)
++{
++	if (!wdev || !wdev->netdev)
++		return -EOPNOTSUPP;
++
++	return wlan_hdd_change_station(wiphy, wdev->netdev, mac, params);
++}
++
++static int hdd_ack_set_wiphy_params(struct wiphy *wiphy, int radio_idx, u32 changed)
++{
++	if (radio_idx > 0)
++		return -EOPNOTSUPP;
++
++	return wlan_hdd_cfg80211_set_wiphy_params(wiphy, changed);
++}
++
++static int hdd_ack_set_tx_power(struct wiphy *wiphy, struct wireless_dev *wdev,
++		int radio_idx, enum nl80211_tx_power_setting type, int mbm)
++{
++	if (radio_idx > 0)
++		return -EOPNOTSUPP;
++
++	return wlan_hdd_cfg80211_set_txpower(wiphy, wdev, type, mbm);
++}
++
++static int hdd_ack_get_tx_power(struct wiphy *wiphy, struct wireless_dev *wdev,
++		int radio_idx, unsigned int link_id, int *dbm)
++{
++	if (radio_idx > 0)
++		return -EOPNOTSUPP;
++
++	return wlan_hdd_cfg80211_get_txpower(wiphy, wdev, link_id, dbm);
++}
++
++static int hdd_ack_set_antenna(struct wiphy *wiphy, int radio_idx, u32 tx_ant, u32 rx_ant)
++{
++	if (radio_idx > 0)
++		return -EOPNOTSUPP;
++
++	return wlan_hdd_cfg80211_set_chainmask(wiphy, tx_ant, rx_ant);
++}
++
++static int hdd_ack_get_antenna(struct wiphy *wiphy, int radio_idx, u32 *tx_ant,
++		u32 *rx_ant)
++{
++	if (radio_idx > 0)
++		return -EOPNOTSUPP;
++
++	return wlan_hdd_cfg80211_get_chainmask(wiphy, tx_ant, rx_ant);
++}
++
++static int hdd_ack_remain_on_channel(struct wiphy *wiphy, struct wireless_dev *wdev,
++		struct ieee80211_channel *chan, unsigned int duration, u64 *cookie, const u8 *rx_addr)
++{
++	if (rx_addr && (!wdev->netdev || !ether_addr_equal(rx_addr, wdev->netdev->dev_addr)))
++		return -EOPNOTSUPP;
++
++	return wlan_hdd_cfg80211_remain_on_channel(wiphy, wdev, chan, duration, cookie);
++}
++
+ /**
+  * struct cfg80211_ops - cfg80211_ops
+  *
+@@ -25846,36 +25997,36 @@ static struct cfg80211_ops wlan_hdd_cfg80211_ops = {
+ 	.add_virtual_intf = wlan_hdd_add_virtual_intf,
+ 	.del_virtual_intf = wlan_hdd_del_virtual_intf,
+ 	.change_virtual_intf = wlan_hdd_cfg80211_change_iface,
+-	.change_station = wlan_hdd_change_station,
++	.change_station = hdd_ack_change_station,
+ 	.start_ap = wlan_hdd_cfg80211_start_ap,
+ 	.change_beacon = wlan_hdd_cfg80211_change_beacon,
+ 	.stop_ap = wlan_hdd_cfg80211_stop_ap,
+ 	.change_bss = wlan_hdd_cfg80211_change_bss,
+-	.add_key = wlan_hdd_cfg80211_add_key,
+-	.get_key = wlan_hdd_cfg80211_get_key,
+-	.del_key = wlan_hdd_cfg80211_del_key,
++	.add_key = hdd_ack_add_key,
++	.get_key = hdd_ack_get_key,
++	.del_key = hdd_ack_del_key,
+ 	.set_default_key = wlan_hdd_cfg80211_set_default_key,
+ 	.scan = wlan_hdd_cfg80211_scan,
+ 	.connect = wlan_hdd_cfg80211_connect,
+ 	.disconnect = wlan_hdd_cfg80211_disconnect,
+-	.set_wiphy_params = wlan_hdd_cfg80211_set_wiphy_params,
+-	.set_tx_power = wlan_hdd_cfg80211_set_txpower,
+-	.get_tx_power = wlan_hdd_cfg80211_get_txpower,
+-	.remain_on_channel = wlan_hdd_cfg80211_remain_on_channel,
++	.set_wiphy_params = hdd_ack_set_wiphy_params,
++	.set_tx_power = hdd_ack_set_tx_power,
++	.get_tx_power = hdd_ack_get_tx_power,
++	.remain_on_channel = hdd_ack_remain_on_channel,
+ 	.cancel_remain_on_channel = wlan_hdd_cfg80211_cancel_remain_on_channel,
+ 	.mgmt_tx = wlan_hdd_mgmt_tx,
+ 	.mgmt_tx_cancel_wait = wlan_hdd_cfg80211_mgmt_tx_cancel_wait,
+-	.set_default_mgmt_key = wlan_hdd_set_default_mgmt_key,
++	.set_default_mgmt_key = hdd_ack_set_default_mgmt_key,
+ #if defined (CFG80211_BIGTK_CONFIGURATION_SUPPORT) || \
+ 	    (LINUX_VERSION_CODE >= KERNEL_VERSION(5, 7, 0))
+-	.set_default_beacon_key = wlan_hdd_cfg80211_set_default_beacon_key,
++	.set_default_beacon_key = hdd_ack_set_default_beacon_key,
+ #endif
+ 	.set_txq_params = wlan_hdd_set_txq_params,
+-	.dump_station = wlan_hdd_cfg80211_dump_station,
+-	.get_station = wlan_hdd_cfg80211_get_station,
++	.dump_station = hdd_ack_dump_station,
++	.get_station = hdd_ack_get_station,
+ 	.set_power_mgmt = wlan_hdd_cfg80211_set_power_mgmt,
+-	.del_station = wlan_hdd_cfg80211_del_station,
+-	.add_station = wlan_hdd_cfg80211_add_station,
++	.del_station = hdd_ack_del_station,
++	.add_station = hdd_ack_add_station,
+ 	.set_pmksa = wlan_hdd_cfg80211_set_pmksa,
+ 	.del_pmksa = wlan_hdd_cfg80211_del_pmksa,
+ 	.flush_pmksa = wlan_hdd_cfg80211_flush_pmksa,
+@@ -25934,8 +26085,8 @@ static struct cfg80211_ops wlan_hdd_cfg80211_ops = {
+ 	.del_nan_func = wlan_hdd_cfg80211_del_nan_func,
+ 	.nan_change_conf = wlan_hdd_cfg80211_nan_change_conf,
+ #endif
+-	.set_antenna = wlan_hdd_cfg80211_set_chainmask,
+-	.get_antenna = wlan_hdd_cfg80211_get_chainmask,
++	.set_antenna = hdd_ack_set_antenna,
++	.get_antenna = hdd_ack_get_antenna,
+ 	.get_channel = wlan_hdd_cfg80211_get_channel,
+ 	.set_bitrate_mask = wlan_hdd_cfg80211_set_bitrate_mask,
+ 	.tx_control_port = wlan_hdd_cfg80211_tx_control_port,
+diff --git a/qcom/opensource/wlan/qcacld-3.0/core/hdd/src/wlan_hdd_hostapd.c b/qcom/opensource/wlan/qcacld-3.0/core/hdd/src/wlan_hdd_hostapd.c
+index acd54613c39673b21785e4ed60ff3c1c2255a8e3..228d3d4774718ecfd8ff8f98c0d25cb4a8842434 100644
+--- a/qcom/opensource/wlan/qcacld-3.0/core/hdd/src/wlan_hdd_hostapd.c
++++ b/qcom/opensource/wlan/qcacld-3.0/core/hdd/src/wlan_hdd_hostapd.c
+@@ -2658,7 +2658,7 @@ QDF_STATUS hdd_hostapd_sap_event_cb(struct sap_event *sap_event,
+ 							  event->staMac.bytes);
+ 
+ 			if (notify_new_sta)
+-				cfg80211_new_sta(dev,
++				cfg80211_new_sta(dev->ieee80211_ptr,
+ 						 (const u8 *)&event->
+ 						 staMac.bytes[0],
+ 						 sta_info, GFP_KERNEL);
+@@ -2822,7 +2822,7 @@ QDF_STATUS hdd_hostapd_sap_event_cb(struct sap_event *sap_event,
+ 		 */
+ 		if ((adapter->device_mode != QDF_P2P_GO_MODE) ||
+ 		     (!cds_is_driver_recovering())) {
+-			cfg80211_del_sta(dev,
++			cfg80211_del_sta(dev->ieee80211_ptr,
+ 					 (const u8 *)&sta_addr.bytes[0],
+ 					 GFP_KERNEL);
+ 			hdd_debug("indicate sta deletion event");
+diff --git a/qcom/opensource/wlan/qcacld-3.0/core/hdd/src/wlan_hdd_main.c b/qcom/opensource/wlan/qcacld-3.0/core/hdd/src/wlan_hdd_main.c
+index 5ca1e0b944cffb66b4909148de798c47eaff3d91..73b2c2ddf475446f3608bc4196df5bc265e1784e 100644
+--- a/qcom/opensource/wlan/qcacld-3.0/core/hdd/src/wlan_hdd_main.c
++++ b/qcom/opensource/wlan/qcacld-3.0/core/hdd/src/wlan_hdd_main.c
+@@ -9101,7 +9101,7 @@ static void hdd_delete_sta(struct hdd_adapter *adapter)
+ 
+ 	hdd_debug("[SSR] send restart supplicant");
+ 	/* event supplicant to restart */
+-	cfg80211_del_sta(adapter->dev,
++	cfg80211_del_sta(adapter->dev->ieee80211_ptr,
+ 			 (const u8 *)&bcast_mac.bytes[0],
+ 			 GFP_KERNEL);
+ }

@@ -1,0 +1,60 @@
+diff --git a/drivers/uio/Kconfig b/drivers/uio/Kconfig
+index 6f86a61231e668bddbad55f25cf3aa2d5546e5ae..c09d43a719ff81c3d48e4edae8e137d5f3c4942a 100644
+--- a/drivers/uio/Kconfig
++++ b/drivers/uio/Kconfig
+@@ -165,3 +165,12 @@ config UIO_DFL
+ 
+ 	  If you compile this as a module, it will be called uio_dfl.
+ endif
++
++config UIO_MSM_SHAREDMEM
++	tristate "MSM shared memory driver"
++	default n
++	help
++	  Provides the clients with their respective alloted shared memory
++	  addresses which are used as transport buffer.
++
++	  If you don't know what to do here, say N.
+diff --git a/drivers/uio/Makefile b/drivers/uio/Makefile
+index 1c5f3b5a95cf5b681a843b745a046d7ce123255d..cca172713ce7d25dec5d2cfe56f6c72ffde8a13c 100644
+--- a/drivers/uio/Makefile
++++ b/drivers/uio/Makefile
+@@ -11,3 +11,5 @@ obj-$(CONFIG_UIO_MF624)         += uio_mf624.o
+ obj-$(CONFIG_UIO_FSL_ELBC_GPCM)	+= uio_fsl_elbc_gpcm.o
+ obj-$(CONFIG_UIO_HV_GENERIC)	+= uio_hv_generic.o
+ obj-$(CONFIG_UIO_DFL)	+= uio_dfl.o
++
++obj-$(CONFIG_UIO_MSM_SHAREDMEM) += msm_sharedmem/
+diff --git a/drivers/uio/msm_sharedmem/Makefile b/drivers/uio/msm_sharedmem/Makefile
+index 70b503700e0068072e51779956608935b0d66696..c43f9a73012e8dbb93920a0b1b43534d2091234d 100644
+--- a/drivers/uio/msm_sharedmem/Makefile
++++ b/drivers/uio/msm_sharedmem/Makefile
+@@ -1,2 +1,2 @@
+-# SPDX-License-Identifier: GPL-2.0-only
++
+ obj-$(CONFIG_UIO_MSM_SHAREDMEM) := msm_sharedmem.o
+diff --git a/drivers/uio/msm_sharedmem/msm_sharedmem.c b/drivers/uio/msm_sharedmem/msm_sharedmem.c
+index 84dafa706b28edd10051ab3960d67c9ed6105c40..0c221d9e389f0adebb66103c959c43bdebee746d 100644
+--- a/drivers/uio/msm_sharedmem/msm_sharedmem.c
++++ b/drivers/uio/msm_sharedmem/msm_sharedmem.c
+@@ -216,13 +216,11 @@ out:
+ 	return ret;
+ }
+ 
+-static int msm_sharedmem_remove(struct platform_device *pdev)
++static void msm_sharedmem_remove(struct platform_device *pdev)
+ {
+ 	struct uio_info *info = dev_get_drvdata(&pdev->dev);
+ 
+ 	uio_unregister_device(info);
+-
+-	return 0;
+ }
+ 
+ static const struct of_device_id msm_sharedmem_of_match[] = {
+@@ -262,3 +260,5 @@ module_init(msm_sharedmem_init);
+ module_exit(msm_sharedmem_exit);
+ 
+ MODULE_LICENSE("GPL");
++
++MODULE_DESCRIPTION("msm sharedmem for Qualcomm Waipio");

@@ -1,0 +1,669 @@
+diff --git a/drivers/hwtracing/coresight/Kconfig b/drivers/hwtracing/coresight/Kconfig
+index 6a4239ebb582e95f0ebe8e9c8738a726f27f60a1..fb47357775e2c3809b01c83f41b91aab69cb087b 100644
+--- a/drivers/hwtracing/coresight/Kconfig
++++ b/drivers/hwtracing/coresight/Kconfig
+@@ -281,3 +281,31 @@ config CORESIGHT_TNOC
+ 	  called coresight-tnoc.
+ 
+ endif
++
++config CORESIGHT_CSR
++	tristate "CoreSight Slave Register driver"
++	help
++	  This driver provides support for CoreSight Slave Register block
++	  that hosts miscellaneous configuration registers.
++	  Those configuration registers can be used to control, various
++	  coresight configurations.
++
++config CORESIGHT_REMOTE_ETM
++	tristate "Remote processor ETM trace support"
++	depends on QCOM_QMI_HELPERS
++	help
++	  Enables support for ETM trace collection on remote processor using
++	  CoreSight framework. Enabling this will allow turning on ETM
++	  tracing on remote processor via sysfs by configuring the required
++	  CoreSight components.
++
++config CORESIGHT_TGU
++	tristate "CoreSight Trigger Generation Unit driver"
++	help
++	  This driver provides support for Trigger Generation Unit that is
++	  used to detect patterns or sequences on a given set of signals.
++	  TGU is used to monitor a particular bus within a given region to
++	  detect illegal transaction sequences or slave responses. It is also
++	  used to monitor a data stream to detect protocol violations and to
++	  provide a trigger point for centering data around a specific event
++	  within the trace data buffer.
+diff --git a/drivers/hwtracing/coresight/Makefile b/drivers/hwtracing/coresight/Makefile
+index ab16d06783a572ea1308dfb3a30c96df9e5ffdb7..1cccc4c4b61ecc5217fc927b2fa26739d9df272d 100644
+--- a/drivers/hwtracing/coresight/Makefile
++++ b/drivers/hwtracing/coresight/Makefile
+@@ -57,3 +57,9 @@ obj-$(CONFIG_CORESIGHT_DUMMY) += coresight-dummy.o
+ obj-$(CONFIG_CORESIGHT_CTCU) += coresight-ctcu.o
+ coresight-ctcu-y := coresight-ctcu-core.o
+ obj-$(CONFIG_CORESIGHT_KUNIT_TESTS) += coresight-kunit-tests.o
++
++obj-$(CONFIG_CORESIGHT_CSR) += coresight-csr.o
++
++obj-$(CONFIG_CORESIGHT_REMOTE_ETM) += coresight-remote-etm.o coresight-tmc-sec.o
++
++obj-$(CONFIG_CORESIGHT_TGU) += coresight-tgu.o
+diff --git a/drivers/hwtracing/coresight/coresight-catu.c b/drivers/hwtracing/coresight/coresight-catu.c
+index a3ccb7034ae14d7339bc2549bccadf11e28c45e2..d60dd478ee848b9e8efdc093cc8908b9b8238964 100644
+--- a/drivers/hwtracing/coresight/coresight-catu.c
++++ b/drivers/hwtracing/coresight/coresight-catu.c
+@@ -576,7 +576,8 @@ static int __catu_probe(struct device *dev, struct resource *res)
+ 	catu_desc.subtype.helper_subtype = CORESIGHT_DEV_SUBTYPE_HELPER_CATU;
+ 	catu_desc.ops = &catu_ops;
+ 
+-	coresight_clear_self_claim_tag(&catu_desc.access);
++	if (coresight_clear_claim_on_probe(&catu_desc.access))
++		coresight_clear_self_claim_tag(&catu_desc.access);
+ 	drvdata->csdev = coresight_register(&catu_desc);
+ 	if (IS_ERR(drvdata->csdev))
+ 		ret = PTR_ERR(drvdata->csdev);
+diff --git a/drivers/hwtracing/coresight/coresight-common.h b/drivers/hwtracing/coresight/coresight-common.h
+index 2f5bb9350a8478f4a1d6bd71fb19a16a9d1004dd..c01b0b98c2d4f814660b9266d001936c4320fbca 100644
+--- a/drivers/hwtracing/coresight/coresight-common.h
++++ b/drivers/hwtracing/coresight/coresight-common.h
+@@ -28,7 +28,7 @@ extern void coresight_csr_set_byte_cntr(struct coresight_csr *csr, int irqctrl_o
+ 				 uint32_t count);
+ extern struct coresight_csr *coresight_csr_get(const char *name);
+ extern int coresight_csr_set_etr_atid(struct coresight_device *csdev, int atid, bool enable,
+-				struct list_head *path);
++				struct coresight_path *path);
+ #if IS_ENABLED(CONFIG_OF)
+ extern int of_get_coresight_csr_name(struct device_node *node,
+ 				const char **csr_name);
+@@ -50,7 +50,7 @@ static inline void coresight_csr_set_byte_cntr(struct coresight_csr *csr, int ir
+ static inline struct coresight_csr *coresight_csr_get(const char *name)
+ 					{ return NULL; }
+ static inline int coresight_csr_set_etr_atid(struct coresight_device *csdev, int atid, bool enable,
+-struct list_head *path) {return -EINVAL; }
++struct coresight_path *path) {return -EINVAL; }
+ static inline int of_get_coresight_csr_name(struct device_node *node,
+ 		const char **csr_name){ return -EINVAL; }
+ #endif
+diff --git a/drivers/hwtracing/coresight/coresight-csr.c b/drivers/hwtracing/coresight/coresight-csr.c
+index e6a8bd0a98374e2070b768ae708e44d21fbc9599..9c36f30b08a7533c46da00e218ede930ff0ef814 100644
+--- a/drivers/hwtracing/coresight/coresight-csr.c
++++ b/drivers/hwtracing/coresight/coresight-csr.c
+@@ -423,16 +423,13 @@ static int of_coresight_get_csr_atid_offset(struct coresight_device *csdev,
+ }
+ 
+ int coresight_csr_set_etr_atid(struct coresight_device *csdev, int atid, bool enable,
+-				struct list_head *path)
++				struct coresight_path *path)
+ {
+ 	struct coresight_device *sink_csdev;
+ 	int atid_offset;
+ 	struct coresight_csr *csr;
+ 	const char *csr_name;
+ 
+-	if (!path)
+-		path = coresight_get_path(csdev);
+-
+ 	if (!path)
+ 		return -EINVAL;
+ 
+@@ -1077,7 +1074,7 @@ static int csr_probe(struct platform_device *pdev)
+ 	return 0;
+ }
+ 
+-static int csr_remove(struct platform_device *pdev)
++static void csr_remove(struct platform_device *pdev)
+ {
+ 	struct csr_drvdata *drvdata = platform_get_drvdata(pdev);
+ 
+@@ -1086,7 +1083,6 @@ static int csr_remove(struct platform_device *pdev)
+ 	spin_unlock(&csr_spinlock);
+ 
+ 	coresight_unregister(drvdata->csdev);
+-	return 0;
+ }
+ 
+ static const struct of_device_id csr_match[] = {
+diff --git a/drivers/hwtracing/coresight/coresight-cti-core.c b/drivers/hwtracing/coresight/coresight-cti-core.c
+index 8fb30dd73fd20ae613a45b1a467f457a046a9412..b39270dce3894be2868abbcf8d1d9f2ae0ab2d69 100644
+--- a/drivers/hwtracing/coresight/coresight-cti-core.c
++++ b/drivers/hwtracing/coresight/coresight-cti-core.c
+@@ -932,7 +932,8 @@ static int cti_probe(struct amba_device *adev, const struct amba_id *id)
+ 	cti_desc.groups = drvdata->ctidev.con_groups;
+ 	cti_desc.dev = dev;
+ 
+-	coresight_clear_self_claim_tag(&cti_desc.access);
++	if (coresight_clear_claim_on_probe(&cti_desc.access))
++		coresight_clear_self_claim_tag(&cti_desc.access);
+ 	drvdata->csdev = coresight_register(&cti_desc);
+ 	if (IS_ERR(drvdata->csdev)) {
+ 		ret = PTR_ERR(drvdata->csdev);
+diff --git a/drivers/hwtracing/coresight/coresight-etb10.c b/drivers/hwtracing/coresight/coresight-etb10.c
+index 98269ea6f7ae3bb8a71233edca6b988b85e4528f..c43e10d12e4482ae75929a8a7cd793c729b3be12 100644
+--- a/drivers/hwtracing/coresight/coresight-etb10.c
++++ b/drivers/hwtracing/coresight/coresight-etb10.c
+@@ -771,7 +771,8 @@ static int etb_probe(struct amba_device *adev, const struct amba_id *id)
+ 	desc.dev = dev;
+ 	desc.groups = coresight_etb_groups;
+ 
+-	coresight_clear_self_claim_tag(&desc.access);
++	if (coresight_clear_claim_on_probe(&desc.access))
++		coresight_clear_self_claim_tag(&desc.access);
+ 	drvdata->csdev = coresight_register(&desc);
+ 	if (IS_ERR(drvdata->csdev))
+ 		return PTR_ERR(drvdata->csdev);
+diff --git a/drivers/hwtracing/coresight/coresight-etm3x-core.c b/drivers/hwtracing/coresight/coresight-etm3x-core.c
+index 0c011b7041696aa0bb89e9929d171099f8afc4e7..6e1a526eb6b77c6e4b2e77cda5e309a1b6736abd 100644
+--- a/drivers/hwtracing/coresight/coresight-etm3x-core.c
++++ b/drivers/hwtracing/coresight/coresight-etm3x-core.c
+@@ -785,7 +785,8 @@ static void etm_init_arch_data(void *info)
+ 	drvdata->nr_ext_out = BMVAL(etmccr, 20, 22);
+ 	drvdata->nr_ctxid_cmp = BMVAL(etmccr, 24, 25);
+ 
+-	coresight_clear_self_claim_tag_unlocked(&drvdata->csa);
++	if (coresight_clear_claim_on_probe(&drvdata->csa))
++		coresight_clear_self_claim_tag_unlocked(&drvdata->csa);
+ 	etm_set_pwrdwn(drvdata);
+ 	etm_clr_pwrup(drvdata);
+ 	CS_LOCK(drvdata->csa.base);
+diff --git a/drivers/hwtracing/coresight/coresight-etm4x-core.c b/drivers/hwtracing/coresight/coresight-etm4x-core.c
+index fdda924a2c7117a6828e5325d78586b09e75febd..9a108a4a934d73c2a71b5dd3b9c8dc6e46e91a0e 100644
+--- a/drivers/hwtracing/coresight/coresight-etm4x-core.c
++++ b/drivers/hwtracing/coresight/coresight-etm4x-core.c
+@@ -1475,7 +1475,8 @@ static void etm4_init_arch_data(void *info)
+ 	/* NUMCNTR, bits[30:28] number of counters available for tracing */
+ 	drvdata->nr_cntr = FIELD_GET(TRCIDR5_NUMCNTR_MASK, etmidr5);
+ 
+-	coresight_clear_self_claim_tag_unlocked(csa);
++	if (coresight_clear_claim_on_probe(csa))
++		coresight_clear_self_claim_tag_unlocked(csa);
+ 	etm4_cs_lock(drvdata, csa);
+ 	cpu_detect_trace_filtering(drvdata);
+ }
+diff --git a/drivers/hwtracing/coresight/coresight-funnel.c b/drivers/hwtracing/coresight/coresight-funnel.c
+index 3b248e54471a38f501777fe162fea850d1c851b3..36b2d05309aaf7fbb60c0c9fdb0052f414b0d2e3 100644
+--- a/drivers/hwtracing/coresight/coresight-funnel.c
++++ b/drivers/hwtracing/coresight/coresight-funnel.c
+@@ -246,7 +246,8 @@ static int funnel_probe(struct device *dev, struct resource *res)
+ 		drvdata->base = base;
+ 		desc.groups = coresight_funnel_groups;
+ 		desc.access = CSDEV_ACCESS_IOMEM(base);
+-		coresight_clear_self_claim_tag(&desc.access);
++		if (coresight_clear_claim_on_probe(&desc.access))
++			coresight_clear_self_claim_tag(&desc.access);
+ 	}
+ 
+ 	dev_set_drvdata(dev, drvdata);
+diff --git a/drivers/hwtracing/coresight/coresight-priv.h b/drivers/hwtracing/coresight/coresight-priv.h
+index 33e22b1ba043264ad50acac69ece1ea6de25893b..b8f59aeb8447290c26e70774a031ae32403ff5d5 100644
+--- a/drivers/hwtracing/coresight/coresight-priv.h
++++ b/drivers/hwtracing/coresight/coresight-priv.h
+@@ -10,11 +10,21 @@
+ #include <linux/bitops.h>
+ #include <linux/io.h>
+ #include <linux/coresight.h>
++#include <linux/of.h>
+ #include <linux/pm_runtime.h>
+ 
+ extern struct mutex coresight_mutex;
+ extern const struct device_type coresight_dev_type[];
+ 
++/*
++ * Avoid the suspected probe-time LAR stall on Ukee.
++ * Keep the earlier probe sequence without changing runtime claims.
++ */
++static inline bool coresight_clear_claim_on_probe(const struct csdev_access *csa)
++{
++	return !csa->io_mem || !of_machine_is_compatible("qcom,ukee");
++}
++
+ /*
+  * Coresight management registers (0xf00-0xfcc)
+  * 0xfa0 - 0xfa4: Management	registers in PFTv1.0
+diff --git a/drivers/hwtracing/coresight/coresight-remote-etm.c b/drivers/hwtracing/coresight/coresight-remote-etm.c
+index 26fa5f881c73aad9187ac6cb9e53a338ae7598f7..9156200927a6c61a30c5f56bc31ce66de8cd6d72 100644
+--- a/drivers/hwtracing/coresight/coresight-remote-etm.c
++++ b/drivers/hwtracing/coresight/coresight-remote-etm.c
+@@ -31,6 +31,7 @@ static int boot_enable;
+ DEFINE_CORESIGHT_DEVLIST(remote_etm_devs, "remote-etm");
+ 
+ struct remote_etm_drvdata {
++	struct coresight_path *active_path;
+ 	struct device			*dev;
+ 	struct coresight_device		*csdev;
+ 	struct mutex			mutex;
+@@ -112,7 +113,8 @@ static int qmi_disable_remote_etm(struct remote_etm_drvdata *drvdata)
+ }
+ 
+ static int remote_etm_enable(struct coresight_device *csdev,
+-			     struct perf_event *event, enum cs_mode mode)
++			     struct perf_event *event, enum cs_mode mode,
++			     struct coresight_path *path)
+ {
+ 	struct remote_etm_drvdata *drvdata =
+ 		dev_get_drvdata(csdev->dev.parent);
+@@ -128,8 +130,8 @@ static int remote_etm_enable(struct coresight_device *csdev,
+ 		}
+ 	} else {
+ 		for (i = 0; i < drvdata->num_trcid; i++) {
+-			ret = coresight_trace_id_reserve_id(drvdata->traceids[i]);
+-			if (ret) {
++			ret = coresight_trace_id_get_static_system_id(drvdata->traceids[i]);
++			if (ret < 0) {
+ 				dev_err(drvdata->dev, "reserve atid: %d fail\n",
+ 						drvdata->traceids[i]);
+ 				break;
+@@ -137,13 +139,13 @@ static int remote_etm_enable(struct coresight_device *csdev,
+ 		}
+ 		if (i < drvdata->num_trcid) {
+ 			for (; i > 0; i--)
+-				coresight_trace_id_free_reserved_id(drvdata->traceids[i - 1]);
++				coresight_trace_id_put_system_id(drvdata->traceids[i - 1]);
+ 			goto unlock_mutex;
+ 		}
+ 	}
+ 
+ 	for (i = 0; i < drvdata->num_trcid; i++)
+-		coresight_csr_set_etr_atid(csdev, drvdata->traceids[i], true, NULL);
++		coresight_csr_set_etr_atid(csdev, drvdata->traceids[i], true, path);
+ 
+ 	ret = qmi_enable_remote_etm(drvdata);
+ 	if (ret) {
+@@ -151,15 +153,16 @@ static int remote_etm_enable(struct coresight_device *csdev,
+ 		goto error;
+ 	}
+ 
++	drvdata->active_path = path;
+ 	dev_info(drvdata->dev, "Enable remote etm success\n");
+ 	mutex_unlock(&drvdata->mutex);
+ 	return 0;
+ 
+ error:
+ 	for (i = 0; i < drvdata->num_trcid; i++) {
+-		coresight_csr_set_etr_atid(csdev, drvdata->traceids[i], false, NULL);
++		coresight_csr_set_etr_atid(csdev, drvdata->traceids[i], false, path);
+ 		if (drvdata->static_atid)
+-			coresight_trace_id_free_reserved_id(drvdata->traceids[i]);
++			coresight_trace_id_put_system_id(drvdata->traceids[i]);
+ 	}
+ 
+ unlock_mutex:
+@@ -179,14 +182,12 @@ static void remote_etm_disable(struct coresight_device *csdev,
+ 	qmi_disable_remote_etm(drvdata);
+ 
+ 	for (i = 0; i < drvdata->num_trcid; i++)
+-		coresight_csr_set_etr_atid(csdev, drvdata->traceids[i], false, NULL);
++		coresight_csr_set_etr_atid(csdev, drvdata->traceids[i], false, drvdata->active_path);
+ 
+ 	for (i = 0; i < drvdata->num_trcid; i++) {
+-		if (drvdata->static_atid)
+-			coresight_trace_id_free_reserved_id(drvdata->traceids[i]);
+-		else
+-			coresight_trace_id_put_system_id(drvdata->traceids[i]);
++		coresight_trace_id_put_system_id(drvdata->traceids[i]);
+ 	}
++	drvdata->active_path = NULL;
+ 	mutex_unlock(&drvdata->mutex);
+ }
+ 
+@@ -320,7 +321,7 @@ static int remote_etm_probe(struct platform_device *pdev)
+ 	dev_info(dev, "Remote ETM initialized\n");
+ 
+ 	if (boot_enable)
+-		coresight_enable(drvdata->csdev);
++		coresight_enable_sysfs(drvdata->csdev);
+ 
+ 	return 0;
+ 
+@@ -328,7 +329,7 @@ err:
+ 	return ret;
+ }
+ 
+-static int remote_etm_remove(struct platform_device *pdev)
++static void remote_etm_remove(struct platform_device *pdev)
+ {
+ 	struct remote_etm_drvdata *drvdata = platform_get_drvdata(pdev);
+ 	int i;
+@@ -338,7 +339,6 @@ static int remote_etm_remove(struct platform_device *pdev)
+ 			coresight_trace_id_put_system_id(drvdata->traceids[i]);
+ 
+ 	coresight_unregister(drvdata->csdev);
+-	return 0;
+ }
+ 
+ static const struct of_device_id remote_etm_match[] = {
+@@ -354,8 +354,8 @@ static int remote_etm_suspend(struct device *dev)
+ 
+ 	if (pm_suspend_target_state == PM_SUSPEND_MEM) {
+ 		do {
+-			coresight_disable(csdev);
+-		} while (atomic_read(&csdev->refcnt));
++			coresight_disable_sysfs(csdev);
++		} while (coresight_get_mode(csdev) == CS_MODE_SYSFS && READ_ONCE(csdev->refcnt) > 0);
+ 	}
+ 
+ 	return 0;
+@@ -374,8 +374,8 @@ static int remote_etm_freeze(struct device *dev)
+ 	struct coresight_device	*csdev = drvdata->csdev;
+ 
+ 	do {
+-		coresight_disable(csdev);
+-	} while (atomic_read(&csdev->refcnt));
++		coresight_disable_sysfs(csdev);
++	} while (coresight_get_mode(csdev) == CS_MODE_SYSFS && READ_ONCE(csdev->refcnt) > 0);
+ 
+ 	return 0;
+ }
+@@ -401,13 +401,13 @@ static struct platform_driver remote_etm_driver = {
+ 	},
+ };
+ 
+-int __init remote_etm_init(void)
++static int __init remote_etm_init(void)
+ {
+ 	return platform_driver_register(&remote_etm_driver);
+ }
+ module_init(remote_etm_init);
+ 
+-void __exit remote_etm_exit(void)
++static void __exit remote_etm_exit(void)
+ {
+ 	platform_driver_unregister(&remote_etm_driver);
+ }
+diff --git a/drivers/hwtracing/coresight/coresight-replicator.c b/drivers/hwtracing/coresight/coresight-replicator.c
+index e6472658235dc479cec91ac18f3737f76f8c74f0..6816bfb97faa2f4ff1e290bf491eebc25f0f2854 100644
+--- a/drivers/hwtracing/coresight/coresight-replicator.c
++++ b/drivers/hwtracing/coresight/coresight-replicator.c
+@@ -253,7 +253,8 @@ static int replicator_probe(struct device *dev, struct resource *res)
+ 		drvdata->base = base;
+ 		desc.groups = replicator_groups;
+ 		desc.access = CSDEV_ACCESS_IOMEM(base);
+-		coresight_clear_self_claim_tag(&desc.access);
++		if (coresight_clear_claim_on_probe(&desc.access))
++			coresight_clear_self_claim_tag(&desc.access);
+ 	}
+ 
+ 	if (fwnode_property_present(dev_fwnode(dev),
+diff --git a/drivers/hwtracing/coresight/coresight-tgu.c b/drivers/hwtracing/coresight/coresight-tgu.c
+index 705db7d74d8eefa1626bbd78a09cab516bf4f00f..549535d5504726b5d7732cfda820e8b266ca16d7 100644
+--- a/drivers/hwtracing/coresight/coresight-tgu.c
++++ b/drivers/hwtracing/coresight/coresight-tgu.c
+@@ -499,7 +499,7 @@ err:
+ 	return ret;
+ }
+ 
+-static void __exit tgu_remove(struct amba_device *adev)
++static void tgu_remove(struct amba_device *adev)
+ {
+ 	struct tgu_drvdata *drvdata = dev_get_drvdata(&adev->dev);
+ 
+@@ -512,7 +512,7 @@ static struct amba_id tgu_ids[] = {
+ 		.mask	=	0x0003ffff,
+ 		.data	=	"TGU",
+ 	},
+-	{ 0, 0},
++	{ },
+ };
+ 
+ static struct amba_driver tgu_driver = {
+diff --git a/drivers/hwtracing/coresight/coresight-tmc-core.c b/drivers/hwtracing/coresight/coresight-tmc-core.c
+index 36599c431be6203e871fdcb8de569cc6701c52bb..1e056a5396f536e62906a4e43bbf54b00c67c5a8 100644
+--- a/drivers/hwtracing/coresight/coresight-tmc-core.c
++++ b/drivers/hwtracing/coresight/coresight-tmc-core.c
+@@ -869,7 +869,8 @@ static int __tmc_probe(struct device *dev, struct resource *res)
+ 	dev->platform_data = pdata;
+ 	desc.pdata = pdata;
+ 
+-	coresight_clear_self_claim_tag(&desc.access);
++	if (coresight_clear_claim_on_probe(&desc.access))
++		coresight_clear_self_claim_tag(&desc.access);
+ 	drvdata->csdev = coresight_register(&desc);
+ 	if (IS_ERR(drvdata->csdev)) {
+ 		ret = PTR_ERR(drvdata->csdev);
+diff --git a/drivers/hwtracing/coresight/coresight-tmc-etr.c b/drivers/hwtracing/coresight/coresight-tmc-etr.c
+index 9144b273d415f0952aa17359775d7ceb473c7544..d0ada1c413a29e29c83f1399aee4c1029039d0e9 100644
+--- a/drivers/hwtracing/coresight/coresight-tmc-etr.c
++++ b/drivers/hwtracing/coresight/coresight-tmc-etr.c
+@@ -1270,7 +1270,7 @@ static struct etr_buf *tmc_etr_get_sysfs_buffer(struct coresight_device *csdev)
+ 		raw_spin_lock_irqsave(&drvdata->spinlock, flags);
+ 	}
+ 
+-	if (drvdata->reading || coresight_get_mode(csdev) == CS_MODE_PERF) {
++	if (drvdata->secure_busy || drvdata->reading || coresight_get_mode(csdev) == CS_MODE_PERF) {
+ 		ret = -EBUSY;
+ 		goto out;
+ 	}
+@@ -1310,7 +1310,7 @@ static int tmc_enable_etr_sink_sysfs(struct coresight_device *csdev)
+ 	 * Since the sysfs buffer allocation and the hardware enablement is not
+ 	 * in the same critical region, it's possible to race with the perf.
+ 	 */
+-	if (coresight_get_mode(csdev) == CS_MODE_PERF) {
++	if (drvdata->secure_busy || coresight_get_mode(csdev) == CS_MODE_PERF) {
+ 		drvdata->sysfs_buf = NULL;
+ 		raw_spin_unlock_irqrestore(&drvdata->spinlock, flags);
+ 
+@@ -1757,7 +1757,7 @@ static int tmc_enable_etr_sink_perf(struct coresight_device *csdev, void *data)
+ 
+ 	raw_spin_lock_irqsave(&drvdata->spinlock, flags);
+ 	 /* Don't use this sink if it is already claimed by sysFS */
+-	if (coresight_get_mode(csdev) == CS_MODE_SYSFS) {
++	if (drvdata->secure_busy || coresight_get_mode(csdev) == CS_MODE_SYSFS) {
+ 		rc = -EBUSY;
+ 		goto unlock_out;
+ 	}
+@@ -1819,7 +1819,7 @@ static int tmc_disable_etr_sink(struct coresight_device *csdev)
+ 
+ 	raw_spin_lock_irqsave(&drvdata->spinlock, flags);
+ 
+-	if (drvdata->reading) {
++	if (drvdata->secure_busy || drvdata->reading) {
+ 		raw_spin_unlock_irqrestore(&drvdata->spinlock, flags);
+ 		return -EBUSY;
+ 	}
+@@ -1940,7 +1940,7 @@ int tmc_read_prepare_etr(struct tmc_drvdata *drvdata)
+ 		return -EINVAL;
+ 
+ 	raw_spin_lock_irqsave(&drvdata->spinlock, flags);
+-	if (drvdata->reading) {
++	if (drvdata->secure_busy || drvdata->reading) {
+ 		ret = -EBUSY;
+ 		goto out;
+ 	}
+diff --git a/drivers/hwtracing/coresight/coresight-tmc-sec.c b/drivers/hwtracing/coresight/coresight-tmc-sec.c
+index 0e95664479048f6f1c2e153cad31903f5585575a..612e744ee59b8272a5e1e7867c02aee33f25a607 100644
+--- a/drivers/hwtracing/coresight/coresight-tmc-sec.c
++++ b/drivers/hwtracing/coresight/coresight-tmc-sec.c
+@@ -387,7 +387,6 @@ static const struct file_operations secure_etr_fops = {
+ 	.open		= secure_etr_open,
+ 	.read		= secure_etr_read,
+ 	.release	= secure_etr_release,
+-	.llseek		= no_llseek,
+ };
+ 
+ static int sec_etr_sram_dev_register(struct secure_etr_drvdata *drvdata)
+@@ -440,6 +439,15 @@ static void sec_etr_sram_dev_deregister(struct secure_etr_drvdata *drvdata)
+ 	unregister_chrdev_region(drvdata->sram_dev.dev, 1);
+ }
+ 
++static void secure_etr_release_sink(struct tmc_drvdata *sink)
++{
++	unsigned long flags;
++
++	raw_spin_lock_irqsave(&sink->spinlock, flags);
++	sink->secure_busy = false;
++	raw_spin_unlock_irqrestore(&sink->spinlock, flags);
++}
++
+ static int enable_secure_etr_sink(struct coresight_device *csdev,
+ 			       enum cs_mode mode, void *data)
+ {
+@@ -447,6 +455,7 @@ static int enable_secure_etr_sink(struct coresight_device *csdev,
+ 	int ret = 0;
+ 	u32 hash;
+ 	struct tmc_drvdata *real_sink;
++	unsigned long flags;
+ 
+ 	mutex_lock(&drvdata->mem_lock);
+ 	if (drvdata->reading) {
+@@ -455,7 +464,7 @@ static int enable_secure_etr_sink(struct coresight_device *csdev,
+ 	}
+ 
+ 	if (drvdata->mode == CS_MODE_SYSFS) {
+-		atomic_inc(&csdev->refcnt);
++		csdev->refcnt++;
+ 		goto unlock_out;
+ 	}
+ 	/*
+@@ -469,22 +478,27 @@ static int enable_secure_etr_sink(struct coresight_device *csdev,
+ 		ret = -EINVAL;
+ 		goto unlock_out;
+ 	}
+-	if (real_sink->mode == CS_MODE_SYSFS ||
+-				real_sink->mode == CS_MODE_PERF) {
++	raw_spin_lock_irqsave(&real_sink->spinlock, flags);
++	if (real_sink->secure_busy || real_sink->reading ||
++	    coresight_get_mode(real_sink->csdev) != CS_MODE_DISABLED) {
++		raw_spin_unlock_irqrestore(&real_sink->spinlock, flags);
+ 		dev_info(drvdata->dev, "%s is enabled, please disable it\n",
+ 			drvdata->real_name);
+ 		ret = -EBUSY;
+ 		goto unlock_out;
+ 	}
+ 
++	real_sink->secure_busy = true;
++	raw_spin_unlock_irqrestore(&real_sink->spinlock, flags);
++
+ 	ret = clk_prepare_enable(drvdata->clk);
+ 	if (ret)
+-		goto unlock_out;
++		goto release_sink;
+ 
+ 	ret = secure_etr_allocate_mem(drvdata);
+ 	if (ret) {
+ 		clk_disable_unprepare(drvdata->clk);
+-		goto unlock_out;
++		goto release_sink;
+ 	}
+ 	/*
+ 	 * assign the reserved memory region to mpss.
+@@ -497,19 +511,16 @@ static int enable_secure_etr_sink(struct coresight_device *csdev,
+ 
+ 	dev_info(drvdata->dev, "modem etr enable\n");
+ 	drvdata->mode = CS_MODE_SYSFS;
+-	/*
+-	 * set real etr busy to true. This ensures that
+-	 * real ETR cannot be enabled when secure etr is used.
+-	 */
+-	real_sink->busy = true;
+ 	drvdata->real_sink = real_sink;
+-	atomic_inc(&csdev->refcnt);
++	csdev->refcnt++;
+ 	goto unlock_out;
+ 
+ err:
+ 	secure_etr_unmap_mem_permission(drvdata->etr_buf);
+ 	secure_etr_free_mem(drvdata);
+ 	clk_disable_unprepare(drvdata->clk);
++release_sink:
++	secure_etr_release_sink(real_sink);
+ unlock_out:
+ 	mutex_unlock(&drvdata->mem_lock);
+ 	return ret;
+@@ -526,7 +537,7 @@ static int disable_secure_etr_sink(struct coresight_device *csdev)
+ 		goto unlock_out;
+ 	}
+ 
+-	if (atomic_dec_return(&csdev->refcnt)) {
++	if (--csdev->refcnt) {
+ 		ret = -EBUSY;
+ 		goto unlock_out;
+ 	}
+@@ -543,12 +554,12 @@ static int disable_secure_etr_sink(struct coresight_device *csdev)
+ 	dev_info(drvdata->dev, "disable modem etr\n");
+ 	drvdata->mode = CS_MODE_DISABLED;
+ 	if (drvdata->real_sink) {
+-		drvdata->real_sink->mode = CS_MODE_DISABLED;
++		secure_etr_release_sink(drvdata->real_sink);
+ 		drvdata->real_sink = NULL;
+ 	}
+ 
+-unlock_out:
+ 	clk_disable_unprepare(drvdata->clk);
++unlock_out:
+ 	mutex_unlock(&drvdata->mem_lock);
+ 	return ret;
+ }
+@@ -674,14 +685,13 @@ static int secure_etr_probe(struct platform_device *pdev)
+ 	return 0;
+ }
+ 
+-static int secure_etr_remove(struct platform_device *pdev)
++static void secure_etr_remove(struct platform_device *pdev)
+ {
+ 	struct secure_etr_drvdata *drvdata = platform_get_drvdata(pdev);
+ 
+ 	pm_runtime_disable(&pdev->dev);
+ 	sec_etr_sram_dev_deregister(drvdata);
+ 	coresight_unregister(drvdata->csdev);
+-	return 0;
+ }
+ 
+ static const struct of_device_id secure_etr_match[] = {
+diff --git a/drivers/hwtracing/coresight/coresight-tmc.h b/drivers/hwtracing/coresight/coresight-tmc.h
+index cbb4ba43915855a8acbb9205167e87185c9a8c6c..45a71397ec9fd1da9cfdab430e9e23442436bf12 100644
+--- a/drivers/hwtracing/coresight/coresight-tmc.h
++++ b/drivers/hwtracing/coresight/coresight-tmc.h
+@@ -254,6 +254,7 @@ struct tmc_drvdata {
+ 	raw_spinlock_t		spinlock;
+ 	pid_t			pid;
+ 	bool			reading;
++	bool			secure_busy; /* protected by spinlock */
+ 	bool			stop_on_flush;
+ 	union {
+ 		char		*buf;		/* TMC ETB */
+diff --git a/drivers/hwtracing/stm/Kconfig b/drivers/hwtracing/stm/Kconfig
+index eda6b11d40a1f9ab49a1ec1e6faae8ee178c5ed3..0aae96c9c495883f4b8fd58623fb214dfe03fb4d 100644
+--- a/drivers/hwtracing/stm/Kconfig
++++ b/drivers/hwtracing/stm/Kconfig
+@@ -80,3 +80,17 @@ config STM_SOURCE_FTRACE
+ 	  say Y.
+ 
+ endif
++
++config STM_PROTO_OST
++	tristate "MIPI OST STM framing protocol driver"
++	default CONFIG_STM
++	help
++	  This is an implementation of MIPI OST protocol to be used
++	  over the STP transport. In addition to the data payload, it
++	  also carries additional metadata for entity, better
++	  means of trace source identification, etc.
++
++	  The receiving side must be able to decode this protocol in
++	  addition to the MIPI STP, in order to extract the data.
++
++	  If you don't know what this is, say N.
+diff --git a/drivers/hwtracing/stm/Makefile b/drivers/hwtracing/stm/Makefile
+index 1692fcd2927797bf9ffbb8ff4d6c038a33f94716..d497de3e5c788923ed39a2752680ff3d61793b35 100644
+--- a/drivers/hwtracing/stm/Makefile
++++ b/drivers/hwtracing/stm/Makefile
+@@ -18,3 +18,7 @@ obj-$(CONFIG_STM_SOURCE_FTRACE)		+= stm_ftrace.o
+ stm_console-y		:= console.o
+ stm_heartbeat-y		:= heartbeat.o
+ stm_ftrace-y		:= ftrace.o
++
++obj-$(CONFIG_STM_PROTO_OST) += stm_p_ost.o
++
++stm_p_ost-y := p_ost.o
+diff --git a/drivers/hwtracing/stm/p_ost.c b/drivers/hwtracing/stm/p_ost.c
+index 5f7e72af021da48b7bd46edec3c8db89db17f670..46b438438adb06d3b6753af3c57342217549c9fb 100644
+--- a/drivers/hwtracing/stm/p_ost.c
++++ b/drivers/hwtracing/stm/p_ost.c
+@@ -111,7 +111,7 @@ static struct configfs_attribute *ost_t_policy_attrs[] = {
+ 
+ static ssize_t notrace __nocfi ost_write(struct stm_data *data,
+ 		struct stm_output *output, unsigned int chan,
+-		const char *buf, size_t count)
++		const char *buf, size_t count, struct stm_source_data *source)
+ {
+ 	unsigned int c = output->channel + chan;
+ 	unsigned int m = output->master;

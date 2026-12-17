@@ -1,0 +1,47 @@
+diff --git a/drivers/irqchip/Kconfig b/drivers/irqchip/Kconfig
+index 5dddb4c9442adc8bd84b4e0bc2df8877bd926c0b..43251f72a2290b275e2c94ed935dd3e2e18aab51 100644
+--- a/drivers/irqchip/Kconfig
++++ b/drivers/irqchip/Kconfig
+@@ -820,3 +820,13 @@ config SUNPLUS_SP7021_INTC
+ 	  the primary controller on C-Chip.
+ 
+ endmenu
++
++config QCOM_SHOW_RESUME_IRQ
++        tristate "Enable logging of interrupts that could have caused resume"
++        depends on PM
++        depends on ARM_GIC || ARM_GIC_V3
++        help
++          This option logs wake up interrupts that have triggered just before
++          the resume loop unrolls. It helps to debug to know any unnecessary
++          wake up interrupts that causes system to come out of low power modes.
++          Say Y if you want to debug why the system resumed.
+diff --git a/drivers/irqchip/Makefile b/drivers/irqchip/Makefile
+index 6a229443efe08b238cbddb8c4320f1c487e9585b..7738aec8d6498e820bb0509d6395c12a4bf7fdf2 100644
+--- a/drivers/irqchip/Makefile
++++ b/drivers/irqchip/Makefile
+@@ -135,3 +135,5 @@ obj-$(CONFIG_APPLE_AIC)			+= irq-apple-aic.o
+ obj-$(CONFIG_MCHP_EIC)			+= irq-mchp-eic.o
+ obj-$(CONFIG_SOPHGO_SG2042_MSI)		+= irq-sg2042-msi.o
+ obj-$(CONFIG_SUNPLUS_SP7021_INTC)	+= irq-sp7021-intc.o
++
++obj-$(CONFIG_QCOM_SHOW_RESUME_IRQ)      += msm_show_resume_irq.o
+diff --git a/drivers/irqchip/msm_show_resume_irq.c b/drivers/irqchip/msm_show_resume_irq.c
+index b116c31cb92dc607222dbec4f8996335d9d1f5ea..34a60bbfb9f0c6b67cf911a200c900da94bfcbe9 100644
+--- a/drivers/irqchip/msm_show_resume_irq.c
++++ b/drivers/irqchip/msm_show_resume_irq.c
+@@ -91,13 +91,12 @@ static int msm_show_resume_probe(struct platform_device *pdev)
+ 	return 0;
+ }
+ 
+-static int msm_show_resume_remove(struct platform_device *pdev)
++static void msm_show_resume_remove(struct platform_device *pdev)
+ {
+ 	unregister_trace_android_vh_cpuidle_psci_enter(gic_s2idle_enter, NULL);
+ 	unregister_trace_android_vh_cpuidle_psci_exit(gic_s2idle_exit, NULL);
+ 	unregister_syscore_ops(&gic_syscore_ops);
+ 	iounmap(base);
+-	return 0;
+ }
+ 
+ static const struct of_device_id msm_show_resume_match_table[] = {

@@ -1,0 +1,2 @@
+drivers/input/touchscreen/xiaomi/xiaomi_touch.ko
+drivers/thermal/mi_thermal_interface.ko

@@ -1,0 +1,69 @@
+diff --git a/drivers/misc/Kconfig b/drivers/misc/Kconfig
+index d6d96080950a372192f904dff701f64bb472033d..15a712d14f5567b60aa9e76d6955051602ad4f5d 100644
+--- a/drivers/misc/Kconfig
++++ b/drivers/misc/Kconfig
+@@ -688,3 +688,12 @@ source "drivers/misc/keba/Kconfig"
+ source "drivers/misc/amd-sbi/Kconfig"
+ source "drivers/misc/rp1/Kconfig"
+ endmenu
++
++source "drivers/misc/hwid/Kconfig"
++
++config LDO_WL2866D
++	tristate "WL2866 regulators"
++	depends on I2C && GPIOLIB_LEGACY
++	help
++	  This driver provides support for the voltage regulators and top-level
++	  chip enablement of WL2866
+diff --git a/drivers/misc/Makefile b/drivers/misc/Makefile
+index b8b5710c308fc8f77fd0b65480782593da9adefd..122269de437b49f55d11b52072b843d70af60e4f 100644
+--- a/drivers/misc/Makefile
++++ b/drivers/misc/Makefile
+@@ -78,3 +78,6 @@ obj-y				+= amd-sbi/
+ obj-$(CONFIG_MISC_RP1)		+= rp1/
+ obj-$(CONFIG_PKVM_SMC_FILTER)	+= pkvm-smc/
+ obj-$(CONFIG_PKVM_IOMMU_TEMPLATE)  += pkvm-iommu-temp/
++obj-$(CONFIG_MI_HARDWARE_ID) += hwid/
++wl2866d_ldo-y			+= wl2866d.o
++obj-$(CONFIG_LDO_WL2866D)	+= wl2866d_ldo.o
+diff --git a/drivers/misc/hwid/hwid.c b/drivers/misc/hwid/hwid.c
+index ff085f3647fc75e34a4edc39fd1b3a00a03b99e3..54bdbbee617c187821e3ada45a5c845734a634a3 100644
+--- a/drivers/misc/hwid/hwid.c
++++ b/drivers/misc/hwid/hwid.c
+@@ -61,4 +61,5 @@ uint32_t get_hw_version_build(void)
+ EXPORT_SYMBOL(get_hw_version_build);
+ 
+ MODULE_AUTHOR("weixiaotian1@xiaomi.com");
++MODULE_DESCRIPTION("Xiaomi hardware and project identification");
+ MODULE_LICENSE("GPL v2");
+diff --git a/drivers/misc/wl2866d.c b/drivers/misc/wl2866d.c
+index 5e3b3fe9686d97679daa35b297c3654a22ac2c48..bb271513e3d6acdfe0ec12e2acfc07faff36b7fe 100644
+--- a/drivers/misc/wl2866d.c
++++ b/drivers/misc/wl2866d.c
+@@ -6,7 +6,7 @@
+ #include <misc/wl2866d.h>
+ #include <linux/slab.h>
+ #include <linux/delay.h>
+-#include <asm/unaligned.h>
++#include <linux/unaligned.h>
+ #include <linux/of_device.h>
+ #include <linux/of_gpio.h>
+ #include <linux/gpio.h>
+@@ -78,7 +78,7 @@ static int wl2866d_i2c_read(struct wl2866d_chip *chip, unsigned char reg_addr,
+ 	return ret;
+ }
+ 
+-void clear_use_count(int val)
++static void clear_use_count(int val)
+ {
+ 	int i = 0;
+ 	for (i = 0; i < ARRAY_SIZE(wl2866d_use_count); i++) {
+@@ -692,7 +692,7 @@ int wl2866d_camera_power_down_eeprom(void)
+ }
+ EXPORT_SYMBOL(wl2866d_camera_power_down_eeprom);
+ 
+-void wl2866d_print_reg(struct wl2866d_chip *chip)
++static void wl2866d_print_reg(struct wl2866d_chip *chip)
+ {
+ 	int i;
+ 	unsigned char reg_val = 0;

@@ -1,0 +1,2003 @@
+diff --git a/init/Kconfig b/init/Kconfig
+index 0ee694c18d86a43714313700f6fe2f511b681581..4f979cdd018d8afb4d9919fc615c20247b3c4a76 100644
+--- a/init/Kconfig
++++ b/init/Kconfig
+@@ -2241,3 +2241,13 @@ config ARCH_HAS_SYSCALL_WRAPPER
+ 	def_bool n
+ 
+ source "init/Kconfig.gki"
++
++config MSM_SYSSTATS
++        tristate "Export system/task statistics through netlink"
++        depends on NET
++        depends on MULTIUSER
++        help
++          Export system and task statistics through generic netlink
++          interface. Userspace can retrieve these statistics via netlink
++          socket.
++          If unsure, say N
+diff --git a/init/Makefile b/init/Makefile
+index d6f75d8907e09877c6e413986c75f0ac92a89f89..b8292c8181450d2071c766638808e925aa71feeb 100644
+--- a/init/Makefile
++++ b/init/Makefile
+@@ -6,6 +6,7 @@
+ ccflags-y := -fno-function-sections -fno-data-sections
+ 
+ obj-y                          := main.o version.o mounts.o
++obj-$(CONFIG_MARBLE_BOOT_TRACE) += marble_splash_console.o marble_early.o
+ ifneq ($(CONFIG_BLK_DEV_INITRD),y)
+ obj-y                          += noinitramfs.o
+ else
+diff --git a/init/main.c b/init/main.c
+index 3516a71825e2969ae348267ee3990a5baf9cd7ff..7dc701205bffba2dcf9d9025e078c5f8806e5edf 100644
+--- a/init/main.c
++++ b/init/main.c
+@@ -706,6 +706,219 @@ static void __init setup_command_line(char *command_line)
+  * gcc-3.4 accidentally inlines this function, so use noinline.
+  */
+ 
++#ifdef CONFIG_MARBLE_BOOT_TRACE
++#include <asm/cacheflush.h>
++#include <linux/io.h>
++#include <linux/marble_splash.h>
++#include <asm/early_ioremap.h>
++#include <linux/memblock.h>
++#include <linux/of.h>
++#include <linux/pstore_ram.h>
++#include <asm/fixmap.h>
++#include <linux/vmalloc.h>
++
++/*
++ * Marble diagnostic only. The ABL canvas is assumed to be linear ARGB8888.
++ * A bootloader may relocate the splash carveout; do not follow it elsewhere.
++ * Only the first 16 MiB are eligible. Never map the entire carveout.
++ */
++#define MARBLE_SPLASH_PA	0xb8000000ULL
++#define MARBLE_SPLASH_SIZE	SZ_16M
++#define MARBLE_STRIDE		4320U
++#define MARBLE_ROWS		48U
++#define MARBLE_LEFT		80U
++#define MARBLE_RIGHT		1000U
++#define MARBLE_WIDTH		(MARBLE_RIGHT - MARBLE_LEFT + 1)
++#define MARBLE_SPAN		((MARBLE_ROWS - 1) * MARBLE_STRIDE + \
++				 MARBLE_WIDTH * sizeof(u32))
++
++static const u32 marble_colors[] = {
++	0xffff0000, 0xffffff00, 0xff00ff00, 0xff00ffff,
++	0xff0000ff, 0xffff00ff, 0xffff8000, 0xffffffff,
++};
++static bool marble_splash_ready;
++
++static bool __init marble_splash_reserved(void)
++{
++	struct device_node *np;
++	const char *label;
++	u32 reg[4];
++	bool ok;
++
++	np = of_find_node_by_path("/reserved-memory/splash_region");
++	if (!np)
++		return false;
++	ok = of_device_is_available(np) && !of_property_present(np, "reusable") &&
++		of_property_present(np, "no-map") &&
++		!of_property_read_string(np, "label", &label) &&
++		!strcmp(label, "cont_splash_region") &&
++		!of_property_read_u32_array(np, "reg", reg, ARRAY_SIZE(reg)) &&
++		!reg[0] && reg[1] == MARBLE_SPLASH_PA && !reg[2] &&
++		reg[3] == 0x02b00000;
++	of_node_put(np);
++	/* One contiguous MEMBLOCK_NOMAP region, with no linear alias. */
++	return ok && memblock_is_region_memory(MARBLE_SPLASH_PA, reg[3]) &&
++		!memblock_is_map_memory(MARBLE_SPLASH_PA);
++}
++
++/* ARM64 has a 256 KiB early slot and no native early_memremap_wc(). */
++static noinline void *__init early_memremap_wc(phys_addr_t addr, size_t size)
++{
++	if (size > NR_FIX_BTMAPS * PAGE_SIZE)
++		return NULL;
++	return early_memremap_prot(addr, size,
++				   pgprot_val(pgprot_writecombine(PAGE_KERNEL)));
++}
++
++struct marble_bar {
++	phys_addr_t phys;
++	size_t size;
++	unsigned int offset;
++	u32 color;
++};
++
++static noinline bool marble_bar_window(unsigned int idx, struct marble_bar *bar)
++{
++	unsigned int first;
++
++	if (!marble_splash_ready || idx >= ARRAY_SIZE(marble_colors))
++		return false;
++	first = (140 + idx * 64) * MARBLE_STRIDE + MARBLE_LEFT * sizeof(u32);
++	bar->phys = MARBLE_SPLASH_PA + (first & PAGE_MASK);
++	bar->offset = offset_in_page(first);
++	bar->size = PAGE_ALIGN(bar->offset + MARBLE_SPAN);
++	bar->color = marble_colors[idx];
++	return bar->phys + bar->size <= MARBLE_SPLASH_PA + MARBLE_SPLASH_SIZE;
++}
++
++static noinline void marble_boot_trace(const struct marble_bar *bar, u8 *wc)
++{
++	unsigned int row, x;
++
++	for (row = 0; row < MARBLE_ROWS; row++) {
++		u32 *pixels = (u32 *)(wc + bar->offset + row * MARBLE_STRIDE);
++
++		for (x = 0; x < MARBLE_WIDTH; x++)
++			WRITE_ONCE(pixels[x], bar->color);
++	}
++	wmb();
++	dsb(sy);
++}
++
++/* CP1..CP5 run on the boot CPU, before starting the init thread. */
++static noinline void __init marble_early_bar(unsigned int idx)
++{
++	struct marble_bar bar;
++	u8 *wc;
++
++	if (!marble_bar_window(idx, &bar))
++		return;
++	wc = early_memremap_wc(bar.phys, bar.size);
++	if (wc) {
++		marble_boot_trace(&bar, wc);
++		early_memunmap(wc, bar.size);
++	}
++}
++
++/* CP6..CP8: no global early fixmap slots or __init references after SMP. */
++static noinline void marble_late_bar(unsigned int idx)
++{
++	struct marble_bar bar;
++	void __iomem *wc;
++
++	if (system_state >= SYSTEM_FREEING_INITMEM || !marble_bar_window(idx, &bar))
++		return;
++	wc = ioremap_wc(bar.phys, bar.size);
++	if (wc) {
++		/* ARM64 Normal-NC mapping, the same attribute as the early window. */
++		marble_boot_trace(&bar, (__force u8 *)wc);
++		iounmap(wc);
++	}
++}
++
++/*
++ * Diagnostic only. Borrow 256 bytes of the live pmsg payload (not its
++ * header). This is neither a separate reservation nor a pstore record.
++ * The first probe consumes the pointer before ramoops maps the region.
++ */
++#define MARBLE_TRACE_PA		0xa73f0000ULL
++#define MARBLE_TRACE_BYTES	256
++static char *marble_next __initdata;
++static char *marble_probe_slot;
++
++static void marble_store(char *slot, const char *text, size_t len)
++{
++	unsigned long start = (unsigned long)slot;
++
++	memcpy(slot, text, len);
++	dmb(sy);
++	dcache_clean_poc(start, start + len);
++	dsb(sy);
++}
++
++static void __init marble_trace_start(void)
++{
++	static const u32 expected[] __initconst = { 0, 0xa7000000, 0, 0x400000 };
++	static const char first[] __initconst = "[CP1] setup_arch_done\n";
++	struct device_node *np;
++	u32 reg[4], size;
++	char *page;
++	bool ok;
++
++	np = of_find_node_by_path("/reserved-memory/ramoops@0xa7000000");
++	if (!np)
++		return;
++	ok = of_device_is_available(np) && of_device_is_compatible(np, "ramoops") &&
++		!of_property_read_u32_array(np, "reg", reg, ARRAY_SIZE(reg)) &&
++		!memcmp(reg, expected, sizeof(reg)) &&
++		!of_property_read_u32(np, "console-size", &size) && size == SZ_2M &&
++		!of_property_read_u32(np, "pmsg-size", &size) && size == SZ_2M &&
++		!of_property_present(np, "record-size") && !of_property_present(np, "no-map");
++	of_node_put(np);
++	if (!ok || !memblock_is_reserved(MARBLE_TRACE_PA) ||
++	    !memblock_is_map_memory(MARBLE_TRACE_PA))
++		return;
++
++	page = early_memremap(MARBLE_TRACE_PA, PAGE_SIZE);
++	if (!page)
++		return;
++	memset(page, 0, MARBLE_TRACE_BYTES);
++	memcpy(page, first, sizeof(first));
++	dmb(sy);
++	dcache_clean_poc((unsigned long)page, (unsigned long)page + MARBLE_TRACE_BYTES);
++	dsb(sy);
++	early_memunmap(page, PAGE_SIZE);
++	/* Never retain a fixmap beyond early boot or use it on another CPU. */
++	marble_next = (char *)__va(MARBLE_TRACE_PA) + sizeof(first) - 1;
++}
++
++static const char marble_last[] = "[CP8] ramoops_probe_entered\n";
++
++static void __init marble_trace(const char *text, size_t len)
++{
++	char *end = (char *)__va(MARBLE_TRACE_PA) + MARBLE_TRACE_BYTES;
++
++	if (!marble_next || marble_next + len + sizeof(marble_last) > end)
++		return;
++	marble_store(marble_next, text, len);
++	marble_next += len - 1;
++}
++
++#define MARBLE_CP(text) marble_trace(text, sizeof(text))
++
++/* Probe may be retried after free_initmem(). Do not touch init data here. */
++void marble_ramoops_checkpoint(void)
++{
++	char *slot = xchg(&marble_probe_slot, NULL);
++
++	if (slot) {
++		marble_store(slot, marble_last, sizeof(marble_last));
++		marble_late_bar(7);
++	}
++}
++#endif
++
++
+ static __initdata DECLARE_COMPLETION(kthreadd_done);
+ 
+ static noinline void __ref __noreturn rest_init(void)
+@@ -713,6 +926,10 @@ static noinline void __ref __noreturn rest_init(void)
+ 	struct task_struct *tsk;
+ 	int pid;
+ 
++#ifdef CONFIG_MARBLE_BOOT_TRACE
++	MARBLE_CP("[CP5] rest_init_entered\n");
++	marble_early_bar(4);
++#endif
+ 	rcu_scheduler_starting();
+ 	/*
+ 	 * We need to spawn init first so that it obtains pid 1, however
+@@ -1052,6 +1269,11 @@ void start_kernel(void)
+ 	setup_arch_task_struct_size();
+ #endif
+ 	setup_arch(&command_line);
++#ifdef CONFIG_MARBLE_BOOT_TRACE
++	marble_trace_start();
++	marble_splash_ready = marble_splash_reserved();
++	marble_early_bar(0);
++#endif
+ 	/* Static keys and static calls are needed by LSMs */
+ 	jump_label_init();
+ 	static_call_init();
+@@ -1136,6 +1358,10 @@ void start_kernel(void)
+ 	/* init some links before init_ISA_irqs() */
+ 	early_irq_init();
+ 	init_IRQ();
++#ifdef CONFIG_MARBLE_BOOT_TRACE
++	MARBLE_CP("[CP2] init_IRQ_done\n");
++	marble_early_bar(1);
++#endif
+ 	tick_init();
+ 	rcu_init_nohz();
+ 	timers_init();
+@@ -1144,6 +1370,10 @@ void start_kernel(void)
+ 	softirq_init();
+ 	timekeeping_init();
+ 	time_init();
++#ifdef CONFIG_MARBLE_BOOT_TRACE
++	MARBLE_CP("[CP3] time_init_done\n");
++	marble_early_bar(2);
++#endif
+ 
+ 	/* This must be after timekeeping is initialized */
+ 	random_init();
+@@ -1168,6 +1398,10 @@ void start_kernel(void)
+ 	 * this. But we do want output early, in case something goes wrong.
+ 	 */
+ 	console_init();
++#ifdef CONFIG_MARBLE_BOOT_TRACE
++	MARBLE_CP("[CP4] console_init_done\n");
++	marble_early_bar(3);
++#endif
+ 	if (panic_later)
+ 		panic("Too many boot %s vars at `%s'", panic_later,
+ 		      panic_param);
+@@ -1473,6 +1707,11 @@ static void __init do_initcalls(void)
+ 	size_t len = saved_command_line_len + 1;
+ 	char *command_line;
+ 
++#ifdef CONFIG_MARBLE_BOOT_TRACE
++	MARBLE_CP("[CP7] do_initcalls_entered\n");
++	marble_late_bar(6);
++	smp_store_release(&marble_probe_slot, marble_next);
++#endif
+ 	command_line = kzalloc(len, GFP_KERNEL);
+ 	if (!command_line)
+ 		panic("%s: Failed to allocate %zu bytes\n", __func__, len);
+@@ -1705,6 +1944,12 @@ static noinline void __init kernel_init_freeable(void)
+ 	lockup_detector_init();
+ 
+ 	smp_init();
++#ifdef CONFIG_MARBLE_BOOT_TRACE
++	MARBLE_CP("[CP6] smp_init_done\n");
++	marble_late_bar(5);
++	if (marble_splash_ready)
++		marble_splash_init();
++#endif
+ 	sched_init_smp();
+ 
+ 	workqueue_init_topology();
+diff --git a/init/marble_early.c b/init/marble_early.c
+new file mode 100644
+index 0000000000000000000000000000000000000000..622031f0f8089a3dd62e7b6326edef07a1272d17
+--- /dev/null
++++ b/init/marble_early.c
+@@ -0,0 +1,310 @@
++// SPDX-License-Identifier: GPL-2.0
++/* First fatal service signal and USB takeover history. Diagnostic builds only. */
++#include <linux/dcache.h>
++#include <linux/compat.h>
++#include <linux/limits.h>
++#include <linux/file.h>
++#include <linux/fs.h>
++#include <linux/ktime.h>
++#include <linux/marble_early.h>
++#include <linux/mm.h>
++#include <linux/moduleparam.h>
++#include <linux/ptrace.h>
++#include <linux/sched/signal.h>
++#include <linux/usb/ch9.h>
++#include <linux/uaccess.h>
++#include <asm/compiler.h>
++
++#define NFRAME 8
++#define NCOL 65
++#define NPRINT 6
++struct marble_location {
++	unsigned long addr;
++	u64 offset;
++	char path[PATH_MAX];
++	const char *label;
++};
++struct marble_fault {
++	atomic_t ready;
++	struct marble_location loc[3 + NFRAME];
++	char lines[3 + NFRAME + 1][NCOL];
++	unsigned int depth;
++};
++/* Single writer per slot. Store no mm, VMA, file or task references. */
++static struct marble_fault faults[2];
++
++static void locate(struct mm_struct *mm, struct marble_location *loc)
++{
++	struct vm_area_struct *v;
++	char *path;
++
++	loc->label = "busy";
++	if (!mm)
++		return;
++	loc->label = "unmapped";
++	v = find_vma(mm, loc->addr);
++	if (!v || loc->addr < v->vm_start)
++		return;
++	loc->offset = loc->addr - v->vm_start;
++	loc->label = "anon";
++	if (!v->vm_file)
++		return;
++	loc->offset += (u64)v->vm_pgoff << PAGE_SHIFT;
++	path = d_path(&v->vm_file->f_path, loc->path, sizeof(loc->path));
++	loc->label = IS_ERR(path) ? "path-error" : path;
++}
++
++static bool next_frame(unsigned long fp, unsigned long sp, unsigned long *record)
++{
++	if (fp < sp || !fp || (fp & 15) || fp > TASK_SIZE - 2 * sizeof(*record))
++		return false;
++	return !copy_from_user_nofault(record, (void __user *)fp, 2 * sizeof(*record));
++}
++
++static void emit_location(struct marble_fault *f, int idx, const char *tag)
++{
++	struct marble_location *l = &f->loc[idx];
++
++	pr_err("marble-fault tgid=%d %s addr=%lx off=%llx\n",
++	       current->tgid, tag, l->addr, l->offset);
++	/* Keep each record below the printk record limit even for long paths. */
++	for (int n = 0; n < strlen(l->label); n += 384)
++		pr_err("marble-fault tgid=%d %s path[%d]=%.384s\n",
++		       current->tgid, tag, n, l->label + n);
++	scnprintf(f->lines[1 + idx], NCOL, "%s %.39s+%llx", tag,
++		  kbasename(l->label), l->offset);
++}
++
++noinline void marble_early_signal(int sig, const struct kernel_siginfo *info)
++{
++	struct pt_regs *regs = current_pt_regs();
++	struct mm_struct *mm = current->mm;
++	char comm[TASK_COMM_LEN], tag[8];
++	struct marble_fault *f;
++	unsigned long fp, pair[2], esr = 0, far = 0;
++	bool locked, recovery, sync;
++	int code;
++
++	if (!mm || !info || (sig != SIGSEGV && sig != SIGABRT) ||
++	    !user_mode(regs) || is_compat_task())
++		return;
++	get_task_comm(comm, current->group_leader);
++	recovery = !strcmp(comm, "recovery");
++	if (!recovery && ktime_get_boottime_seconds() > 300)
++		return;
++	f = &faults[recovery];
++	if (atomic_cmpxchg(&f->ready, 0, 1))
++		return;
++	code = info->si_code;
++	sync = sig == SIGSEGV && code > 0 && code != SI_KERNEL;
++	if (sync) {
++		far = untagged_addr((unsigned long)info->si_addr);
++		if (far == untagged_addr(current->thread.fault_address))
++			esr = current->thread.fault_code;
++	}
++	f->loc[0].addr = ptrauth_strip_user_insn_pac(regs->pc);
++	f->loc[1].addr = ptrauth_strip_user_insn_pac(regs->regs[30]);
++	f->loc[2].addr = far;
++	fp = untagged_addr(regs->regs[29]);
++	locked = mmap_read_trylock(mm);
++	if (locked) {
++		while (f->depth < NFRAME && next_frame(fp, regs->sp, pair)) {
++			unsigned long next = untagged_addr(pair[0]);
++			unsigned long ret = ptrauth_strip_user_insn_pac(pair[1]);
++
++			if (!ret || ret >= TASK_SIZE)
++				break;
++			f->loc[3 + f->depth++].addr = ret;
++			if (next <= fp)
++				break;
++			fp = next;
++		}
++	}
++	for (int i = 0; i < 3 + f->depth; i++)
++		locate(locked ? mm : NULL, &f->loc[i]);
++	if (locked)
++		mmap_read_unlock(mm);
++
++	pr_err("marble-fault %s tgid=%d tid=%d sig=%d si_code=%d ESR=%lx FAR=%lx sync=%d lock=%d frames=%u\n",
++	       comm, current->tgid, current->pid, sig, code, esr, far, sync, locked, f->depth);
++	scnprintf(f->lines[0], NCOL, "%s pid=%d sig=%d code=%d %s ESR=%lx",
++		  comm, current->tgid, sig, code,
++		  !sync ? "async" : code == SEGV_MAPERR ? "MAPERR" :
++		  code == SEGV_ACCERR ? "ACCERR" : "sync", esr);
++	emit_location(f, 0, "PC");
++	emit_location(f, 1, "LR");
++	if (sync) {
++		emit_location(f, 2, "FAR");
++		scnprintf(f->lines[3], NCOL, "FAR=%lx %.22s+%llx", far,
++			  kbasename(f->loc[2].label), f->loc[2].offset);
++	} else {
++		strscpy(f->lines[3], "FAR/ESR unavailable for software signal");
++	}
++	for (int i = 0; i < f->depth; i++) {
++		scnprintf(tag, sizeof(tag), "#%d", i);
++		emit_location(f, 3 + i, tag);
++	}
++	atomic_set_release(&f->ready, 2);
++}
++
++struct marble_usb_history {
++	char config[20], udc[22], driver[24], ffs[16], last[16];
++	int bind_rc, udc_rc, state, high, peak, drop_rc;
++	unsigned int events, drops, detached, configured, fast;
++	unsigned long caller, detach_caller;
++	bool fast_bound;
++	unsigned int fast_configured;
++	int fast_peak;
++};
++
++static DEFINE_RAW_SPINLOCK(history_lock);
++static struct marble_usb_history usb = { .bind_rc = -EINPROGRESS };
++static const char * const usb_steps[] = {
++	"opened", "descriptors_ready", "strings_ready", "bind", "close",
++	"unbind", "UDC", "driver", "state", "disconnect", "sys.usb.config"
++};
++
++static const char *state_name(int s)
++{
++	switch (s) {
++	case USB_STATE_NOTATTACHED: return "NOTATTACHED";
++	case USB_STATE_ATTACHED: return "ATTACHED";
++	case USB_STATE_POWERED: return "POWERED";
++	case USB_STATE_RECONNECTING: return "RECONNECTING";
++	case USB_STATE_UNAUTHENTICATED: return "UNAUTH";
++	case USB_STATE_DEFAULT: return "DEFAULT";
++	case USB_STATE_ADDRESS: return "ADDRESS";
++	case USB_STATE_CONFIGURED: return "CONFIGURED";
++	case USB_STATE_SUSPENDED: return "SUSPENDED";
++	default: return "?";
++	}
++}
++
++static void usb_record(struct marble_usb_history *h, enum marble_event e,
++		       const char *s, int rc, unsigned long caller)
++{
++	h->events++;
++	switch (e) {
++	case ME_CONFIG:
++		strscpy(h->config, s);
++		break;
++	case ME_DRIVER:
++		strscpy(h->driver, rc ? "bind-failed" : s);
++		break;
++	case ME_UDC:
++		strscpy(h->udc, s);
++		h->udc_rc = rc;
++		break;
++	case ME_STATE:
++		h->state = rc;
++		if (h->fast_bound && rc != USB_STATE_SUSPENDED) {
++			h->fast_peak = max(h->fast_peak, rc);
++			if (rc == USB_STATE_CONFIGURED)
++				h->fast_configured++;
++		}
++		h->high = max(h->high, rc);
++		if (rc != USB_STATE_SUSPENDED)
++			h->peak = max(h->peak, rc);
++		if (rc == USB_STATE_CONFIGURED)
++			h->configured++;
++		if (rc == USB_STATE_NOTATTACHED) {
++			h->detached++;
++			h->detach_caller = caller;
++		}
++		break;
++	case ME_DROP:
++		h->drops++;
++		h->drop_rc = rc;
++		h->caller = caller;
++		break;
++	default:
++		strscpy(h->ffs, s);
++		strscpy(h->last, usb_steps[e]);
++		if (!strcmp(s, "fastboot") || !strcmp(s, "ffs.fastboot")) {
++			h->fast |= BIT(e);
++			if (e == ME_BIND) {
++				h->bind_rc = rc;
++				h->fast_bound = !rc;
++			} else if (e == ME_UNBIND) {
++				h->fast_bound = false;
++			}
++		}
++		break;
++	}
++}
++
++noinline void marble_early_usb(enum marble_event e, const char *s, int rc,
++			       unsigned long caller)
++{
++	unsigned long flags;
++	unsigned int seq;
++
++	if ((unsigned int)e >= ARRAY_SIZE(usb_steps))
++		return;
++	if (!s)
++		s = "-";
++	raw_spin_lock_irqsave(&history_lock, flags);
++	usb_record(&usb, e, s, rc, caller);
++	seq = usb.events;
++	raw_spin_unlock_irqrestore(&history_lock, flags);
++	printk_deferred(KERN_INFO "marble-usb %u %s %s rc=%d src=%pS\n",
++			seq, usb_steps[e], e == ME_STATE ? state_name(rc) : s,
++			rc, (void *)caller);
++}
++
++static int config_set(const char *val, const struct kernel_param *kp)
++{
++	char s[32];
++
++	if (!val || strscpy(s, val) < 0)
++		return -EINVAL;
++	marble_early_usb(ME_CONFIG, strim(s), 0, _RET_IP_);
++	return 0;
++}
++
++static const struct kernel_param_ops config_ops = { .set = config_set };
++module_param_cb(usb_config, &config_ops, NULL, 0200);
++
++static void usb_lines(const struct marble_usb_history *h, char lines[][NCOL])
++{
++	scnprintf(lines[0], NCOL, "USB cfg=%s UDC=%s rc=%d", h->config, h->udc, h->udc_rc);
++	scnprintf(lines[1], NCOL, "drv=%s ep0=%s/%s", h->driver, h->ffs, h->last);
++	scnprintf(lines[2], NCOL, "fastboot O%d D%d S%d B%d rc=%d C%d U%d max=%s cfg=%u",
++		  !!(h->fast & BIT(ME_OPEN)), !!(h->fast & BIT(ME_DESC)),
++		  !!(h->fast & BIT(ME_STRINGS)), !!(h->fast & BIT(ME_BIND)),
++		  h->bind_rc, !!(h->fast & BIT(ME_CLOSE)), !!(h->fast & BIT(ME_UNBIND)),
++		  state_name(h->fast_peak), h->fast_configured);
++	scnprintf(lines[3], NCOL, "now=%s high=%s peak=%s conf=%u",
++		  state_name(h->state), state_name(h->high), state_name(h->peak), h->configured);
++	scnprintf(lines[4], NCOL, "drop=%u rc=%d NA=%u #%u %ps", h->drops, h->drop_rc,
++		  h->detached, h->events, (void *)(h->caller ?: h->detach_caller));
++}
++
++/* No lock ordering between UDC, console and panic. Never wait on a stopped CPU. */
++void marble_early_rows(void (*row)(unsigned int, const char *, bool, bool),
++		       unsigned int first, bool live, bool restart, unsigned int tick)
++{
++	struct marble_fault *f = &faults[0];
++	struct marble_usb_history h;
++	char lines[5][NCOL];
++	unsigned long flags;
++	unsigned int page;
++
++	if (atomic_read_acquire(&faults[1].ready) == 2)
++		f = &faults[1];
++	if (atomic_read_acquire(&f->ready) == 2) {
++		for (int i = 0; i < 4; i++)
++			row(first + i, f->lines[i], restart, live);
++		page = f->depth ? tick % DIV_ROUND_UP(f->depth, 2) : 0;
++		for (int i = 0; i < 2; i++)
++			row(first + 4 + i, f->lines[4 + 2 * page + i], restart, live);
++	}
++	if (!raw_spin_trylock_irqsave(&history_lock, flags))
++		return;
++	h = usb;
++	raw_spin_unlock_irqrestore(&history_lock, flags);
++	usb_lines(&h, lines);
++	for (int i = 0; i < 5; i++)
++		row(first + NPRINT + i, lines[i], restart, live);
++}
++
+diff --git a/init/marble_splash_console.c b/init/marble_splash_console.c
+new file mode 100644
+index 0000000000000000000000000000000000000000..344cc2b60664a64f7b340fdcc8bd86b2f76fbcf6
+--- /dev/null
++++ b/init/marble_splash_console.c
+@@ -0,0 +1,1346 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/* Marble diagnostic only. Retain the no-map canvas for emergencies after SDE handoff. */
++#include <linux/marble_early.h>
++#include <linux/atomic.h>
++#include <linux/bitmap.h>
++#include <linux/console.h>
++#include <linux/io.h>
++#include <linux/kallsyms.h>
++#include <linux/ktime.h>
++#include <linux/module.h>
++#include <linux/delay.h>
++#include <linux/font.h>
++#include <linux/kmsg_dump.h>
++#include <linux/marble_splash.h>
++#include <linux/mm.h>
++#include <linux/panic.h>
++#include <linux/sched.h>
++#include <linux/slab.h>
++#include <linux/spinlock.h>
++#include <linux/vmalloc.h>
++#include <linux/workqueue.h>
++#include <asm/ptrace.h>
++
++#define FB_BASE		0xb8000000ULL
++#define STRIDE		4320U
++#define TEXT_TOP	84U
++#define COLS		64U
++#define HISTORY		44U
++#define TAIL		32U
++#define PIN_TOP		13U
++#define PIN_COUNT	3U
++#define TRACE_TOP	(PIN_TOP + 2 * PIN_COUNT)
++#define EARLY_TOP	(TRACE_TOP + 7)
++#define HEADERS		(EARLY_TOP + 11)
++#define VISIBLE		32U
++#define CELL_H		32U
++#define LEFT		28U
++#define FIRST		(TEXT_TOP * STRIDE)
++#define LAST		((TEXT_TOP + (HEADERS + VISIBLE) * CELL_H) * STRIDE)
++#define PA		(FB_BASE + (FIRST & PAGE_MASK))
++#define SPAN		(PAGE_ALIGN(LAST) - (FIRST & PAGE_MASK))
++#define BLACK		0xff000000U
++#define RED		0xffff0000U
++#define WHITE		0xffffffffU
++
++struct splash_line {
++	char text[COLS + 1];
++	bool error;
++};
++
++static struct splash_line history[HISTORY];
++static unsigned int completed;
++static bool frozen;
++static struct splash_line first_error;
++static DEFINE_RAW_SPINLOCK(screen_lock);
++static u8 *screen;
++
++static noinline void marble_pixels(u8 *base, const u8 *font, unsigned int row,
++				   const char *text, bool error, bool banner)
++{
++	unsigned int y, x, c;
++	u32 bg = banner ? 0xff0000ffU : error ? RED : BLACK;
++	u32 fg = banner ? 0xffffff00U : WHITE;
++	size_t len = strnlen(text, COLS);
++
++	if (row >= HEADERS + VISIBLE)
++		return;
++	for (y = 0; y < 16; y++) {
++		u32 *p = (u32 *)(base + (row * CELL_H + y * 2) * STRIDE) + LEFT;
++		u32 *q = p + STRIDE / sizeof(*p);
++
++		for (c = 0; c < COLS; c++) {
++			u8 ch = c < len ? text[c] : ' ';
++			u8 bits;
++
++			if (ch < 32 || ch > 126)
++				ch = '?';
++			bits = font[ch * 16 + y];
++			for (x = 0; x < 8; x++) {
++				u32 color = bits & (0x80 >> x) ? fg : bg;
++
++				WRITE_ONCE(p[0], color);
++				WRITE_ONCE(p[1], color);
++				WRITE_ONCE(q[0], color);
++				WRITE_ONCE(q[1], color);
++				p += 2;
++				q += 2;
++			}
++		}
++	}
++	/* Complete this WC row before a new writer or the photo hold. */
++	wmb();
++}
++
++/* Caller owns screen_lock. The only mapping is created in process context. */
++static void draw(unsigned int row, const char *text, bool error)
++{
++	marble_pixels(screen + offset_in_page(FIRST), font_vga_8x16.data,
++		      row, text, error, false);
++}
++
++#define REC_SIZE	2048U
++#define LIVE		20U
++#define IPA_LIVE_ROWS	9U
++#define MODULE_ROWS	(VISIBLE - LIVE - IPA_LIVE_ROWS - 1)
++#define IPA_TOP		(HEADERS + MODULE_ROWS + 1)
++#define MAX_FLIGHTS	512
++#define HB_MS		500
++#define MIRROR_MS	100
++
++static bool detached;
++
++struct marble_flight {
++	struct list_head link;
++	u64 start;
++	unsigned int cpu;
++	char name[MODULE_NAME_LEN];
++	char comm[TASK_COMM_LEN];
++	pid_t pid;
++};
++
++static struct marble_flight flights[MAX_FLIGHTS];
++static DECLARE_BITMAP(used, MAX_FLIGHTS);
++static LIST_HEAD(active_loads);
++static unsigned int overflow;
++
++static u64 uptime_ms(void)
++{
++	return div_u64(ktime_get_boottime_ns(), NSEC_PER_MSEC);
++}
++
++#define TRACE_CPUS	8U
++#define SLOT_COLS	32U
++#define SLOT_ROW	7U
++#define WDT_ROW		9U
++
++struct cpu_slot {
++	char text[2][SLOT_COLS + 1];
++	unsigned int bank;
++};
++
++static struct cpu_slot cpu_slots[TRACE_CPUS];
++static atomic_t bark_claimed = ATOMIC_INIT(0);
++
++/* Four 8x32 character cells per row, each with room for 32 glyphs. */
++static noinline void draw_slot(unsigned int cpu, const char *text, bool red)
++{
++	unsigned int top = (SLOT_ROW + cpu / 4) * CELL_H;
++	unsigned int left = LEFT + cpu % 4 * SLOT_COLS * 8;
++	const u8 *font = font_vga_8x16.data;
++	size_t len = strnlen(text, SLOT_COLS);
++	unsigned int x, y, c;
++
++	for (y = 0; y < 16; y++) {
++		u32 *p = (u32 *)(screen + offset_in_page(FIRST) +
++				 (top + 2 * y) * STRIDE) + left;
++		u32 *q = p + STRIDE / sizeof(*p);
++
++		for (c = 0; c < SLOT_COLS; c++) {
++			u8 ch = c < len ? text[c] : ' ';
++			u8 bits = font[(ch >= 32 && ch <= 126 ? ch : '?') * 16 + y];
++
++			for (x = 0; x < 8; x++) {
++				u32 color = bits & (0x80 >> x) ? WHITE : red ? RED : BLACK;
++
++				WRITE_ONCE(*p, color);
++				WRITE_ONCE(*q, color);
++				p++;
++				q++;
++			}
++		}
++	}
++	/* Publish complete WC pixels before changing the adjacent cells. */
++	wmb();
++}
++
++/* Entry CPU owns the token even when do_init_module() sleeps and migrates. */
++static void slot_locked(unsigned int cpu, u64 now)
++{
++	struct marble_flight *f, *oldest = NULL, *last = NULL;
++	struct cpu_slot *slot;
++	unsigned int bank;
++	bool slow;
++	char *dst;
++
++	if (cpu >= TRACE_CPUS || atomic_read(&bark_claimed))
++		return;
++	slot = &cpu_slots[cpu];
++	bank = READ_ONCE(slot->bank) ^ 1;
++	dst = slot->text[bank];
++	list_for_each_entry(f, &active_loads, link) {
++		if (f->cpu != cpu)
++			continue;
++		if (!oldest)
++			oldest = f;
++		last = f;
++	}
++	slow = oldest && now - oldest->start > 2000;
++	if (last) {
++		f = slow ? oldest : last;
++		scnprintf(dst, SLOT_COLS + 1, "C%u:%c%.21s@%llu", cpu,
++			  last == oldest ? ' ' : '+', f->name, f->start);
++	} else {
++		scnprintf(dst, SLOT_COLS + 1, "C%u: -", cpu);
++	}
++	/* Bark may interrupt the writer. Expose only the completed bank. */
++	smp_store_release(&slot->bank, bank);
++	draw_slot(cpu, dst, slow || atomic_read(&bark_claimed));
++}
++
++/* Even if the interrupted CPU owns screen_lock, do not wait or printk. */
++noinline void marble_watchdog(const char *reason)
++{
++	unsigned int cpu;
++
++	/* Acquire the fully initialized WC mapping, including after detach. */
++	if (!smp_load_acquire(&screen) || atomic_cmpxchg(&bark_claimed, 0, 1))
++		return;
++	WRITE_ONCE(frozen, true);
++	draw(WDT_ROW, reason, true);
++	for (cpu = 0; cpu < TRACE_CPUS; cpu++) {
++		struct cpu_slot *slot = &cpu_slots[cpu];
++		unsigned int bank;
++
++		/* Pair with the release after formatting the entire cell. */
++		bank = smp_load_acquire(&slot->bank);
++		draw_slot(cpu, slot->text[bank], true);
++	}
++}
++EXPORT_SYMBOL_GPL(marble_watchdog);
++
++/* Serialize the oldest outstanding init with concurrent ENTER and EXIT. */
++static void status_locked(struct marble_flight *enter, bool heartbeat)
++{
++	struct marble_flight *oldest, *show;
++	char line[COLS + 1];
++	u64 now = uptime_ms();
++	bool slow;
++
++	oldest = list_first_entry_or_null(&active_loads, struct marble_flight, link);
++	slow = oldest && now - oldest->start > 2000;
++	show = slow || !enter ? oldest : enter;
++	if (heartbeat) {
++		unsigned int cpu;
++
++		for (cpu = 0; cpu < TRACE_CPUS; cpu++)
++			slot_locked(cpu, now);
++		scnprintf(line, sizeof(line), "HB %llums | INFLIGHT: %.30s | V3.25",
++			  now, oldest ? oldest->name : overflow ? "overflow" : "none");
++		draw(0, line, slow);
++	}
++	if (show)
++		scnprintf(line, sizeof(line), "INFLIGHT: %.21s %d:%.15s @%llums",
++			  show->name, show->pid, show->comm, show->start);
++	else
++		scnprintf(line, sizeof(line), "INFLIGHT: %s", overflow ? "overflow" : "none");
++	draw(2, line, slow || overflow);
++}
++
++noinline struct marble_flight *marble_module_enter(const char *name)
++{
++	struct marble_flight *entry = NULL;
++	unsigned long flags, n;
++
++	/* Pair with publication of the WC mapping. */
++	if (!smp_load_acquire(&screen) || READ_ONCE(detached))
++		return NULL;
++	raw_spin_lock_irqsave(&screen_lock, flags);
++	if (!detached && !READ_ONCE(frozen)) {
++		n = find_first_zero_bit(used, MAX_FLIGHTS);
++		if (n < MAX_FLIGHTS) {
++			__set_bit(n, used);
++			entry = &flights[n];
++			entry->cpu = raw_smp_processor_id();
++			entry->start = uptime_ms();
++			entry->pid = current->pid;
++			get_task_comm(entry->comm, current);
++			strscpy(entry->name, name);
++			list_add_tail(&entry->link, &active_loads);
++			slot_locked(entry->cpu, entry->start);
++		} else {
++			overflow++;
++		}
++		status_locked(entry, false);
++	}
++	raw_spin_unlock_irqrestore(&screen_lock, flags);
++	return entry;
++}
++
++noinline void marble_module_leave(struct marble_flight *entry)
++{
++	unsigned long flags;
++
++	/* Pair with publication of the WC mapping. */
++	if (!smp_load_acquire(&screen) || READ_ONCE(detached))
++		return;
++	raw_spin_lock_irqsave(&screen_lock, flags);
++	if (!detached && !READ_ONCE(frozen)) {
++		if (entry) {
++			unsigned int cpu = raw_smp_processor_id();
++			u64 now = uptime_ms();
++
++			list_del(&entry->link);
++			__clear_bit(entry - flights, used);
++			slot_locked(entry->cpu, now);
++			if (cpu != entry->cpu)
++				slot_locked(cpu, now);
++		} else if (overflow) {
++			overflow--;
++		}
++		status_locked(NULL, false);
++	}
++	raw_spin_unlock_irqrestore(&screen_lock, flags);
++}
++
++static void pin_rows(bool live, bool restart, unsigned int tick);
++static void marble_live_status(void);
++static void marble_heartbeat(struct work_struct *work);
++static DECLARE_DELAYED_WORK(heartbeat_work, marble_heartbeat);
++
++static noinline void marble_heartbeat(struct work_struct *work)
++{
++	unsigned long flags;
++	bool live;
++
++	raw_spin_lock_irqsave(&screen_lock, flags);
++	live = !detached && !READ_ONCE(frozen);
++	if (live)
++		status_locked(NULL, true);
++	raw_spin_unlock_irqrestore(&screen_lock, flags);
++	if (live) {
++		marble_live_status();
++		pin_rows(true, false, div_u64(uptime_ms(), 2000));
++		schedule_delayed_work(&heartbeat_work, msecs_to_jiffies(HB_MS));
++	}
++}
++
++static void __init marble_mirror_start(void);
++
++noinline void marble_splash_detach(unsigned long addr, unsigned long size)
++{
++	char line[COLS + 1];
++	unsigned long flags;
++
++	if (!size || addr >= PA + SPAN || (addr < PA && size <= PA - addr))
++		return;
++	raw_spin_lock_irqsave(&screen_lock, flags);
++	if (screen && !detached) {
++		if (!READ_ONCE(frozen)) {
++			scnprintf(line, sizeof(line), "[SPLASH DETACH] %s @%llums",
++				  current->comm, uptime_ms());
++			marble_pixels(screen + offset_in_page(FIRST), font_vga_8x16.data,
++				      5, line, false, true);
++		}
++		/* Retain the verified no-map WC window solely for fatal snapshots. */
++		WRITE_ONCE(detached, true);
++	}
++	raw_spin_unlock_irqrestore(&screen_lock, flags);
++}
++EXPORT_SYMBOL_GPL(marble_splash_detach);
++
++void __init marble_splash_init(void)
++{
++	unsigned int i;
++	void __iomem *wc;
++	u8 *base;
++
++	BUILD_BUG_ON(HEADERS + VISIBLE != 69 || MODULE_ROWS < 1);
++	BUILD_BUG_ON(LEFT + COLS * 16 > STRIDE / 4);
++	BUILD_BUG_ON(LAST > 2320 * STRIDE || PA + SPAN > FB_BASE + SZ_16M);
++	wc = ioremap_wc(PA, SPAN);
++	if (!wc)
++		return;
++	/* ARM64 WC is Normal-NC. No cached alias exists for this reservation. */
++	base = (__force u8 *)wc;
++	for (i = 0; i < HEADERS + VISIBLE; i++)
++		marble_pixels(base + offset_in_page(FIRST), font_vga_8x16.data,
++			      i, i ? "" : "MARBLE V3.25", false, false);
++	for (i = 0; i < TRACE_CPUS; i++)
++		scnprintf(cpu_slots[i].text[0], SLOT_COLS + 1, "C%u: -", i);
++	/* Publish only after the WC mapping and initial rows are ready. */
++	smp_store_release(&screen, base);
++	marble_heartbeat(NULL);
++	marble_mirror_start();
++}
++
++static void module_line(struct splash_line *line, unsigned int index, const char *name,
++			int rc, pid_t pid, const char *comm, const char *label)
++{
++	char suffix[40];
++	int prefix, room;
++
++	line->error = rc < 0;
++	scnprintf(suffix, sizeof(suffix), " %d %d:%.15s", rc, pid, comm);
++	prefix = scnprintf(line->text, sizeof(line->text), "%s[M %u] ", label, index);
++	room = COLS - prefix - strlen(suffix);
++	scnprintf(line->text + prefix, sizeof(line->text) - prefix,
++		  "%.*s%s", room, name[0] ? name : "<unknown>", suffix);
++}
++
++noinline void marble_module_result(const char *name, int rc, pid_t pid, const char *comm)
++{
++	struct splash_line *line;
++	unsigned long flags;
++	unsigned int slot;
++
++	/* Pair with init. Recheck under the lock in case of SDE handoff. */
++	if (!smp_load_acquire(&screen))
++		return;
++	raw_spin_lock_irqsave(&screen_lock, flags);
++	if (screen && !detached && !READ_ONCE(frozen)) {
++		slot = completed % HISTORY;
++		line = &history[slot];
++		module_line(line, ++completed, name, rc, pid, comm, "");
++		draw(HEADERS + (completed - 1) % MODULE_ROWS, line->text, line->error);
++		draw(1, line->text, line->error);
++		if (line->error)
++			draw(3, line->text, true);
++		/* Row 4 is never reused by the ring, fault or restart paths. */
++		if (!first_error.error && rc < 0 && rc != -EEXIST) {
++			module_line(&first_error, completed, name, rc, pid, comm, "FIRST ");
++			draw(4, first_error.text, true);
++		}
++	}
++	raw_spin_unlock_irqrestore(&screen_lock, flags);
++}
++
++/* Never wait on a CPU stopped inside the module or SDE path. */
++static bool snapshot_row(unsigned int row, const char *text, bool error, bool restart)
++{
++	unsigned long flags;
++	bool active;
++
++	if (!raw_spin_trylock_irqsave(&screen_lock, flags))
++		return false;
++	active = screen && (!restart || !panic_in_progress());
++	if (active) {
++		WRITE_ONCE(frozen, true);
++		draw(row, text, error);
++	}
++	raw_spin_unlock_irqrestore(&screen_lock, flags);
++	return active;
++}
++
++static bool fatal_row(unsigned int row, const char *text, bool error)
++{
++	return snapshot_row(row, text, error, false);
++}
++
++/* A range warning must not consume the first zero-address record. */
++struct ipa_capture {
++	atomic_t state;
++	bool from_queue;
++	char site[COLS + 1], detail[COLS + 1], device[COLS + 1];
++};
++
++static struct ipa_capture ipa_zero;
++static struct ipa_capture ipa_range;
++static struct ipa_capture ipa_fixed;
++static struct ipa_capture ipa_tre;
++
++noinline void marble_ipa_dma(const char *caller, const char *kind, int id,
++			     u64 addr, u64 bytes, int rc, const char *dev)
++{
++	struct ipa_capture *rec = addr ? &ipa_range : &ipa_zero;
++	unsigned int row = addr ? 10 : 5;
++	bool tre = !addr && !strncmp(kind, "TRE-", 4);
++	unsigned long flags;
++
++	/* Successful AP identity maps can intentionally lie outside the pool. */
++	if (addr && !rc)
++		rec = &ipa_fixed;
++	if (atomic_cmpxchg(&rec->state, 0, 1)) {
++		/* An early MSI placeholder must not hide the first null TRE. */
++		if (!tre || (atomic_read_acquire(&rec->state) == 2 && rec->from_queue) ||
++		    atomic_cmpxchg(&ipa_tre.state, 0, 1))
++			return;
++		rec = &ipa_tre;
++	}
++	rec->from_queue = tre;
++	scnprintf(rec->site, sizeof(rec->site), "IPA %.12s %.46s", kind, caller);
++	scnprintf(rec->detail, sizeof(rec->detail), "id=%d rc=%d a=%016llx n=%llx",
++		  id, rc, addr, bytes);
++	scnprintf(rec->device, sizeof(rec->device), "dev=%.60s", dev);
++	atomic_set_release(&rec->state, 2);
++
++	/* The panic tail replays all three lines even after SDE handoff. */
++	if (!rc || rec == &ipa_tre || !raw_spin_trylock_irqsave(&screen_lock, flags))
++		return;
++	if (screen && !detached && !READ_ONCE(frozen)) {
++		draw(row, rec->site, true);
++		draw(row + 1, rec->detail, true);
++	}
++	raw_spin_unlock_irqrestore(&screen_lock, flags);
++}
++EXPORT_SYMBOL_GPL(marble_ipa_dma);
++
++noinline void marble_ipa_fault(const char *caller, const char *kind, int id,
++			       u64 addr, u64 bytes, int rc)
++{
++	marble_ipa_dma(caller, kind, id, addr, bytes, rc, "ipa_smmu_ap");
++}
++EXPORT_SYMBOL_GPL(marble_ipa_fault);
++
++static unsigned int ipa_replay(struct ipa_capture *rec, unsigned int row, bool restart)
++{
++	if (atomic_read_acquire(&rec->state) != 2)
++		return 0;
++
++	snapshot_row(row, rec->site, true, restart);
++	snapshot_row(row + 1, rec->detail, true, restart);
++	snapshot_row(row + 2, rec->device, true, restart);
++	return 3;
++}
++
++/* Only the AP probe publishes here. Never dereference client data on panic. */
++static struct marble_ipa_ap ap_bank[2];
++static unsigned int ap_generation;
++
++noinline void marble_ipa_ap_domain(const struct marble_ipa_ap *ap)
++{
++	unsigned int gen = READ_ONCE(ap_generation) + 1;
++
++	if (READ_ONCE(frozen))
++		return;
++	ap_bank[gen & 1] = *ap;
++	/* Publish the complete probe result to marble_ipa_rows(). */
++	smp_store_release(&ap_generation, gen);
++}
++EXPORT_SYMBOL_GPL(marble_ipa_ap_domain);
++
++/*
++ * Keep the event and channel histories separate. A shared event doorbell
++ * does not identify a channel. Writers never wait for a display lock.
++ */
++struct marble_db_entry {
++	struct marble_gsi_db data;
++	u64 seq;
++};
++
++struct marble_db_slot {
++	struct marble_db_entry entry[2];
++	unsigned int bank;
++};
++
++static struct marble_db_slot db_slots[TRACE_CPUS][2];
++static atomic64_t db_seq = ATOMIC64_INIT(0);
++static atomic_t db_stop = ATOMIC_INIT(0);
++
++noinline void marble_gsi_doorbell(const struct marble_gsi_db *db)
++{
++	struct marble_db_slot *slot;
++	unsigned int cpu, bank;
++	unsigned long flags;
++
++	local_irq_save(flags);
++	cpu = raw_smp_processor_id();
++	if (unlikely(cpu >= TRACE_CPUS || atomic_read_acquire(&db_stop)))
++		goto out;
++	slot = &db_slots[cpu][db->ch < 0];
++	bank = READ_ONCE(slot->bank) + 1;
++	slot->entry[bank & 1].seq = atomic64_inc_return(&db_seq);
++	slot->entry[bank & 1].data = *db;
++	/* Publish data and sequence together to marble_last_db(). */
++	smp_store_release(&slot->bank, bank);
++out:
++	local_irq_restore(flags);
++}
++EXPORT_SYMBOL_GPL(marble_gsi_doorbell);
++
++static const struct marble_db_entry *marble_last_db(unsigned int event)
++{
++	const struct marble_db_entry *last = NULL;
++	unsigned int cpu;
++
++	for (cpu = 0; cpu < TRACE_CPUS; cpu++) {
++		struct marble_db_slot *slot = &db_slots[cpu][event];
++		/* Pair with the release in marble_gsi_doorbell(). */
++		unsigned int bank = smp_load_acquire(&slot->bank);
++		const struct marble_db_entry *entry = &slot->entry[bank & 1];
++
++		if (entry->seq && (!last || entry->seq > last->seq))
++			last = entry;
++	}
++	return last;
++}
++
++/* Refresh one row at a time. Live reads must never freeze the canvas. */
++static void display_row(unsigned int row, const char *text, bool restart, bool live)
++{
++	unsigned long flags;
++
++	if (!live) {
++		snapshot_row(row, text, true, restart);
++		return;
++	}
++	raw_spin_lock_irqsave(&screen_lock, flags);
++	if (!detached && !READ_ONCE(frozen))
++		draw(row, text, false);
++	raw_spin_unlock_irqrestore(&screen_lock, flags);
++}
++
++/* Never keep pointers to a submitted descriptor or key material. */
++static atomic_t trace_ready[4];
++static char trace_text[7][COLS + 1];
++
++void marble_es_record(unsigned int cmd, u64 raw, int rc, u64 handle,
++		      char mode, bool returned)
++{
++	unsigned int i;
++
++	for (i = 0; i < 3; i++) {
++		char *line = trace_text[i];
++
++		if ((i == 1 && cmd != 5) || (i == 2 && !rc))
++			continue;
++		if (atomic_cmpxchg(&trace_ready[i], 0, 1))
++			continue;
++		scnprintf(line, COLS + 1, "ES%c c=%x a0=%s%016llx r=%d %c=%016llx",
++			  "15!"[i], cmd, returned ? "" : "-", raw, rc, mode, handle);
++		atomic_set_release(&trace_ready[i], 2);
++		pr_info("marble %s\n", line);
++	}
++}
++EXPORT_SYMBOL_GPL(marble_es_record);
++
++void marble_imm_record(unsigned long caller, u32 ch, u32 index, u32 count,
++		       u32 opcode, u64 addr, u32 bytes, const u64 *words, u32 n)
++{
++	unsigned int i;
++
++	if (atomic_cmpxchg(&trace_ready[3], 0, 1))
++		return;
++	scnprintf(trace_text[3], COLS + 1, "IMM ch=%u i=%u/%u op=%04x %ps",
++		  ch, index, count, opcode, (void *)caller);
++	scnprintf(trace_text[4], COLS + 1, "target=%016llx size=%u cmd_bytes=%u",
++		  addr, bytes, n);
++	scnprintf(trace_text[5], COLS + 1, "W0..2 %016llx %016llx %016llx",
++		  words[0], words[1], words[2]);
++	scnprintf(trace_text[6], COLS + 1, "W3..4 %016llx %016llx",
++		  words[3], words[4]);
++	atomic_set_release(&trace_ready[3], 2);
++	for (i = 3; i < 7; i++)
++		pr_err("marble %s\n", trace_text[i]);
++}
++EXPORT_SYMBOL_GPL(marble_imm_record);
++
++static atomic_t gsi_error_state = ATOMIC_INIT(0);
++static char gsi_line[COLS + 1];
++
++void marble_gsi_error(u32 log, u32 status, u32 ee, u32 type, u32 id, u32 code, int missing)
++{
++	if (atomic_cmpxchg(&gsi_error_state, 0, 1))
++		return;
++	scnprintf(gsi_line, sizeof(gsi_line),
++		  "GSI %08x ST=%08x EE=%u T=%u ID=%u EC=%u NULL=%d",
++		  log, status, ee, type, id, code, missing);
++	atomic_set_release(&gsi_error_state, 2);
++}
++EXPORT_SYMBOL_GPL(marble_gsi_error);
++
++static unsigned int marble_db_rows(const struct marble_db_entry *entry, bool latest,
++				   unsigned int row, bool restart, bool live)
++{
++	const struct marble_gsi_db *d = &entry->data;
++	char line[COLS + 1];
++
++	scnprintf(line, sizeof(line), "%s GSI DB %s ee=%d ch=%d ev=%d client=%d dir=%d",
++		  latest ? "LAST" : "PREV", d->ch < 0 ? "EV" : "CH", d->ee, d->ch,
++		  d->ev, d->client, d->dir);
++	display_row(row, line, restart, live);
++	scnprintf(line, sizeof(line), "base=%016llx msi=%016llx intr=%d",
++		  d->base, d->msi, d->intr);
++	display_row(row + 1, line, restart, live);
++	if (d->ch < 0)
++		scnprintf(line, sizeof(line), "rp_update=%016llx db=%08x", d->rp, d->wp);
++	else
++		scnprintf(line, sizeof(line), "last_tre=%016llx type=%d db=%08x",
++			  d->tre, d->type, d->wp);
++	display_row(row + 2, line, restart, live);
++	return 3;
++}
++
++static unsigned int marble_ap_rows(const struct marble_ipa_ap *ap, unsigned int gen,
++				   unsigned int row, bool restart, bool live)
++{
++	unsigned int start = row;
++	char line[COLS + 1];
++
++	if (gen) {
++		scnprintf(line, sizeof(line), "IPA AP DOMAIN t=%x ptr=%d dma=%d bypass=%d fast=%d",
++			  ap->type, ap->ptr, ap->dma, ap->bypass, ap->fast);
++		display_row(row++, line, restart, live);
++		scnprintf(line, sizeof(line), "POOL [%016llx,%016llx) cfg=%d",
++			  ap->start, ap->end, ap->cfg);
++		display_row(row++, line, restart, live);
++		if (ap->last == U64_MAX)
++			scnprintf(line, sizeof(line), "GEOM [%016llx,10000000000000000) force=%d",
++				  ap->first, ap->force);
++		else
++			scnprintf(line, sizeof(line), "GEOM [%016llx,%016llx) force=%d",
++				  ap->first, ap->last + 1, ap->force);
++		display_row(row++, line, restart, live);
++	} else {
++		display_row(row++, "IPA AP DOMAIN not captured", restart, live);
++	}
++	return row - start;
++}
++
++/*
++ * Each slot has a single IRQ-excluded writer. Copy the published bank,
++ * then reject even a two-publication ABA by checking the full generation.
++ * Never wait for a stopped writer or follow a pointer into a recycled bank.
++ */
++static void live_db_copy(unsigned int event, struct marble_db_entry *best)
++{
++	unsigned int cpu;
++
++	for (cpu = 0; cpu < TRACE_CPUS; cpu++) {
++		struct marble_db_slot *slot = &db_slots[cpu][event];
++		/* Pair with the publishing IRQ writer before selecting a bank. */
++		unsigned int gen = smp_load_acquire(&slot->bank);
++		/* An overlapping recycle is discarded by the generation check. */
++		struct marble_db_entry tmp = data_race(slot->entry[gen & 1]);
++
++		/* Order every copied word before validating the generation. */
++		smp_rmb();
++		if (gen == READ_ONCE(slot->bank) && tmp.seq > best->seq)
++			*best = tmp;
++	}
++}
++
++static void marble_live_status(void)
++{
++	struct marble_db_entry ch = {}, ev = {};
++	/* Acquire the complete bank published by the AP probe. */
++	unsigned int gen = smp_load_acquire(&ap_generation);
++	/* Discard any copy racing a subsequent AP probe below. */
++	struct marble_ipa_ap ap = data_race(ap_bank[gen & 1]);
++	unsigned int row = IPA_TOP + 3;
++	bool latest;
++
++	/* Keep the last stable AP image if a probe raced this sample. */
++	smp_rmb();
++	if (gen == READ_ONCE(ap_generation))
++		marble_ap_rows(&ap, gen, IPA_TOP, false, true);
++	live_db_copy(0, &ch);
++	live_db_copy(1, &ev);
++	latest = ev.seq > ch.seq;
++	if (ch.seq || ev.seq)
++		marble_db_rows(latest ? &ev : &ch, true, row, false, true);
++	else
++		display_row(row, "LAST GSI DB none", false, true);
++	if (ch.seq && ev.seq)
++		marble_db_rows(latest ? &ch : &ev, false, row + 3, false, true);
++	else
++		display_row(row + 3, "PREV GSI DB none", false, true);
++}
++
++/* 10 SMMU + 3 domain + 1 status + 9 DMA + 6 doorbell rows. */
++static noinline unsigned int marble_ipa_rows(unsigned int row, bool restart)
++{
++	const struct marble_db_entry *ch, *ev;
++	const struct marble_ipa_ap *ap;
++	unsigned int gen, start = row;
++	char line[COLS + 1];
++	bool event_last;
++
++	/* Once stopped, at most one inactive bank per CPU can be in flight. */
++	BUILD_BUG_ON(10 + 3 + 1 + 9 + 6 + 1 + 2 > VISIBLE);
++	atomic_xchg(&db_stop, 1);
++	/* Read the AP snapshot published by marble_ipa_ap_domain(). */
++	gen = smp_load_acquire(&ap_generation);
++	ap = &ap_bank[gen & 1];
++	row += marble_ap_rows(ap, gen, row, restart, false);
++
++	scnprintf(line, sizeof(line), "IPA MAP/TRE zero=%d range/err=%d (2=latched)",
++		  atomic_read_acquire(&ipa_zero.state), atomic_read_acquire(&ipa_range.state));
++	snapshot_row(row++, line, true, restart);
++	row += ipa_replay(&ipa_zero, row, restart);
++	row += ipa_replay(&ipa_range, row, restart);
++	/* Prefer a second, independent TRE observation over an informational map. */
++	if (atomic_read_acquire(&ipa_tre.state) == 2)
++		row += ipa_replay(&ipa_tre, row, restart);
++	else
++		row += ipa_replay(&ipa_fixed, row, restart);
++	ch = marble_last_db(0);
++	ev = marble_last_db(1);
++	event_last = ev && (!ch || ev->seq > ch->seq);
++	if (!ch && !ev)
++		snapshot_row(row++, "LAST GSI DB none", true, restart);
++	if (event_last)
++		row += marble_db_rows(ev, true, row, restart, false);
++	if (ch)
++		row += marble_db_rows(ch, !event_last, row, restart, false);
++	if (ev && !event_last)
++		row += marble_db_rows(ev, false, row, restart, false);
++	return row - start;
++}
++
++#define SMMU_ROWS	10U
++static atomic_t smmu_state = ATOMIC_INIT(0);
++static struct marble_smmu_fault smmu_first;
++
++static noinline void marble_draw_smmu(void)
++{
++	const struct marble_smmu_fault *f = &smmu_first;
++	char line[COLS + 1];
++
++	if (atomic_read_acquire(&smmu_state) != 2)
++		return;
++
++	scnprintf(line, sizeof(line), "SMMU CB=%u %s", f->cb, f->smmu);
++	fatal_row(HEADERS, line, true);
++	scnprintf(line, sizeof(line), "DOMAIN: %s", f->owner);
++	fatal_row(HEADERS + 1, line, true);
++	scnprintf(line, sizeof(line), "CLIENT: %s", f->matched ? f->client : "unresolved");
++	fatal_row(HEADERS + 2, line, true);
++	if (f->matched)
++		scnprintf(line, sizeof(line), "SID=%04x SMR id=%04x mask=%04x",
++			  f->sid, f->match_id, f->mask);
++	else
++		scnprintf(line, sizeof(line), "SID=%04x SMR unknown", f->sid);
++	fatal_row(HEADERS + 3, line, true);
++	scnprintf(line, sizeof(line), "CB_FAR=%016llx WNR=%u %s",
++		  f->iova, f->write, f->write ? "WRITE" : "READ");
++	fatal_row(HEADERS + 4, line, true);
++	scnprintf(line, sizeof(line), "FSR=%08x%s", f->fsr, f->bits);
++	fatal_row(HEADERS + 5, line, true);
++	scnprintf(line, sizeof(line), "FSYNR0=%08x FSYNR1=%08x BID=%x PID=%x MID=%x",
++		  f->fsynr0, f->fsynr1, f->bid, f->pid, f->mid);
++	fatal_row(HEADERS + 6, line, true);
++	scnprintf(line, sizeof(line), "IOVA=%016llx PA=%016llx %s", f->iova, f->phys,
++		  f->phys ? "MAPPED" : "UNMAPPED?");
++	fatal_row(HEADERS + 7, line, true);
++	if (!f->verified) {
++		fatal_row(HEADERS + 8, "ATOS SKIPPED (rate limit)", true);
++		fatal_row(HEADERS + 9, "", true);
++		return;
++	}
++	scnprintf(line, sizeof(line), "ATOS pre=%016llx post=%016llx %s",
++		  f->before, f->after, f->changed ? "CTX CHANGED" : "DONE");
++	fatal_row(HEADERS + 8, line, true);
++	if (f->before)
++		scnprintf(line, sizeof(line), "ATOS priv=n/a TLBI=%s",
++			  f->before == f->after ? "same" : "changed");
++	else
++		scnprintf(line, sizeof(line), "ATOS priv=%016llx TLBI=%s", f->priv,
++			  f->after ? "changed" : "same");
++	fatal_row(HEADERS + 9, line, true);
++}
++
++noinline void marble_record_smmu_fault(const struct marble_smmu_fault *fault)
++{
++	if (!fault || atomic_cmpxchg(&smmu_state, 0, 1))
++		return;
++
++	atomic_xchg(&db_stop, 1);
++	smmu_first = *fault;
++	atomic_set_release(&smmu_state, 2);
++	marble_draw_smmu();
++	marble_ipa_rows(HEADERS + SMMU_ROWS, false);
++	pin_rows(false, false, 0);
++}
++EXPORT_SYMBOL_GPL(marble_record_smmu_fault);
++
++/* The first fault owns this slot forever, including across nested die(). */
++static atomic_t oops_state = ATOMIC_INIT(0);
++static struct {
++	u64 pc, lr, esr, far, x0, x1;
++	unsigned int cpu;
++} first_oops;
++
++noinline void marble_first_oops(const struct pt_regs *regs, u64 esr, u64 far)
++{
++	if (!regs || atomic_cmpxchg(&oops_state, 0, 1))
++		return;
++
++	first_oops.pc = regs->pc;
++	first_oops.lr = regs->regs[30];
++	first_oops.esr = esr;
++	first_oops.far = far;
++	first_oops.x0 = regs->regs[0];
++	first_oops.x1 = regs->regs[1];
++	first_oops.cpu = raw_smp_processor_id();
++	atomic_set_release(&oops_state, 2);
++}
++
++/* Look up symbols outside screen_lock and only after saving raw registers. */
++static noinline void marble_fault_symbol(unsigned int row, const char *label, u64 addr)
++{
++	char line[KSYM_SYMBOL_LEN + 4];
++	unsigned int len;
++
++	len = scnprintf(line, sizeof(line), "%s %pS", label, (void *)addr);
++	if (len > COLS) {
++		/* Keep the symbol prefix and the trailing offset/module. */
++		memcpy(line + 19, "...", 3);
++		memmove(line + 22, line + len - (COLS - 22), COLS - 22);
++		line[COLS] = '\0';
++	}
++	fatal_row(row, line, true);
++}
++
++static noinline void marble_draw_oops(void)
++{
++	char line[COLS + 1];
++
++	/* Never wait for a faulting CPU or render a partial snapshot. */
++	if (atomic_read_acquire(&oops_state) != 2)
++		return;
++
++	scnprintf(line, sizeof(line), "FIRST PC=%016llx LR=%016llx",
++		  first_oops.pc, first_oops.lr);
++	fatal_row(5, line, true);
++	scnprintf(line, sizeof(line), "ESR=%016llx FAR=%016llx X0=%016llx",
++		  first_oops.esr, first_oops.far, first_oops.x0);
++	fatal_row(6, line, true);
++	scnprintf(line, sizeof(line), "X1=%016llx CPU=%u", first_oops.x1, first_oops.cpu);
++	fatal_row(10, line, true);
++	marble_fault_symbol(11, "PC", first_oops.pc);
++	marble_fault_symbol(12, "LR", first_oops.lr);
++}
++
++struct snapshot {
++	char buf[REC_SIZE + 1];
++	char lines[TAIL][COLS + 1];
++};
++
++static struct snapshot exiting, panicking, restarting;
++static char panic_text[2 * COLS + 1];
++
++static const char *skip_prefix(const char *s, size_t *size)
++{
++	size_t len = *size;
++
++	while (len && *s == '[') {
++		const char *end = memchr(s, ']', len);
++
++		if (!end || end - s > 20 || (s[1] != ' ' && s[1] != '0'))
++			break;
++		len -= end + 1 - s;
++		s = end + 1;
++	}
++	while (len && *s == ' ') {
++		len--;
++		s++;
++	}
++	*size = len;
++	return s;
++}
++
++static void tail_line(char *dst, const char *s, size_t len)
++{
++	s = skip_prefix(s, &len);
++	if (len <= COLS) {
++		memcpy(dst, s, len);
++		dst[len] = '\0';
++	} else {
++		memcpy(dst, s, 40);
++		memcpy(dst + 40, "...", 3);
++		memcpy(dst + 43, s + len - 21, 21);
++		dst[COLS] = '\0';
++	}
++}
++
++/* Publish each first record once. Never take mirror_lock while painting. */
++enum pin_id {
++	PIN_INIT,
++	PIN_SERVICE,
++	PIN_TEE,
++};
++
++#define PIN_PAGE	(2 * COLS)
++
++struct boot_pin {
++	atomic_t state;
++	unsigned int len;
++	char text[REC_SIZE + 1];
++};
++
++static struct boot_pin pins[PIN_COUNT];
++static struct boot_pin first_send;
++static struct boot_pin first_wait;
++
++/* Strip service-manager prose only when both the identity and name survive. */
++static int pin_identity(char *dst, const char *text, unsigned int id)
++{
++	const char *who, *end, *name, *slash, *stop;
++
++	slash = strstr(text, "/default");
++	if (!slash)
++		slash = strchr(text, '/');
++	if (!slash)
++		return 0;
++	name = slash;
++	while (name > text && !strchr(" \t'\"(=", name[-1]))
++		name--;
++	stop = slash + strcspn(slash, " \t'\"),;\n");
++	if (name == slash || name == stop)
++		return 0;
++	if (id == PIN_INIT) {
++		who = strstr(text, "from pid");
++		if (!who)
++			return 0;
++		end = who + strlen(who);
++	} else {
++		who = strstr(text, "pid=");
++		if (!who)
++			return 0;
++		end = strchr(who, ')');
++		if (!end || end > name || !strstr(who, "uid=") || !strstr(who, "sid="))
++			return 0;
++	}
++	return scnprintf(dst, REC_SIZE + 1, "%s %.*s %.*s",
++			 id == PIN_INIT ? "INIT queue" : "SM stall",
++			 (int)(end - who), who, (int)(stop - name), name);
++}
++
++static void pin_claim(struct boot_pin *pin, const char *s, unsigned int id)
++{
++	unsigned int len;
++
++	if (atomic_cmpxchg(&pin->state, 0, 1))
++		return;
++	len = strlen(s);
++	if (len > PIN_PAGE && id != PIN_TEE)
++		pin->len = pin_identity(pin->text, s, id);
++	if (!pin->len) {
++		pin->len = min(len, REC_SIZE);
++		memcpy(pin->text, s, pin->len);
++		pin->text[pin->len] = '\0';
++	}
++	/* Pair with pin_rows() on a concurrent panic. */
++	atomic_set_release(&pin->state, 2);
++}
++
++static bool service_retry(const char *s)
++{
++	return strstr(s, "Too many pending control messages") ||
++	       strstr(s, "ServiceManagerCppClient: Waited") ||
++	       strstr(s, "ServiceManagerCppClient: Waiting");
++}
++
++/* The input has been split and terminated before tail_line() elides text. */
++static bool pin_scan(const char *s)
++{
++	bool queue = strstr(s, "Too many pending control messages");
++	bool sm = strstr(s, "servicemanager:") || strstr(s, "hwservicemanager:");
++	bool tee = strstr(s, "qseecom") || strstr(s, "QSEECOM") || strstr(s, "QSEECom") ||
++		   strstr(s, "smcinvoke") || strstr(s, "SMCINVOKE");
++	bool error = strstr(s, "fail") || strstr(s, "Fail") || strstr(s, "error") ||
++		     strstr(s, "err:") || strstr(s, "err=") || strstr(s, "invalid") ||
++		     strstr(s, "denied") || strstr(s, " -22");
++
++	if (!queue && service_retry(s) && strchr(s, '/'))
++		pin_claim(&first_wait, s, PIN_SERVICE);
++	if (queue)
++		pin_claim(&pins[PIN_INIT], s, PIN_INIT);
++	if (sm && (error || strstr(s, "not found") || strstr(s, "not be found") ||
++		   strstr(s, "not find") || strstr(s, "not start") ||
++		   strstr(s, "not registered") || strstr(s, "not available") ||
++		   strstr(s, "trying to start") || strstr(s, "Waiting") ||
++		   strstr(s, "still starting") || strstr(s, "incorrectly") ||
++		   strstr(s, "lazy service") || strstr(s, "not in the manifest")))
++		pin_claim(&pins[PIN_SERVICE], s, PIN_SERVICE);
++	if ((tee && error) || strstr(s, "avc: denied"))
++		pin_claim(&pins[PIN_TEE], s, PIN_TEE);
++	if (strstr(s, "qseecom: SEND failed"))
++		pin_claim(&first_send, s, PIN_TEE);
++
++	return service_retry(s);
++}
++
++/* Two 64-column rows. Cycle overflow pages on live video, never elide. */
++static void pin_rows(bool live, bool restart, unsigned int tick)
++{
++	unsigned int id, i, offset, row;
++	char page[PIN_PAGE + 1];
++
++	marble_early_rows(display_row, EARLY_TOP, live, restart, tick);
++
++	for (i = 0; i < 7; i++)
++		if (atomic_read_acquire(&trace_ready[i < 3 ? i : 3]) == 2)
++			display_row(TRACE_TOP + i, trace_text[i], restart, live);
++	for (id = 0; id < PIN_COUNT; id++) {
++		struct boot_pin *pin = &pins[id];
++
++		if (id == PIN_SERVICE && atomic_read_acquire(&pin->state) != 2)
++			pin = &first_wait;
++		if (atomic_read_acquire(&pin->state) != 2)
++			continue;
++		if (!live && tick && pin->len <= PIN_PAGE)
++			continue;
++		offset = 0;
++		if (pin->len > PIN_PAGE) {
++			unsigned int pages = DIV_ROUND_UP(pin->len, PIN_PAGE - 8);
++			unsigned int index = tick % pages;
++
++			offset = index * (PIN_PAGE - 8);
++			scnprintf(page, sizeof(page), "[%02u/%02u] %.*s",
++				  index + 1, pages, (int)PIN_PAGE - 8, pin->text + offset);
++		} else {
++			memcpy(page, pin->text, pin->len + 1);
++		}
++		row = PIN_TOP + id * 2;
++		for (i = 0; i < 2; i++)
++			display_row(row + i, i && strlen(page) <= COLS ? "" : page + i * COLS,
++				    restart, live);
++	}
++	if (live && atomic_read_acquire(&gsi_error_state) == 2)
++		display_row(IPA_TOP - 1, gsi_line, false, true);
++	/* This row is reclaimed by the LR symbol at panic. */
++	if (live && atomic_read_acquire(&pins[PIN_TEE].state) == 2 &&
++	    atomic_read_acquire(&first_send.state) == 2 &&
++	    strcmp(first_send.text, pins[PIN_TEE].text))
++		display_row(12, first_send.text, false, true);
++}
++
++/* Console context only copies bytes. No printk, scheduling or framebuffer lock. */
++struct console_record {
++	u64 seq;
++	unsigned int len;
++	char data[256];
++};
++
++static DEFINE_RAW_SPINLOCK(mirror_lock);
++static struct console_record records[LIVE];
++
++static noinline void marble_console_write(struct console *con, const char *s, unsigned int n)
++{
++	struct console_record *r;
++	unsigned long flags;
++
++	if (!n || n > sizeof(r->data) || READ_ONCE(detached) || READ_ONCE(frozen))
++		return;
++	if (!raw_spin_trylock_irqsave(&mirror_lock, flags))
++		return;
++	r = &records[con->seq % LIVE];
++	r->seq = con->seq;
++	r->len = n;
++	memcpy(r->data, s, n);
++	raw_spin_unlock_irqrestore(&mirror_lock, flags);
++}
++
++static struct console marble_console = {
++	.name = "marble",
++	.write = marble_console_write,
++	.flags = CON_PRINTBUFFER | CON_ENABLED,
++	.index = -1,
++};
++
++static void marble_mirror(struct work_struct *work);
++static DECLARE_DELAYED_WORK(mirror_work, marble_mirror);
++
++/* Backfill filtered or missed messages without raising console_loglevel. */
++static bool mirror_read(struct kmsg_dump_iter *it, char *buf, size_t *len)
++{
++	struct console_record *r = &records[it->cur_seq % LIVE];
++	unsigned long flags;
++	bool hit;
++
++	raw_spin_lock_irqsave(&mirror_lock, flags);
++	hit = r->len && r->seq == it->cur_seq;
++	if (hit) {
++		memcpy(buf, r->data, r->len);
++		*len = r->len;
++		it->cur_seq++;
++	}
++	raw_spin_unlock_irqrestore(&mirror_lock, flags);
++	if (hit)
++		return true;
++	return kmsg_dump_get_line(it, false, buf, 2048, len);
++}
++
++static noinline void marble_mirror(struct work_struct *work)
++{
++	static char buf[REC_SIZE + 1];
++	static char pending[LIVE][COLS + 1];
++	static unsigned int cursor;
++	static u64 next;
++	struct kmsg_dump_iter it;
++	unsigned int budget = 512, count = 0, i;
++	size_t len;
++
++	if (READ_ONCE(detached) || READ_ONCE(frozen)) {
++		if (console_is_registered(&marble_console))
++			unregister_console(&marble_console);
++		return;
++	}
++	kmsg_dump_rewind(&it);
++	it.cur_seq = max(it.cur_seq, next);
++	/* Inspect the backlog in order. Limit drawing, not detection, to LIVE. */
++	while (budget && it.cur_seq < it.next_seq && mirror_read(&it, buf, &len)) {
++		char *s = buf, *part;
++
++		next = it.cur_seq;
++		budget--;
++		buf[len] = '\0';
++		while ((part = strsep(&s, "\n"))) {
++			const char *text;
++			size_t n = strlen(part);
++
++			text = skip_prefix(part, &n);
++			if (!n || pin_scan(text))
++				continue;
++			tail_line(pending[count++ % LIVE], text, n);
++		}
++	}
++	for (i = count - min(count, LIVE); i < count; i++)
++		display_row(HEADERS + VISIBLE - LIVE + cursor++ % LIVE,
++			    pending[i % LIVE], false, true);
++	schedule_delayed_work(&mirror_work, budget ? msecs_to_jiffies(MIRROR_MS) : 1);
++}
++
++static void __init marble_mirror_start(void)
++{
++	register_console(&marble_console);
++	schedule_delayed_work(&mirror_work, 0);
++}
++
++static noinline bool marble_kmsg_tail(struct snapshot *snap)
++{
++	struct kmsg_dump_iter iter;
++	bool restart = snap == &restarting;
++	unsigned int i, count = 0, keep;
++	unsigned int pinned = atomic_read_acquire(&smmu_state) == 2 ? SMMU_ROWS : 0;
++	unsigned int tail, modules;
++	size_t len;
++
++	kmsg_dump_rewind(&iter);
++	if (iter.next_seq > iter.cur_seq && iter.next_seq - iter.cur_seq > 256)
++		iter.cur_seq = iter.next_seq - 256;
++	while (iter.cur_seq < iter.next_seq &&
++	       kmsg_dump_get_line(&iter, false, snap->buf, REC_SIZE, &len)) {
++		char *s = snap->buf, *part;
++
++		snap->buf[len] = '\0';
++		while ((part = strsep(&s, "\n"))) {
++			size_t n = strlen(part);
++			const char *text = skip_prefix(part, &n);
++
++			if (n && !pin_scan(text))
++				tail_line(snap->lines[count++ % TAIL], text, n);
++		}
++	}
++	pin_rows(false, restart, 0);
++	marble_draw_smmu();
++	pinned += marble_ipa_rows(HEADERS + pinned, restart);
++	if (atomic_read_acquire(&gsi_error_state) == 2)
++		snapshot_row(HEADERS + pinned++, gsi_line, true, restart);
++	modules = min(6U, VISIBLE - pinned - min(3U, VISIBLE - pinned));
++	tail = VISIBLE - pinned - modules;
++	keep = min(completed, modules);
++	for (i = 0; i < modules; i++) {
++		struct splash_line *line = &history[(completed - keep + i) % HISTORY];
++
++		if (!snapshot_row(HEADERS + pinned + i, i < keep ? line->text : "",
++				  i < keep && line->error, restart))
++			return false;
++	}
++	keep = min(count, tail);
++	for (i = 0; i < tail; i++) {
++		const char *s = i < keep ? snap->lines[(count - keep + i) % TAIL] : "";
++
++		if (!snapshot_row(HEADERS + VISIBLE - tail + i, s,
++				  strstr(s, "panic") || strstr(s, "Error:") ||
++				  strstr(s, "failed") || strstr(s, "Failed"), restart))
++			return false;
++	}
++	return true;
++}
++
++noinline void marble_pid1_exit(unsigned long code)
++{
++	char line[COLS + 1];
++
++	scnprintf(line, sizeof(line), "PID 1 EXIT code=0x%08lx", code);
++	if (fatal_row(2, line, true))
++		marble_kmsg_tail(&exiting);
++}
++
++noinline void marble_panic_banner(const char *msg)
++{
++	scnprintf(panic_text, sizeof(panic_text), "KERNEL PANIC: %s", msg);
++	if (!fatal_row(0, panic_text, true))
++		return;
++	fatal_row(1, strlen(panic_text) > COLS ? panic_text + COLS : "", true);
++	marble_draw_oops();
++	/* Leave an early snapshot even if a panic notifier stalls. */
++	marble_kmsg_tail(&panicking);
++}
++
++noinline bool marble_panic_tail(void)
++{
++	/* Refresh after dump_stack() and the panic notifiers. */
++	if (!fatal_row(0, panic_text, true))
++		return false;
++	fatal_row(1, strlen(panic_text) > COLS ? panic_text + COLS : "", true);
++	marble_draw_oops();
++	return marble_kmsg_tail(&panicking);
++}
++
++/* Preserve the 15 s hold. Even a full 2048-byte record fits in 18 pages. */
++void marble_panic_hold(void)
++{
++	unsigned int i;
++
++	for (i = 0; i < 20; i++) {
++		if (i)
++			pin_rows(false, false, i);
++		mdelay(750);
++	}
++}
++
++/* One successful snapshot per reset, even when machine_restart follows prepare. */
++static atomic_t restart_claimed = ATOMIC_INIT(0);
++
++noinline void marble_restart(const char *reason)
++{
++	char line[COLS + 1];
++	unsigned int i;
++
++	/* Acquire the published mapping as in the module path. */
++	if (!smp_load_acquire(&screen) || panic_in_progress() ||
++	    atomic_cmpxchg(&restart_claimed, 0, 1))
++		return;
++
++	scnprintf(line, sizeof(line), "NON-PANIC RESTART: %.44s", reason);
++	if (!snapshot_row(0, line, true, true))
++		goto retry;
++	scnprintf(line, sizeof(line), "pid=%d comm=%.15s", current->pid, current->comm);
++	if (!snapshot_row(1, line, true, true) || !marble_kmsg_tail(&restarting))
++		goto retry;
++
++	/* No lock held. Stop the photo hold on a concurrent panic. */
++	for (i = 0; i < 200; i++) {
++		if (!READ_ONCE(screen) || panic_in_progress())
++			break;
++		mdelay(10);
++	}
++	return;
++
++retry:
++	atomic_set_release(&restart_claimed, 0);
++}

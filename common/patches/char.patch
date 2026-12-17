@@ -1,0 +1,38 @@
+diff --git a/drivers/char/Kconfig b/drivers/char/Kconfig
+index d2cfc584e2023e98a681b00a59d5828a5c39d791..412e4a3e3406f4640c4b21b9089aa8fea15c7ce7 100644
+--- a/drivers/char/Kconfig
++++ b/drivers/char/Kconfig
+@@ -424,3 +424,11 @@ config ADI
+ 	  driver include crash and makedumpfile.
+ 
+ endmenu
++
++config MSM_RDBG
++	tristate "QTI Remote debug driver"
++	help
++	Implements a shared memory based transport mechanism that allows
++	for a debugger running on a host PC to communicate with a remote
++	stub running on peripheral subsystems such as the ADSP, MODEM etc.
++		Say M if you want to enable this module.
+diff --git a/drivers/char/Makefile b/drivers/char/Makefile
+index 1291369b9126511ff41a06f956af4bb1de7ea4b2..4e17ffcca630004686dc3ad63ba62e217f9e9fdb 100644
+--- a/drivers/char/Makefile
++++ b/drivers/char/Makefile
+@@ -44,3 +44,5 @@ obj-$(CONFIG_PS3_FLASH)		+= ps3flash.o
+ obj-$(CONFIG_XILLYBUS_CLASS)	+= xillybus/
+ obj-$(CONFIG_POWERNV_OP_PANEL)	+= powernv-op-panel.o
+ obj-$(CONFIG_ADI)		+= adi.o
++
++obj-$(CONFIG_MSM_RDBG)		+= rdbg.o
+diff --git a/drivers/char/rdbg.c b/drivers/char/rdbg.c
+index 26d2735914a0e0549b5880584dcbe24a93c28a0e..f45defaf8ad85732788577ae176fed3bfd1ffccd 100644
+--- a/drivers/char/rdbg.c
++++ b/drivers/char/rdbg.c
+@@ -9,6 +9,7 @@
+ #include <linux/fs.h>
+ #include <linux/slab.h>
+ #include <linux/module.h>
++#include <linux/platform_device.h>
+ #include <linux/of_gpio.h>
+ #include <linux/soc/qcom/smem.h>
+ #include <linux/uaccess.h>

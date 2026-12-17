@@ -1,0 +1,10 @@
+drivers/soc/qcom/socinfo.ko
+drivers/remoteproc/qcom_sysmon.ko
+drivers/misc/hwid/hwid.ko
+drivers/soc/qcom/fsa4480-i2c.ko
+drivers/usb/typec/ucsi/ucsi_qti_glink.ko
+drivers/misc/wl2866d_ldo.ko
+drivers/regulator/wl2866d.ko
+drivers/mfd/qcom-spmi-pmic.ko
+drivers/power/supply/qti_battery_charger_main.ko
+drivers/leds/leds-qti-flash.ko

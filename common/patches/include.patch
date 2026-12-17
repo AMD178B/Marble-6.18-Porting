@@ -1,0 +1,1878 @@
+diff --git a/include/dt-bindings/soc/qcom,rpmh-rsc.h b/include/dt-bindings/soc/qcom,rpmh-rsc.h
+index 868f998ea998f56bc671baaf37270f7432d410a3..f0dff7dbafb6126083a3ae04dbb4ddce600912b8 100644
+--- a/include/dt-bindings/soc/qcom,rpmh-rsc.h
++++ b/include/dt-bindings/soc/qcom,rpmh-rsc.h
+@@ -10,5 +10,6 @@
+ #define WAKE_TCS	1
+ #define ACTIVE_TCS	2
+ #define CONTROL_TCS	3
++#define FAST_PATH_TCS	4
+ 
+ #endif /* __DT_QCOM_RPMH_RSC_H__ */
+diff --git a/include/linux/adreno-smmu-priv.h b/include/linux/adreno-smmu-priv.h
+index d83c9175828f792f1f43bcc8056102a43d822c96..6bc0fc50b919b0ecbcbf63b05b03166eb2432703 100644
+--- a/include/linux/adreno-smmu-priv.h
++++ b/include/linux/adreno-smmu-priv.h
+@@ -7,6 +7,9 @@
+ #define __ADRENO_SMMU_PRIV_H
+ 
+ #include <linux/io-pgtable.h>
++#ifdef CONFIG_ARCH_WAIPIO
++#include <linux/qcom-io-pgtable.h>
++#endif
+ 
+ /**
+  * struct adreno_smmu_fault_info - container for key fault information
+@@ -74,6 +77,9 @@ struct adreno_smmu_priv {
+     void (*resume_translation)(const void *cookie, bool terminate);
+     void (*set_prr_bit)(const void *cookie, bool set);
+     void (*set_prr_addr)(const void *cookie, phys_addr_t page_addr);
++#ifdef CONFIG_ARCH_WAIPIO
++    struct qcom_io_pgtable_info pgtbl_info;
++#endif
+ };
+ 
+ #endif /* __ADRENO_SMMU_PRIV_H */
+diff --git a/include/linux/firmware/qcom/qcom_scm.h b/include/linux/firmware/qcom/qcom_scm.h
+index a55ca771286bfe7fe8df38ef08225901aa71ad63..e65e784227526f5af934e00b05a02d200435a3ab 100644
+--- a/include/linux/firmware/qcom/qcom_scm.h
++++ b/include/linux/firmware/qcom/qcom_scm.h
+@@ -53,6 +53,8 @@ enum qcom_scm_ice_cipher {
+ 	QCOM_SCM_ICE_CIPHER_AES_256_CBC = 4,
+ };
+ 
++#define QCOM_SCM_VMID_SOCCP		0x3C
++
+ #define QCOM_SCM_PERM_READ       0x4
+ #define QCOM_SCM_PERM_WRITE      0x2
+ #define QCOM_SCM_PERM_EXEC       0x1
+@@ -67,6 +69,8 @@ void qcom_scm_cpu_power_down(u32 flags);
+ int qcom_scm_set_remote_state(u32 state, u32 id);
+ 
+ struct qcom_scm_pas_metadata {
++	/* Optional DMA owner, set before init and retained across restarts. */
++	struct device *dma_dev;
+ 	void *ptr;
+ 	dma_addr_t phys;
+ 	ssize_t size;
+@@ -77,6 +81,23 @@ int qcom_scm_pas_init_image(u32 peripheral, const void *metadata, size_t size,
+ void qcom_scm_pas_metadata_release(struct qcom_scm_pas_metadata *ctx);
+ int qcom_scm_pas_mem_setup(u32 peripheral, phys_addr_t addr, phys_addr_t size);
+ int qcom_scm_pas_auth_and_reset(u32 peripheral);
++int qcom_scm_pas_shutdown_retry(u32 peripheral);
++int qcom_scm_io_reset(void);
++int qcom_scm_kgsl_set_smmu_aperture(unsigned int num_context_bank);
++int qcom_scm_kgsl_set_smmu_lpac_aperture(unsigned int num_context_bank);
++int qcom_scm_kgsl_init_regs(u32 gpu_req);
++int qcom_scm_kgsl_dcvs_tuning(u32 mingap, u32 penalty, u32 numbusy);
++bool qcom_scm_dcvs_core_available(void);
++bool qcom_scm_dcvs_ca_available(void);
++int qcom_scm_dcvs_reset(void);
++int qcom_scm_dcvs_init_v2(phys_addr_t addr, size_t size, int *version);
++int qcom_scm_dcvs_init_ca_v2(phys_addr_t addr, size_t size);
++int qcom_scm_dcvs_update(int level, s64 total_time, s64 busy_time);
++int qcom_scm_dcvs_update_v2(int level, s64 total_time, s64 busy_time);
++int qcom_scm_dcvs_update_ca_v2(int level, s64 total_time, s64 busy_time,
++			       int context_count);
++int qcom_scm_smmu_notify_secure_lut(u64 dev_id, bool secure);
++int qcom_scm_camera_protect_phy_lanes(bool protect, u64 regmask);
+ int qcom_scm_pas_shutdown(u32 peripheral);
+ bool qcom_scm_pas_supported(u32 peripheral);
+ 
+@@ -90,8 +111,14 @@ bool qcom_scm_set_gpu_smmu_aperture_is_available(void);
+ int qcom_scm_iommu_secure_ptbl_size(u32 spare, size_t *size);
+ int qcom_scm_iommu_secure_ptbl_init(u64 addr, u32 size, u32 spare);
+ int qcom_scm_iommu_set_cp_pool_size(u32 spare, u32 size);
++int qcom_scm_get_sec_dump_state(u32 *dump_state);
++int qcom_scm_mem_protect_region_id(phys_addr_t paddr, size_t size);
++int qcom_scm_sec_wdog_deactivate(void);
++int qcom_scm_assign_dump_table_region(bool is_assign, phys_addr_t addr, size_t size);
+ int qcom_scm_mem_protect_video_var(u32 cp_start, u32 cp_size,
+ 				   u32 cp_nonpixel_start, u32 cp_nonpixel_size);
++int qcom_scm_mem_protect_sd_ctrl(u32 devid, phys_addr_t mem_addr,
++				u64 mem_size, u32 vmid);
+ int qcom_scm_assign_mem(phys_addr_t mem_addr, size_t mem_sz, u64 *src,
+ 			const struct qcom_scm_vmperm *newvm,
+ 			unsigned int dest_cnt);
+@@ -101,6 +128,10 @@ int qcom_scm_ocmem_lock(enum qcom_scm_ocmem_client id, u32 offset, u32 size,
+ 			u32 mode);
+ int qcom_scm_ocmem_unlock(enum qcom_scm_ocmem_client id, u32 offset, u32 size);
+ 
++int qcom_scm_ice_v0_check(void);
++int qcom_scm_ice_v0_program(u32 slot, const u8 *key, size_t size);
++int qcom_scm_ice_v0_clear(u32 slot);
++int qcom_scm_ice_v0_derive(const u8 *key, size_t size, u8 *secret);
+ bool qcom_scm_ice_available(void);
+ int qcom_scm_ice_invalidate_key(u32 index);
+ int qcom_scm_ice_set_key(u32 index, const u8 *key, u32 key_size,
+@@ -181,4 +212,68 @@ int qcom_scm_qtee_invoke_smc(phys_addr_t inbuf, size_t inbuf_size,
+ int qcom_scm_qtee_callback_response(phys_addr_t buf, size_t buf_size,
+ 				    u64 *result, u64 *response_type);
+ 
++extern int qcom_scm_get_tz_log_feat_id(u64 *version);
++extern int qcom_scm_get_tz_feat_id_version(u64 feat_id, u64 *version);
++extern int qcom_scm_register_qsee_log_buf(phys_addr_t buf, size_t len);
++extern int qcom_scm_query_encrypted_log_feature(u64 *enabled);
++extern int qcom_scm_request_encrypted_log(phys_addr_t buf, size_t len,
++		uint32_t log_id, bool is_full_encrypted_tz_logs_supported,
++		bool is_full_encrypted_tz_logs_enabled);
++extern int qcom_scm_query_log_status(u64 *status);
++
++extern int qcom_scm_invoke_smc(phys_addr_t in_buf, size_t in_buf_size,
++		phys_addr_t out_buf, size_t out_buf_size, int32_t *result,
++		u64 *response_type, unsigned int *data);
++extern int qcom_scm_invoke_smc_legacy(phys_addr_t in_buf, size_t in_buf_size,
++		phys_addr_t out_buf, size_t out_buf_size, int32_t *result,
++		u64 *response_type, unsigned int *data);
++extern int qcom_scm_invoke_callback_response(phys_addr_t out_buf,
++		size_t out_buf_size, int32_t *result, u64 *response_type,
++		unsigned int *data);
++struct qcom_scm_current_perm_info {
++	__le32 vmid;
++	__le32 perm;
++	__le64 ctx;
++	__le32 ctx_size;
++	__le32 unused;
++};
++
++struct qcom_scm_mem_map_info {
++	__le64 mem_addr;
++	__le64 mem_size;
++};
++
++static inline void qcom_scm_populate_vmperm_info(
++		struct qcom_scm_current_perm_info *destvm, int vmid, int perm)
++{
++	if (!destvm)
++		return;
++
++	destvm->vmid = cpu_to_le32(vmid);
++	destvm->perm = cpu_to_le32(perm);
++	destvm->ctx = 0;
++	destvm->ctx_size = 0;
++}
++
++static inline void qcom_scm_populate_mem_map_info(
++		struct qcom_scm_mem_map_info *mem_to_map,
++		phys_addr_t mem_addr, size_t mem_size)
++{
++	if (!mem_to_map)
++		return;
++
++	mem_to_map->mem_addr = cpu_to_le64(mem_addr);
++	mem_to_map->mem_size = cpu_to_le64(mem_size);
++}
++
++extern int
++qcom_scm_assign_mem_regions(struct qcom_scm_mem_map_info *mem_regions,
++			    size_t mem_regions_sz, u32 *srcvms, size_t src_sz,
++			    struct qcom_scm_current_perm_info *newvms,
++			    size_t newvms_sz);
++
++int qcom_scm_disable_sdi(void);
++void qcom_scm_set_download_mode(u32 dload_mode);
++int qcom_scm_get_download_mode(u32 *mode);
++
+ #endif
+diff --git a/include/linux/gunyah/gh_rm_drv.h b/include/linux/gunyah/gh_rm_drv.h
+index 72c849028bfff6642fe06b5300f1e334d7bac870..c18422cfe4fb6276af975dc0756cbfcfd29eb71b 100644
+--- a/include/linux/gunyah/gh_rm_drv.h
++++ b/include/linux/gunyah/gh_rm_drv.h
+@@ -402,6 +402,8 @@ int gh_rm_mem_qcom_lookup_sgl(u8 mem_type, gh_label_t label,
+ 			      struct gh_sgl_desc *sgl_desc,
+ 			      struct gh_mem_attr_desc *mem_attr_desc,
+ 			      gh_memparcel_handle_t *handle);
++int gh_rm_mem_append(gh_memparcel_handle_t handle, u8 flags,
++		     struct gh_sgl_entry *sgl_entries, u32 n_sgl_entries);
+ int gh_rm_mem_release(gh_memparcel_handle_t handle, u8 flags);
+ int ghd_rm_mem_reclaim(gh_memparcel_handle_t handle, u8 flags);
+ struct gh_sgl_desc *gh_rm_mem_accept(gh_memparcel_handle_t handle, u8 mem_type,
+diff --git a/include/linux/marble_early.h b/include/linux/marble_early.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..a3b4b522c5855d95a9c50216a208f3da2019394a
+--- /dev/null
++++ b/include/linux/marble_early.h
+@@ -0,0 +1,24 @@
++/* SPDX-License-Identifier: GPL-2.0 */
++#ifndef _LINUX_MARBLE_EARLY_H
++#define _LINUX_MARBLE_EARLY_H
++#include <linux/types.h>
++
++#ifdef CONFIG_MARBLE_BOOT_TRACE
++struct kernel_siginfo;
++enum marble_event {
++	ME_OPEN, ME_DESC, ME_STRINGS, ME_BIND, ME_CLOSE, ME_UNBIND,
++	ME_UDC, ME_DRIVER, ME_STATE, ME_DROP, ME_CONFIG,
++};
++
++void marble_early_signal(int sig, const struct kernel_siginfo *info);
++void marble_early_usb(enum marble_event event, const char *name, int rc,
++		      unsigned long source);
++void marble_early_rows(void (*row)(unsigned int, const char *, bool, bool),
++		       unsigned int first, bool live, bool restart, unsigned int tick);
++#define MARBLE_USB(event, name, rc, source) \
++	marble_early_usb(event, name, rc, source)
++#else
++#define MARBLE_USB(event, name, rc, source) do { } while (0)
++#endif
++#endif
++
+diff --git a/include/linux/marble_splash.h b/include/linux/marble_splash.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..60786a8059072d77135ddab2d007974829a4abb4
+--- /dev/null
++++ b/include/linux/marble_splash.h
+@@ -0,0 +1,59 @@
++/* SPDX-License-Identifier: GPL-2.0-only */
++#ifndef _LINUX_MARBLE_SPLASH_H
++#define _LINUX_MARBLE_SPLASH_H
++
++#include <linux/init.h>
++#include <linux/types.h>
++
++struct marble_smmu_fault;
++#ifdef CONFIG_MARBLE_BOOT_TRACE
++void marble_es_record(unsigned int cmd, u64 raw, int rc, u64 handle,
++                      char mode, bool returned);
++void marble_imm_record(unsigned long caller, u32 ch, u32 index, u32 count,
++                       u32 opcode, u64 addr, u32 bytes, const u64 *words, u32 n);
++struct marble_ipa_ap {
++	u64 start, end, first, last;
++	u32 type;
++	int ptr, dma, bypass, fast, cfg;
++	bool force;
++};
++
++struct marble_gsi_db {
++	u64 base, msi, tre, rp;
++	u32 wp;
++	int ee, ch, ev, client, dir, type, intr;
++};
++
++void marble_ipa_ap_domain(const struct marble_ipa_ap *ap);
++void marble_gsi_error(u32 log, u32 status, u32 ee, u32 type, u32 id, u32 code, int missing);
++void marble_gsi_doorbell(const struct marble_gsi_db *db);
++void marble_ipa_dma(const char *caller, const char *kind, int id,
++		    u64 addr, u64 bytes, int rc, const char *dev);
++
++struct marble_smmu_fault {
++	char smmu[52], owner[57], client[57], bits[52];
++	u64 iova, phys, before, priv, after;
++	u32 cb, fsr, fsynr0, fsynr1, sid, bid, pid, mid;
++	u32 match_id, mask;
++	bool write, matched, verified, changed;
++};
++
++void marble_record_smmu_fault(const struct marble_smmu_fault *fault);
++void marble_ipa_fault(const char *caller, const char *kind, int id,
++		      u64 addr, u64 bytes, int rc);
++struct pt_regs;
++void marble_first_oops(const struct pt_regs *regs, u64 esr, u64 far);
++void __init marble_splash_init(void);
++void marble_splash_detach(unsigned long addr, unsigned long size);
++struct marble_flight;
++struct marble_flight *marble_module_enter(const char *name);
++void marble_module_leave(struct marble_flight *flight);
++void marble_module_result(const char *name, int rc, pid_t pid, const char *comm);
++void marble_watchdog(const char *reason);
++void marble_restart(const char *reason);
++void marble_pid1_exit(unsigned long code);
++void marble_panic_banner(const char *msg);
++bool marble_panic_tail(void);
++void marble_panic_hold(void);
++#endif
++#endif
+diff --git a/include/linux/mhi.h b/include/linux/mhi.h
+index dd372b0123a6da5107b807ff8fe940c567eb2030..5af1f7dc5adee4ff5ca796992761be2816ca453c 100644
+--- a/include/linux/mhi.h
++++ b/include/linux/mhi.h
+@@ -5,6 +5,9 @@
+  */
+ #ifndef _MHI_H_
+ #define _MHI_H_
++#ifdef CONFIG_MHI_BUS_MISC
++#include <linux/mhi_waipio.h>
++#else
+ 
+ #include <linux/device.h>
+ #include <linux/dma-direction.h>
+@@ -809,4 +812,5 @@ bool mhi_queue_is_full(struct mhi_device *mhi_dev, enum dma_data_direction dir);
+  */
+ int mhi_get_channel_doorbell_offset(struct mhi_controller *mhi_cntrl, u32 *chdb_offset);
+ 
++#endif /* CONFIG_MHI_BUS_MISC */
+ #endif /* _MHI_H_ */
+diff --git a/include/linux/mhi_waipio.h b/include/linux/mhi_waipio.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..edab1a48865830f53a80f5a4d4875c17d68a3c2e
+--- /dev/null
++++ b/include/linux/mhi_waipio.h
+@@ -0,0 +1,868 @@
++/* SPDX-License-Identifier: GPL-2.0 */
++/*
++ * Copyright (c) 2018-2021, The Linux Foundation. All rights reserved.
++ * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
++ *
++ */
++#ifndef _MHI_WAIPIO_H_
++#define _MHI_WAIPIO_H_
++
++#include <linux/device.h>
++#include <linux/dma-direction.h>
++#include <linux/mutex.h>
++#include <linux/skbuff.h>
++#include <linux/slab.h>
++#include <linux/spinlock.h>
++#include <linux/wait.h>
++#include <linux/workqueue.h>
++
++/* MHI client drivers to set this upper bound for tx buffer */
++#define MHI_MAX_MTU 0xffff
++
++#define MHI_MAX_OEM_PK_HASH_SEGMENTS 16
++
++struct mhi_chan;
++struct mhi_event;
++struct mhi_ctxt;
++struct mhi_cmd;
++struct mhi_buf_info;
++
++/**
++ * enum mhi_callback - MHI callback
++ * @MHI_CB_IDLE: MHI entered idle state
++ * @MHI_CB_PENDING_DATA: New data available for client to process
++ * @MHI_CB_LPM_ENTER: MHI host entered low power mode
++ * @MHI_CB_LPM_EXIT: MHI host about to exit low power mode
++ * @MHI_CB_EE_RDDM: MHI device entered RDDM exec env
++ * @MHI_CB_EE_MISSION_MODE: MHI device entered Mission Mode exec env
++ * @MHI_CB_SYS_ERROR: MHI device entered error state (may recover)
++ * @MHI_CB_FATAL_ERROR: MHI device entered fatal error state
++ * @MHI_CB_BW_REQ: Received a bandwidth switch request from device
++ * @MHI_CB_DTR_SIGNAL: DTR signaling update
++ * @MHI_CB_DTR_START_CHANNELS: DTR signal for client driver to start channels
++ */
++enum mhi_callback {
++	MHI_CB_IDLE,
++	MHI_CB_PENDING_DATA,
++	MHI_CB_LPM_ENTER,
++	MHI_CB_LPM_EXIT,
++	MHI_CB_EE_RDDM,
++	MHI_CB_EE_MISSION_MODE,
++	MHI_CB_SYS_ERROR,
++	MHI_CB_FATAL_ERROR,
++	MHI_CB_BW_REQ,
++	MHI_CB_DTR_SIGNAL,
++	MHI_CB_DTR_START_CHANNELS,
++};
++
++/**
++ * enum mhi_flags - Transfer flags
++ * @MHI_EOB: End of buffer for bulk transfer
++ * @MHI_EOT: End of transfer
++ * @MHI_CHAIN: Linked transfer
++ */
++enum mhi_flags {
++	MHI_EOB = BIT(0),
++	MHI_EOT = BIT(1),
++	MHI_CHAIN = BIT(2),
++};
++
++/**
++ * enum mhi_device_type - Device types
++ * @MHI_DEVICE_XFER: Handles data transfer
++ * @MHI_DEVICE_CONTROLLER: Control device
++ */
++enum mhi_device_type {
++	MHI_DEVICE_XFER,
++	MHI_DEVICE_CONTROLLER,
++};
++
++/**
++ * enum mhi_ch_type - Channel types
++ * @MHI_CH_TYPE_INVALID: Invalid channel type
++ * @MHI_CH_TYPE_OUTBOUND: Outbound channel to the device
++ * @MHI_CH_TYPE_INBOUND: Inbound channel from the device
++ * @MHI_CH_TYPE_INBOUND_COALESCED: Coalesced channel for the device to combine
++ *				   multiple packets and send them as a single
++ *				   large packet to reduce CPU consumption
++ */
++enum mhi_ch_type {
++	MHI_CH_TYPE_INVALID = 0,
++	MHI_CH_TYPE_OUTBOUND = DMA_TO_DEVICE,
++	MHI_CH_TYPE_INBOUND = DMA_FROM_DEVICE,
++	MHI_CH_TYPE_INBOUND_COALESCED = 3,
++};
++
++/**
++ * struct image_info - Firmware and RDDM table
++ * @mhi_buf: Buffer for firmware and RDDM table
++ * @entries: # of entries in table
++ */
++struct image_info {
++	struct mhi_buf *mhi_buf;
++	/* private: from internal.h */
++	struct bhi_vec_entry *bhi_vec;
++	/* public: */
++	u32 entries;
++};
++
++/**
++ * struct mhi_link_info - BW requirement
++ * target_link_speed - Link speed as defined by TLS bits in LinkControl reg
++ * target_link_width - Link width as defined by NLW bits in LinkStatus reg
++ * sequence_num - used by device to track bw requests sent to host
++ */
++struct mhi_link_info {
++	unsigned int target_link_speed;
++	unsigned int target_link_width;
++	int sequence_num;
++};
++
++/**
++ * enum mhi_ee_type - Execution environment types
++ * @MHI_EE_PBL: Primary Bootloader
++ * @MHI_EE_SBL: Secondary Bootloader
++ * @MHI_EE_AMSS: Modem, aka the primary runtime EE
++ * @MHI_EE_RDDM: Ram dump download mode
++ * @MHI_EE_WFW: WLAN firmware mode
++ * @MHI_EE_PTHRU: Passthrough
++ * @MHI_EE_EDL: Embedded downloader
++ * @MHI_EE_FP: Flash Programmer Environment
++ */
++enum mhi_ee_type {
++	MHI_EE_PBL,
++	MHI_EE_SBL,
++	MHI_EE_AMSS,
++	MHI_EE_RDDM,
++	MHI_EE_WFW,
++	MHI_EE_PTHRU,
++	MHI_EE_EDL,
++	MHI_EE_FP,
++	MHI_EE_MAX_SUPPORTED = MHI_EE_FP,
++	MHI_EE_DISABLE_TRANSITION, /* local EE, not related to mhi spec */
++	MHI_EE_NOT_SUPPORTED,
++	MHI_EE_MAX,
++};
++
++/**
++ * enum mhi_state - MHI states
++ * @MHI_STATE_RESET: Reset state
++ * @MHI_STATE_READY: Ready state
++ * @MHI_STATE_M0: M0 state
++ * @MHI_STATE_M1: M1 state
++ * @MHI_STATE_M2: M2 state
++ * @MHI_STATE_M3: M3 state
++ * @MHI_STATE_M3_FAST: M3 Fast state
++ * @MHI_STATE_BHI: BHI state
++ * @MHI_STATE_SYS_ERR: System Error state
++ */
++enum mhi_state {
++	MHI_STATE_RESET = 0x0,
++	MHI_STATE_READY = 0x1,
++	MHI_STATE_M0 = 0x2,
++	MHI_STATE_M1 = 0x3,
++	MHI_STATE_M2 = 0x4,
++	MHI_STATE_M3 = 0x5,
++	MHI_STATE_M3_FAST = 0x6,
++	MHI_STATE_BHI = 0x7,
++	MHI_STATE_SYS_ERR = 0xFF,
++	MHI_STATE_MAX,
++};
++
++/**
++ * enum mhi_ch_ee_mask - Execution environment mask for channel
++ * @MHI_CH_EE_PBL: Allow channel to be used in PBL EE
++ * @MHI_CH_EE_SBL: Allow channel to be used in SBL EE
++ * @MHI_CH_EE_AMSS: Allow channel to be used in AMSS EE
++ * @MHI_CH_EE_RDDM: Allow channel to be used in RDDM EE
++ * @MHI_CH_EE_PTHRU: Allow channel to be used in PTHRU EE
++ * @MHI_CH_EE_WFW: Allow channel to be used in WFW EE
++ * @MHI_CH_EE_EDL: Allow channel to be used in EDL EE
++ */
++enum mhi_ch_ee_mask {
++	MHI_CH_EE_PBL = BIT(MHI_EE_PBL),
++	MHI_CH_EE_SBL = BIT(MHI_EE_SBL),
++	MHI_CH_EE_AMSS = BIT(MHI_EE_AMSS),
++	MHI_CH_EE_RDDM = BIT(MHI_EE_RDDM),
++	MHI_CH_EE_PTHRU = BIT(MHI_EE_PTHRU),
++	MHI_CH_EE_WFW = BIT(MHI_EE_WFW),
++	MHI_CH_EE_EDL = BIT(MHI_EE_EDL),
++};
++
++/**
++ * enum mhi_er_data_type - Event ring data types
++ * @MHI_ER_DATA: Only client data over this ring
++ * @MHI_ER_CTRL: MHI control data and client data
++ * @MHI_ER_BW_SCALE: MHI controller bandwidth scale functionality
++ * @MHI_ER_TIMESYNC: MHI controller time synchronization DB mode functionality
++ */
++enum mhi_er_data_type {
++	MHI_ER_DATA,
++	MHI_ER_CTRL,
++	MHI_ER_BW_SCALE,
++	MHI_ER_TIMESYNC,
++};
++
++/**
++ * enum mhi_er_priority - Event ring processing priority
++ * @MHI_ER_PRIORITY_DEFAULT_NOSLEEP: processed by tasklet
++ * @MHI_ER_PRIORITY_HI_NOSLEEP: processed by hi-priority tasklet
++ * @MHI_ER_PRIORITY_HI_SLEEP: processed by hi-priority wq
++ */
++enum mhi_er_priority {
++	MHI_ER_PRIORITY_DEFAULT_NOSLEEP,
++	MHI_ER_PRIORITY_HI_NOSLEEP,
++	MHI_ER_PRIORITY_HI_SLEEP,
++};
++
++/**
++ * enum mhi_db_brst_mode - Doorbell mode
++ * @MHI_DB_BRST_DISABLE: Burst mode disable
++ * @MHI_DB_BRST_ENABLE: Burst mode enable
++ */
++enum mhi_db_brst_mode {
++	MHI_DB_BRST_DISABLE = 0x2,
++	MHI_DB_BRST_ENABLE = 0x3,
++};
++
++/**
++ * struct mhi_channel_config - Channel configuration structure for controller
++ * @name: The name of this channel
++ * @num: The number assigned to this channel
++ * @num_elements: The number of elements that can be queued to this channel
++ * @local_elements: The local ring length of the channel
++ * @event_ring: The event ring index that services this channel
++ * @dir: Direction that data may flow on this channel
++ * @type: Channel type
++ * @ee_mask: Execution Environment mask for this channel
++ * @pollcfg: Polling configuration for burst mode.  0 is default.  milliseconds
++	     for UL channels, multiple of 8 ring elements for DL channels
++ * @doorbell: Doorbell mode
++ * @lpm_notify: The channel master requires low power mode notifications
++ * @offload_channel: The client manages the channel completely
++ * @doorbell_mode_switch: Channel switches to doorbell mode on M0 transition
++ * @auto_queue: Framework will automatically queue buffers for DL traffic
++ * @wake-capable: Channel capable of waking up the system
++ */
++struct mhi_channel_config {
++	char *name;
++	u32 num;
++	u32 num_elements;
++	u32 local_elements;
++	u32 event_ring;
++	enum dma_data_direction dir;
++	enum mhi_ch_type type;
++	u32 ee_mask;
++	u32 pollcfg;
++	enum mhi_db_brst_mode doorbell;
++	bool lpm_notify;
++	bool offload_channel;
++	bool doorbell_mode_switch;
++	bool auto_queue;
++	bool wake_capable;
++};
++
++/**
++ * struct mhi_event_config - Event ring configuration structure for controller
++ * @num_elements: The number of elements that can be queued to this ring
++ * @irq_moderation_ms: Delay irq for additional events to be aggregated
++ * @irq: IRQ associated with this ring
++ * @channel: Dedicated channel number. U32_MAX indicates a non-dedicated ring
++ * @priority: Processing priority of this ring.
++ * @mode: Doorbell mode
++ * @data_type: Type of data this ring will process
++ * @hardware_event: This ring is associated with hardware channels
++ * @client_managed: This ring is client managed
++ * @offload_channel: This ring is associated with an offloaded channel
++ */
++struct mhi_event_config {
++	u32 num_elements;
++	u32 irq_moderation_ms;
++	u32 irq;
++	u32 channel;
++	u32 priority;
++	enum mhi_db_brst_mode mode;
++	enum mhi_er_data_type data_type;
++	bool hardware_event;
++	bool client_managed;
++	bool offload_channel;
++};
++
++/**
++ * struct mhi_controller_config - Root MHI controller configuration
++ * @max_channels: Maximum number of channels supported
++ * @timeout_ms: Timeout value for operations. 0 means use default
++ * @buf_len: Size of automatically allocated buffers. 0 means use default
++ * @num_channels: Number of channels defined in @ch_cfg
++ * @ch_cfg: Array of defined channels
++ * @num_events: Number of event rings defined in @event_cfg
++ * @event_cfg: Array of defined event rings
++ * @use_bounce_buf: Use a bounce buffer pool due to limited DDR access
++ * @m2_no_db: Host is not allowed to ring DB in M2 state
++ * @bhie_offset: Offset (in bytes) of the boot host interface extended
++ *		register from the MMIO base register
++ */
++struct mhi_controller_config {
++	u32 max_channels;
++	u32 timeout_ms;
++	u32 buf_len;
++	u32 num_channels;
++	const struct mhi_channel_config *ch_cfg;
++	u32 num_events;
++	struct mhi_event_config *event_cfg;
++	bool use_bounce_buf;
++	bool m2_no_db;
++	u32 bhie_offset;
++};
++
++/**
++ * struct mhi_controller - Master MHI controller structure
++ * @cntrl_dev: Pointer to the struct device of physical bus acting as the MHI
++ *            controller (required)
++ * @mhi_dev: MHI device instance for the controller
++ * @debugfs_dentry: MHI controller debugfs directory
++ * @regs: Base address of MHI MMIO register space (required)
++ * @bhi: Points to base of MHI BHI register space
++ * @bhie: Points to base of MHI BHIe register space
++ * @wake_db: MHI WAKE doorbell register address
++ * @host_notify_db: MHI host notification db address
++ * @iova_start: IOMMU starting address for data (required)
++ * @iova_stop: IOMMU stop address for data (required)
++ * @fw_image: Firmware image name for normal booting (optional)
++ * @fw_data: Firmware image data content for normal booting, used only
++ *           if fw_image is NULL and fbc_download is true (optional)
++ * @fw_sz: Firmware image data size for normal booting, used only if fw_image
++ *         is NULL and fbc_download is true (optional)
++ * @edl_image: Firmware image name for emergency download mode (optional)
++ * @rddm_size: RAM dump size that host should allocate for debugging purpose
++ * @sbl_size: SBL image size downloaded through BHIe (optional)
++ * @seg_len: BHIe vector size (optional)
++ * @reg_len: Length of the MHI MMIO region (required)
++ * @fbc_image: Points to firmware image buffer
++ * @rddm_image: Points to RAM dump buffer
++ * @tme_supported_image: Flag to make decision about firmware download start address (optional)
++ * @mhi_chan: Points to the channel configuration table
++ * @lpm_chans: List of channels that require LPM notifications
++ * @irq: base irq # to request (required)
++ * @max_chan: Maximum number of channels the controller supports
++ * @total_ev_rings: Total # of event rings allocated
++ * @hw_ev_rings: Number of hardware event rings
++ * @sw_ev_rings: Number of software event rings
++ * @nr_irqs: Number of IRQ allocated by bus master (required)
++ * @family_number: MHI controller family number
++ * @device_number: MHI controller device number
++ * @major_version: MHI controller major revision number
++ * @minor_version: MHI controller minor revision number
++ * @serial_number: MHI controller serial number obtained from BHI
++ * @oem_pk_hash: MHI controller OEM PK Hash obtained from BHI
++ * @mhi_event: MHI event ring configurations table
++ * @mhi_cmd: MHI command ring configurations table
++ * @mhi_ctxt: MHI device context, shared memory between host and device
++ * @pm_mutex: Mutex for suspend/resume operation
++ * @pm_lock: Lock for protecting MHI power management state
++ * @timeout_ms: Timeout in ms for state transitions
++ * @pm_state: MHI power management state
++ * @db_access: DB access states
++ * @ee: MHI device execution environment
++ * @dev_state: MHI device state
++ * @dev_wake: Device wakeup count
++ * @pending_pkts: Pending packets for the controller
++ * @M0, M2, M3, M3_fast: Counters to track number of device MHI state changes
++ * @transition_list: List of MHI state transitions
++ * @transition_lock: Lock for protecting MHI state transition list
++ * @wlock: Lock for protecting device wakeup
++ * @mhi_link_info: Device bandwidth info
++ * @st_worker: State transition worker
++ * @hiprio_wq: High priority workqueue for MHI work such as state transitions
++ * @state_event: State change event
++ * @status_cb: CB function to notify power states of the device (required)
++ * @wake_get: CB function to assert device wake (optional)
++ * @wake_put: CB function to de-assert device wake (optional)
++ * @wake_toggle: CB function to assert and de-assert device wake (optional)
++ * @runtime_get: CB function to controller runtime resume (required)
++ * @runtime_get_sync: CB function to controller sychronous runtime resume
++ *                    (optional)
++ * @runtime_put: CB function to decrement pm usage (required)
++ * @runtime_put_autosuspend: CB function to decrement pm usage and autosuspend
++ *                           (optional)
++ * @runtime_last_busy: CB function for controller to mark last busy (optional)
++ * @map_single: CB function to create TRE buffer
++ * @unmap_single: CB function to destroy TRE buffer
++ * @read_reg: Read a MHI register via the physical link (required)
++ * @write_reg: Write a MHI register via the physical link (required)
++ * @reset: Controller specific reset function (optional)
++ * @buffer_len: Bounce buffer length
++ * @index: Index of the MHI controller instance
++ * @img_pre_alloc: allocate rddm and fbc image buffers one time
++ * @bounce_buf: Use of bounce buffer
++ * @fbc_download: MHI host needs to do complete image transfer (optional)
++ * @wake_set: Device wakeup set flag
++ * @irq_flags: irq flags passed to request_irq (optional)
++ * @mru: the default MRU for the MHI device
++ *
++ * Fields marked as (required) need to be populated by the controller driver
++ * before calling mhi_register_controller(). For the fields marked as (optional)
++ * they can be populated depending on the usecase.
++ *
++ * The following fields are present for the purpose of implementing any device
++ * specific quirks or customizations for specific MHI revisions used in device
++ * by the controller drivers. The MHI stack will just populate these fields
++ * during mhi_register_controller():
++ *  family_number
++ *  device_number
++ *  major_version
++ *  minor_version
++ */
++struct mhi_controller {
++	struct device *cntrl_dev;
++	struct mhi_device *mhi_dev;
++	struct dentry *debugfs_dentry;
++	void __iomem *regs;
++	void __iomem *bhi;
++	void __iomem *bhie;
++	void __iomem *wake_db;
++	void __iomem *host_notify_db;
++
++	dma_addr_t iova_start;
++	dma_addr_t iova_stop;
++	const char *fw_image;
++	const u8 *fw_data;
++	size_t fw_sz;
++	const char *edl_image;
++	size_t rddm_size;
++	size_t sbl_size;
++	size_t seg_len;
++	size_t reg_len;
++	struct image_info *fbc_image;
++	struct image_info *rddm_image;
++	bool tme_supported_image;
++	struct mhi_chan *mhi_chan;
++	struct list_head lpm_chans;
++	int *irq;
++	u32 max_chan;
++	u32 total_ev_rings;
++	u32 hw_ev_rings;
++	u32 sw_ev_rings;
++	u32 nr_irqs;
++	u32 family_number;
++	u32 device_number;
++	u32 major_version;
++	u32 minor_version;
++	u32 serial_number;
++	u32 oem_pk_hash[MHI_MAX_OEM_PK_HASH_SEGMENTS];
++
++	struct mhi_event *mhi_event;
++	struct mhi_cmd *mhi_cmd;
++	struct mhi_ctxt *mhi_ctxt;
++
++	struct mutex pm_mutex;
++	rwlock_t pm_lock;
++	u32 timeout_ms;
++	u32 pm_state;
++	u32 db_access;
++	enum mhi_ee_type ee;
++	enum mhi_state dev_state;
++	atomic_t dev_wake;
++	atomic_t pending_pkts;
++	u32 M0, M2, M3, M3_fast;
++	struct list_head transition_list;
++	spinlock_t transition_lock;
++	spinlock_t wlock;
++	struct mhi_link_info mhi_link_info;
++	struct work_struct st_worker;
++	struct workqueue_struct *hiprio_wq;
++	wait_queue_head_t state_event;
++
++	void (*status_cb)(struct mhi_controller *mhi_cntrl,
++			  enum mhi_callback cb);
++	void (*wake_get)(struct mhi_controller *mhi_cntrl, bool override);
++	void (*wake_put)(struct mhi_controller *mhi_cntrl, bool override);
++	void (*wake_toggle)(struct mhi_controller *mhi_cntrl);
++	int (*runtime_get)(struct mhi_controller *mhi_cntrl);
++	int (*runtime_get_sync)(struct mhi_controller *mhi_cntrl);
++	void (*runtime_put)(struct mhi_controller *mhi_cntrl);
++	int (*runtime_put_autosuspend)(struct mhi_controller *mhi_cntrl);
++	void (*runtime_last_busy)(struct mhi_controller *mhi_cntrl);
++	int (*map_single)(struct mhi_controller *mhi_cntrl,
++			  struct mhi_buf_info *buf);
++	void (*unmap_single)(struct mhi_controller *mhi_cntrl,
++			     struct mhi_buf_info *buf);
++	int (*read_reg)(struct mhi_controller *mhi_cntrl, void __iomem *addr,
++			u32 *out);
++	void (*write_reg)(struct mhi_controller *mhi_cntrl, void __iomem *addr,
++			  u32 val);
++	void (*reset)(struct mhi_controller *mhi_cntrl);
++
++	size_t buffer_len;
++	int index;
++	bool img_pre_alloc;
++	bool bounce_buf;
++	bool fbc_download;
++	bool wake_set;
++	unsigned long irq_flags;
++	u32 mru;
++};
++
++/**
++ * struct mhi_device - Structure representing an MHI device which binds
++ *                     to channels or is associated with controllers
++ * @id: Pointer to MHI device ID struct
++ * @name: Name of the associated MHI device
++ * @mhi_cntrl: Controller the device belongs to
++ * @ul_chan: UL channel for the device
++ * @dl_chan: DL channel for the device
++ * @dev: Driver model device node for the MHI device
++ * @dev_type: MHI device type
++ * @ul_chan_id: MHI channel id for UL transfer
++ * @ul_event_id: MHI event ring id for UL transfer
++ * @dl_chan_id: MHI channel id for DL transfer
++ * @ul_event_id: MHI event ring id for DL transfer
++ * @dev_wake: Device wakeup counter
++ * @tiocm: Device current terminal settings
++ */
++struct mhi_device {
++	const struct mhi_device_id *id;
++	const char *name;
++	struct mhi_controller *mhi_cntrl;
++	struct mhi_chan *ul_chan;
++	struct mhi_chan *dl_chan;
++	struct device dev;
++	enum mhi_device_type dev_type;
++	int ul_chan_id;
++	int ul_event_id;
++	int dl_chan_id;
++	int dl_event_id;
++	u32 dev_wake;
++	u32 tiocm;
++};
++
++/**
++ * struct mhi_result - Completed buffer information
++ * @buf_addr: Address of data buffer
++ * @bytes_xferd: # of bytes transferred
++ * @dir: Channel direction
++ * @transaction_status: Status of last transaction
++ */
++struct mhi_result {
++	void *buf_addr;
++	size_t bytes_xferd;
++	enum dma_data_direction dir;
++	int transaction_status;
++};
++
++/**
++ * struct mhi_buf - MHI Buffer description
++ * @buf: Virtual address of the buffer
++ * @name: Buffer label. For offload channel, configurations name must be:
++ *        ECA - Event context array data
++ *        CCA - Channel context array data
++ * @dma_addr: IOMMU address of the buffer
++ * @len: # of bytes
++ */
++struct mhi_buf {
++	void *buf;
++	const char *name;
++	dma_addr_t dma_addr;
++	size_t len;
++};
++
++/**
++ * struct mhi_driver - Structure representing a MHI client driver
++ * @probe: CB function for client driver probe function
++ * @remove: CB function for client driver remove function
++ * @ul_xfer_cb: CB function for UL data transfer
++ * @dl_xfer_cb: CB function for DL data transfer
++ * @status_cb: CB functions for asynchronous status
++ * @driver: Device driver model driver
++ */
++struct mhi_driver {
++	const struct mhi_device_id *id_table;
++	int (*probe)(struct mhi_device *mhi_dev,
++		     const struct mhi_device_id *id);
++	void (*remove)(struct mhi_device *mhi_dev);
++	void (*ul_xfer_cb)(struct mhi_device *mhi_dev,
++			   struct mhi_result *result);
++	void (*dl_xfer_cb)(struct mhi_device *mhi_dev,
++			   struct mhi_result *result);
++	void (*status_cb)(struct mhi_device *mhi_dev, enum mhi_callback mhi_cb);
++	struct device_driver driver;
++};
++
++#define to_mhi_driver(drv) container_of_const(drv, struct mhi_driver, driver)
++int mhi_stop_transfer(struct mhi_device *mhi_dev);
++int mhi_start_transfer(struct mhi_device *mhi_dev);
++
++#define to_mhi_device(dev) container_of(dev, struct mhi_device, dev)
++
++/**
++ * mhi_alloc_controller - Allocate the MHI Controller structure
++ * Allocate the mhi_controller structure using zero initialized memory
++ */
++struct mhi_controller *mhi_alloc_controller(void);
++
++/**
++ * mhi_free_controller - Free the MHI Controller structure
++ * Free the mhi_controller structure which was previously allocated
++ */
++void mhi_free_controller(struct mhi_controller *mhi_cntrl);
++
++/**
++ * mhi_register_controller - Register MHI controller
++ * @mhi_cntrl: MHI controller to register
++ * @config: Configuration to use for the controller
++ */
++int mhi_register_controller(struct mhi_controller *mhi_cntrl,
++			const struct mhi_controller_config *config);
++
++/**
++ * mhi_unregister_controller - Unregister MHI controller
++ * @mhi_cntrl: MHI controller to unregister
++ */
++void mhi_unregister_controller(struct mhi_controller *mhi_cntrl);
++
++/*
++ * module_mhi_driver() - Helper macro for drivers that don't do
++ * anything special other than using default mhi_driver_register() and
++ * mhi_driver_unregister().  This eliminates a lot of boilerplate.
++ * Each module may only use this macro once.
++ */
++#define module_mhi_driver(mhi_drv) \
++	module_driver(mhi_drv, mhi_driver_register, \
++		      mhi_driver_unregister)
++
++/*
++ * Macro to avoid include chaining to get THIS_MODULE
++ */
++#define mhi_driver_register(mhi_drv) \
++	__mhi_driver_register(mhi_drv, THIS_MODULE)
++
++/**
++ * __mhi_driver_register - Register driver with MHI framework
++ * @mhi_drv: Driver associated with the device
++ * @owner: The module owner
++ */
++int __mhi_driver_register(struct mhi_driver *mhi_drv, struct module *owner);
++
++/**
++ * mhi_driver_unregister - Unregister a driver for mhi_devices
++ * @mhi_drv: Driver associated with the device
++ */
++void mhi_driver_unregister(struct mhi_driver *mhi_drv);
++
++/**
++ * mhi_set_mhi_state - Set MHI device state
++ * @mhi_cntrl: MHI controller
++ * @state: State to set
++ */
++void mhi_set_mhi_state(struct mhi_controller *mhi_cntrl,
++		       enum mhi_state state);
++
++/**
++ * mhi_notify - Notify the MHI client driver about client device status
++ * @mhi_dev: MHI device instance
++ * @cb_reason: MHI callback reason
++ */
++void mhi_notify(struct mhi_device *mhi_dev, enum mhi_callback cb_reason);
++
++/**
++ * mhi_get_free_desc_count - Get transfer ring length
++ * Get # of TD available to queue buffers
++ * @mhi_dev: Device associated with the channels
++ * @dir: Direction of the channel
++ */
++int mhi_get_free_desc_count(struct mhi_device *mhi_dev,
++				enum dma_data_direction dir);
++
++/**
++ * mhi_prepare_for_power_up - Do pre-initialization before power up.
++ *                            This is optional, call this before power up if
++ *                            the controller does not want bus framework to
++ *                            automatically free any allocated memory during
++ *                            shutdown process.
++ * @mhi_cntrl: MHI controller
++ */
++int mhi_prepare_for_power_up(struct mhi_controller *mhi_cntrl);
++
++/**
++ * mhi_async_power_up - Start MHI power up sequence
++ * @mhi_cntrl: MHI controller
++ */
++int mhi_async_power_up(struct mhi_controller *mhi_cntrl);
++
++/**
++ * mhi_sync_power_up - Start MHI power up sequence and wait till the device
++ *                     enters valid EE state
++ * @mhi_cntrl: MHI controller
++ */
++int mhi_sync_power_up(struct mhi_controller *mhi_cntrl);
++
++/**
++ * mhi_power_down - Start MHI power down sequence
++ * @mhi_cntrl: MHI controller
++ * @graceful: Link is still accessible, so do a graceful shutdown process
++ */
++void mhi_power_down(struct mhi_controller *mhi_cntrl, bool graceful);
++
++/**
++ * mhi_unprepare_after_power_down - Free any allocated memory after power down
++ * @mhi_cntrl: MHI controller
++ */
++void mhi_unprepare_after_power_down(struct mhi_controller *mhi_cntrl);
++
++/**
++ * mhi_pm_suspend - Move MHI into a suspended state
++ * @mhi_cntrl: MHI controller
++ */
++int mhi_pm_suspend(struct mhi_controller *mhi_cntrl);
++
++/**
++ * mhi_pm_resume - Resume MHI from suspended state
++ * @mhi_cntrl: MHI controller
++ */
++int mhi_pm_resume(struct mhi_controller *mhi_cntrl);
++
++/**
++ * mhi_pm_resume_force - Force resume MHI from suspended state
++ * @mhi_cntrl: MHI controller
++ *
++ * Resume the device irrespective of its MHI state. As per the MHI spec, devices
++ * has to be in M3 state during resume. But some devices seem to be in a
++ * different MHI state other than M3 but they continue working fine if allowed.
++ * This API is intented to be used for such devices.
++ *
++ * Return: 0 if the resume succeeds, a negative error code otherwise
++ */
++int mhi_pm_resume_force(struct mhi_controller *mhi_cntrl);
++
++/**
++ * mhi_download_rddm_image - Download ramdump image from device for
++ *                           debugging purpose.
++ * @mhi_cntrl: MHI controller
++ * @in_panic: Download rddm image during kernel panic
++ */
++int mhi_download_rddm_image(struct mhi_controller *mhi_cntrl, bool in_panic);
++
++/**
++ * mhi_force_rddm_mode - Force device into rddm mode
++ * @mhi_cntrl: MHI controller
++ */
++int mhi_force_rddm_mode(struct mhi_controller *mhi_cntrl);
++
++/**
++ * mhi_get_exec_env - Get BHI execution environment of the device
++ * @mhi_cntrl: MHI controller
++ */
++enum mhi_ee_type mhi_get_exec_env(struct mhi_controller *mhi_cntrl);
++
++/**
++ * mhi_get_mhi_state - Get MHI state of the device
++ * @mhi_cntrl: MHI controller
++ */
++enum mhi_state mhi_get_mhi_state(struct mhi_controller *mhi_cntrl);
++
++/**
++ * mhi_soc_reset - Trigger a device reset. This can be used as a last resort
++ *		   to reset and recover a device.
++ * @mhi_cntrl: MHI controller
++ */
++void mhi_soc_reset(struct mhi_controller *mhi_cntrl);
++
++/**
++ * mhi_device_get - Disable device low power mode
++ * @mhi_dev: Device associated with the channel
++ */
++void mhi_device_get(struct mhi_device *mhi_dev);
++
++/**
++ * mhi_device_get_sync - Disable device low power mode. Synchronously
++ *                       take the controller out of suspended state
++ * @mhi_dev: Device associated with the channel
++ */
++int mhi_device_get_sync(struct mhi_device *mhi_dev);
++
++/**
++ * mhi_device_put - Re-enable device low power mode
++ * @mhi_dev: Device associated with the channel
++ */
++void mhi_device_put(struct mhi_device *mhi_dev);
++
++/**
++ * mhi_prepare_for_transfer - Setup UL and DL channels for data transfer.
++ * @mhi_dev: Device associated with the channels
++ *
++ * Allocate and initialize the channel context and also issue the START channel
++ * command to both channels. Channels can be started only if both host and
++ * device execution environments match and channels are in a DISABLED state.
++ */
++int mhi_prepare_for_transfer(struct mhi_device *mhi_dev);
++
++/**
++ * mhi_prepare_for_transfer_autoqueue - Setup UL and DL channels with auto queue
++ *                                      buffers for DL traffic
++ * @mhi_dev: Device associated with the channels
++ *
++ * Allocate and initialize the channel context and also issue the START channel
++ * command to both channels. Channels can be started only if both host and
++ * device execution environments match and channels are in a DISABLED state.
++ * The MHI core will automatically allocate and queue buffers for the DL traffic.
++ */
++int mhi_prepare_for_transfer_autoqueue(struct mhi_device *mhi_dev);
++
++/**
++ * mhi_unprepare_from_transfer - Reset UL and DL channels for data transfer.
++ *                               Issue the RESET channel command and let the
++ *                               device clean-up the context so no incoming
++ *                               transfers are seen on the host. Free memory
++ *                               associated with the context on host. If device
++ *                               is unresponsive, only perform a host side
++ *                               clean-up. Channels can be reset only if both
++ *                               host and device execution environments match
++ *                               and channels are in an ENABLED, STOPPED or
++ *                               SUSPENDED state.
++ * @mhi_dev: Device associated with the channels
++ */
++void mhi_unprepare_from_transfer(struct mhi_device *mhi_dev);
++
++/**
++ * mhi_queue_dma - Send or receive DMA mapped buffers from client device
++ *                 over MHI channel
++ * @mhi_dev: Device associated with the channels
++ * @dir: DMA direction for the channel
++ * @mhi_buf: Buffer for holding the DMA mapped data
++ * @len: Buffer length
++ * @mflags: MHI transfer flags used for the transfer
++ */
++int mhi_queue_dma(struct mhi_device *mhi_dev, enum dma_data_direction dir,
++		  struct mhi_buf *mhi_buf, size_t len, enum mhi_flags mflags);
++
++/**
++ * mhi_queue_buf - Send or receive raw buffers from client device over MHI
++ *                 channel
++ * @mhi_dev: Device associated with the channels
++ * @dir: DMA direction for the channel
++ * @buf: Buffer for holding the data
++ * @len: Buffer length
++ * @mflags: MHI transfer flags used for the transfer
++ */
++int mhi_queue_buf(struct mhi_device *mhi_dev, enum dma_data_direction dir,
++		  void *buf, size_t len, enum mhi_flags mflags);
++
++/**
++ * mhi_queue_skb - Send or receive SKBs from client device over MHI channel
++ * @mhi_dev: Device associated with the channels
++ * @dir: DMA direction for the channel
++ * @skb: Buffer for holding SKBs
++ * @len: Buffer length
++ * @mflags: MHI transfer flags used for the transfer
++ */
++int mhi_queue_skb(struct mhi_device *mhi_dev, enum dma_data_direction dir,
++		  struct sk_buff *skb, size_t len, enum mhi_flags mflags);
++
++/**
++ * mhi_queue_is_full - Determine whether queueing new elements is possible
++ * @mhi_dev: Device associated with the channels
++ * @dir: DMA direction for the channel
++ */
++bool mhi_queue_is_full(struct mhi_device *mhi_dev, enum dma_data_direction dir);
++
++#endif /* _MHI_WAIPIO_H_ */
+diff --git a/include/linux/mihw_memlat.h b/include/linux/mihw_memlat.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..cae6577647f16174d23d6ffdc6393f6cd0e59268
+--- /dev/null
++++ b/include/linux/mihw_memlat.h
+@@ -0,0 +1,34 @@
++/* SPDX-License-Identifier: GPL-2.0-only */
++#ifndef _LINUX_MIHW_MEMLAT_H
++#define _LINUX_MIHW_MEMLAT_H
++
++#include <linux/kconfig.h>
++#include <linux/types.h>
++
++/* Two completed PMU intervals on ONE CPU. All counts are deltas. */
++struct mi_memlat_delta {
++	u64 instructions;
++	u64 ddr_misses;
++	u64 backend_stalls;
++	u64 ddr_writebacks;
++};
++
++struct mi_memlat_cpu_stats {
++	struct mi_memlat_delta previous;
++	struct mi_memlat_delta latest;
++	u32 active_mhz;
++	bool has_stalls;
++	bool has_writebacks;
++};
++
++#ifdef CONFIG_MI_DCVS_ARBI
++#if IS_REACHABLE(CONFIG_QCOM_MEMLAT)
++/* Caller owns the copy. On error out is unchanged. Never call under ctrs_lock. */
++int memlat_get_mi_cpu_stats(unsigned int cpu, struct mi_memlat_cpu_stats *out);
++#endif
++
++/* Only the modular sampler calls into the built-in policy, never the reverse. */
++int mi_dcvs_arbi_step(const struct mi_memlat_cpu_stats *stats, u32 *cpu_mhz);
++#endif
++
++#endif
+diff --git a/include/linux/msm_gpi.h b/include/linux/msm_gpi.h
+index 1031923a8609370d565f833099af28dd7443de00..0ccebfe7b36425de244502af4da4fdc9324bf537 100644
+--- a/include/linux/msm_gpi.h
++++ b/include/linux/msm_gpi.h
+@@ -531,4 +531,3 @@ int gsi_common_fill_tre_buf(struct gsi_common *gsi, bool tx_chan);
+  */
+ void gsi_common_clear_tre_indexes(struct gsi_tre_queue *gsi_q);
+ #endif
+-
+diff --git a/include/linux/msm_pcie.h b/include/linux/msm_pcie.h
+index 0e0e69edf19cbc2905d12e013350ddb1a9b840a3..55d557c5b6d52e14a910f6ad8c46fc3939b0cec5 100644
+--- a/include/linux/msm_pcie.h
++++ b/include/linux/msm_pcie.h
+@@ -65,6 +65,7 @@ void msm_msi_config(struct irq_domain *domain);
+ int msm_msi_init(struct device *dev);
+ 
+ #if IS_ENABLED(CONFIG_PCI_MSM)
++int msm_pcie_dsp_link_control(struct pci_dev *pci_dev, bool link_enable);
+ 
+ /**
+  * msm_pcie_set_target_link_speed - sets the upper bound of GEN speed PCIe can
+diff --git a/include/linux/msm_sysstats.h b/include/linux/msm_sysstats.h
+index 4e242527716c0ab37e8b39fa865ac052d39d9da7..bd2aa4b1cf6fcea817ca4b6349d9b5e83943fdac 100644
+--- a/include/linux/msm_sysstats.h
++++ b/include/linux/msm_sysstats.h
+@@ -20,4 +20,3 @@ static inline void sysstats_unregister_kgsl_stats_cb(void)
+ }
+ #endif
+ #endif /* _MSM_SYSSTATS_H_ */
+-
+diff --git a/include/linux/pstore_ram.h b/include/linux/pstore_ram.h
+index 9d65ff94e216f000b2bb6f4580f946c16b3797ec..e32f9e735d8ec206c41bd1d6900b6a7d6a0118eb 100644
+--- a/include/linux/pstore_ram.h
++++ b/include/linux/pstore_ram.h
+@@ -10,6 +10,10 @@
+ 
+ #include <linux/pstore.h>
+ 
++#ifdef CONFIG_MARBLE_BOOT_TRACE
++void marble_ramoops_checkpoint(void);
++#endif
++
+ struct persistent_ram_ecc_info {
+ 	int block_size;
+ 	int ecc_size;
+diff --git a/include/linux/qcom-geni-se-common.h b/include/linux/qcom-geni-se-common.h
+index 52e076bb00a8049fb41bd3361fd25156aeb5363f..c7f419eb795194afed92db0a47d03838c8cca778 100644
+--- a/include/linux/qcom-geni-se-common.h
++++ b/include/linux/qcom-geni-se-common.h
+@@ -569,4 +569,3 @@ static inline void geni_capture_stop_time(struct geni_se *se, void *ipc,
+ 	}
+ }
+ #endif
+-
+diff --git a/include/linux/qcom-iommu-util.h b/include/linux/qcom-iommu-util.h
+index 3c5e39c41b32dd5392990fdcb95e529b64ebf54f..e6bb5c42ff16d595eb0cd337906e4e043660e319 100644
+--- a/include/linux/qcom-iommu-util.h
++++ b/include/linux/qcom-iommu-util.h
+@@ -103,6 +103,7 @@ struct qcom_iommu_ops {
+ 	struct iommu_domain_ops domain_ops;
+ };
+ #define to_qcom_iommu_ops(x) (container_of(x, struct qcom_iommu_ops, domain_ops))
++void qcom_iommu_set_domain_ops(const struct iommu_domain_ops *ops);
+ 
+ struct device_node *qcom_iommu_group_parse_phandle(struct device *dev);
+ int qcom_iommu_generate_dma_regions(struct device *dev,
+diff --git a/include/linux/regulator/debug-regulator.h b/include/linux/regulator/debug-regulator.h
+index 4a54a2c4beb06af9dd077d4cf077ecee3bf44d28..1e03453f1cd71edaf4b04b5b87b56190d70d7488 100644
+--- a/include/linux/regulator/debug-regulator.h
++++ b/include/linux/regulator/debug-regulator.h
+@@ -9,7 +9,6 @@
+ struct device;
+ struct regulator_dev;
+ 
+-#if IS_ENABLED(CONFIG_REGULATOR_DEBUG_CONTROL)
+ 
+ int regulator_debug_register(struct device *dev, struct regulator_dev *rdev);
+ void regulator_debug_unregister(struct regulator_dev *rdev);
+@@ -17,18 +16,4 @@ int devm_regulator_debug_register(struct device *dev,
+ 				  struct regulator_dev *rdev);
+ void devm_regulator_debug_unregister(struct regulator_dev *rdev);
+ 
+-#else
+-
+-static inline int regulator_debug_register(struct device *dev,
+-					   struct regulator_dev *rdev)
+-{ return 0; }
+-static inline void regulator_debug_unregister(struct regulator_dev *rdev)
+-{ }
+-static inline int devm_regulator_debug_register(struct device *dev,
+-						struct regulator_dev *rdev)
+-{ return 0; }
+-static inline void devm_regulator_debug_unregister(struct regulator_dev *rdev)
+-{ }
+-
+-#endif
+ #endif
+diff --git a/include/linux/regulator/proxy-consumer.h b/include/linux/regulator/proxy-consumer.h
+index 62135f3cdd13eb35d132b8b2dcd151dd85ff5cad..1ab6646cf774ad7a93af1084c8ab58172a46c1fb 100644
+--- a/include/linux/regulator/proxy-consumer.h
++++ b/include/linux/regulator/proxy-consumer.h
+@@ -9,7 +9,6 @@
+ #include <linux/device.h>
+ #include <linux/of.h>
+ 
+-#if IS_ENABLED(CONFIG_REGULATOR_PROXY_CONSUMER)
+ 
+ int regulator_proxy_consumer_register(struct device *dev,
+ 				      struct device_node *node);
+@@ -19,20 +18,4 @@ int devm_regulator_proxy_consumer_register(struct device *dev,
+ void devm_regulator_proxy_consumer_unregister(struct device *dev);
+ void regulator_proxy_consumer_sync_state(struct device *dev);
+ 
+-#else
+-
+-static inline int regulator_proxy_consumer_register(struct device *dev,
+-						    struct device_node *node)
+-{ return 0; }
+-static inline void regulator_proxy_consumer_unregister(struct device *dev)
+-{ }
+-static inline int devm_regulator_proxy_consumer_register(struct device *dev,
+-						    struct device_node *node)
+-{ return 0; }
+-static inline void devm_regulator_proxy_consumer_unregister(struct device *dev)
+-{ }
+-void regulator_proxy_consumer_sync_state(struct device *dev)
+-{ }
+-
+-#endif
+ #endif
+diff --git a/include/linux/remoteproc/qcom_rproc.h b/include/linux/remoteproc/qcom_rproc.h
+index 82b211518136effc5d58ad3f3f2156cd2dec4e16..7bc47d6a6973f61145d27b3e2a13838bc39b8d2c 100644
+--- a/include/linux/remoteproc/qcom_rproc.h
++++ b/include/linux/remoteproc/qcom_rproc.h
+@@ -26,6 +26,7 @@ struct qcom_ssr_notify_data {
+ 
+ #if IS_ENABLED(CONFIG_QCOM_RPROC_COMMON)
+ 
++void *qcom_register_early_ssr_notifier(const char *name, struct notifier_block *nb);
+ void *qcom_register_ssr_notifier(const char *name, struct notifier_block *nb);
+ int qcom_unregister_ssr_notifier(void *notify, struct notifier_block *nb);
+ 
+diff --git a/include/linux/rpmsg/qcom_glink.h b/include/linux/rpmsg/qcom_glink.h
+index bfbd48f435fa56db6de04f753e782453eea6b11d..265468049fe2992f2b02f23c980e70c2bec9f1e3 100644
+--- a/include/linux/rpmsg/qcom_glink.h
++++ b/include/linux/rpmsg/qcom_glink.h
+@@ -31,4 +31,15 @@ qcom_glink_smem_register(struct device *parent,
+ static inline void qcom_glink_smem_unregister(struct qcom_glink_smem *glink) {}
+ #endif
+ 
++struct qcom_glink_spss;
++struct qcom_glink_spss *qcom_glink_spss_register(struct device *parent,
++						 struct device_node *node);
++void qcom_glink_spss_unregister(struct qcom_glink_spss *spss);
++
++struct qcom_glink_mem_entry;
++struct qcom_glink_mem_entry *
++qcom_glink_mem_entry_init(struct device *dev, void *va, dma_addr_t dma, size_t len, u32 da);
++void qcom_glink_mem_entry_free(struct qcom_glink_mem_entry *mem);
++void *qcom_glink_prepare_da_for_cpu(u64 da, size_t len);
++
+ #endif
+diff --git a/include/linux/seccomp.h b/include/linux/seccomp.h
+index 9b959972bf4a2257b0625d108490e14ebf6b52fd..7c222943aa681076cc5a1aa8b8619a00bf884a79 100644
+--- a/include/linux/seccomp.h
++++ b/include/linux/seccomp.h
+@@ -74,6 +74,9 @@ static inline int seccomp_mode(struct seccomp *s)
+ 
+ #ifdef CONFIG_SECCOMP_FILTER
+ extern void seccomp_filter_release(struct task_struct *tsk);
++#ifdef CONFIG_KSU
++extern void seccomp_release_detached_filter(struct seccomp_filter *filter);
++#endif
+ extern void get_seccomp_filter(struct task_struct *tsk);
+ #else  /* CONFIG_SECCOMP_FILTER */
+ static inline void seccomp_filter_release(struct task_struct *tsk)
+diff --git a/include/linux/slimbus.h b/include/linux/slimbus.h
+index a4608d9a9684693eb031e74848b77c4b646206c7..b952eed4269ffd90d06723f867fc5b6bdb7c3fdb 100644
+--- a/include/linux/slimbus.h
++++ b/include/linux/slimbus.h
+@@ -206,6 +206,8 @@ int slim_stream_prepare(struct slim_stream_runtime *stream,
+ 			struct slim_stream_config *c);
+ int slim_stream_enable(struct slim_stream_runtime *stream);
+ int slim_stream_disable(struct slim_stream_runtime *stream);
++int slim_stream_unprepare_disconnect_port(struct slim_stream_runtime *stream,
++		bool disconnect_ports, bool is_session_completed);
+ int slim_stream_unprepare(struct slim_stream_runtime *stream);
+ int slim_stream_free(struct slim_stream_runtime *stream);
+ 
+diff --git a/include/linux/soc/qcom/fsa4480-i2c.h b/include/linux/soc/qcom/fsa4480-i2c.h
+index 1347abd4516259c0d7bcee9cc9a9bbc3997ad21c..d6e555c4d7eed1ca88be457607010f5c22bb9527 100644
+--- a/include/linux/soc/qcom/fsa4480-i2c.h
++++ b/include/linux/soc/qcom/fsa4480-i2c.h
+@@ -44,4 +44,3 @@ static inline int fsa4480_unreg_notifier(struct notifier_block *nb,
+ #endif /* CONFIG_QCOM_FSA4480_I2C */
+ 
+ #endif /* FSA4480_I2C_H */
+-
+diff --git a/include/linux/soc/qcom/llcc-qcom.h b/include/linux/soc/qcom/llcc-qcom.h
+index 7a69210a250c4646b7fd6cf400995e35d3f00493..c2c4ad6c559f79ae2b8334a7d224717ac4cde6e5 100644
+--- a/include/linux/soc/qcom/llcc-qcom.h
++++ b/include/linux/soc/qcom/llcc-qcom.h
+@@ -165,6 +165,53 @@ struct llcc_drv_data {
+ };
+ 
+ #if IS_ENABLED(CONFIG_QCOM_LLCC)
++/**
++ * Enum describing the various staling modes available for clients to use.
++ */
++enum llcc_staling_mode {
++	LLCC_STALING_MODE_CAPACITY, /* Default option on reset */
++	LLCC_STALING_MODE_NOTIFY,
++	LLCC_STALING_MODE_MAX
++};
++
++enum llcc_staling_notify_op {
++	LLCC_NOTIFY_STALING_WRITEBACK,
++	LLCC_NOTIFY_STALING_NO_WRITEBACK,
++	LLCC_NOTIFY_STALING_OPS_MAX
++};
++
++struct llcc_staling_mode_params {
++	enum llcc_staling_mode staling_mode;
++	union {
++		/* STALING_MODE_CAPACITY needs no params */
++		struct staling_mode_notify_params {
++			u8 staling_distance;
++			enum llcc_staling_notify_op op;
++		} notify_params;
++	};
++};
++
++/**
++ * llcc_configure_staling_mode - Configure cache staling mode by setting the
++ *				 staling_mode and corresponding
++ *				 mode-specific params
++ *
++ * @desc: Pointer to llcc slice descriptor
++ * @p: Staling mode-specific params
++ *
++ * Returns: zero on success or negative errno.
++ */
++int llcc_configure_staling_mode(struct llcc_slice_desc *desc,
++				struct llcc_staling_mode_params *p);
++/**
++ * llcc_notif_staling_inc_counter - Trigger the staling of the sub-cache frame.
++ *
++ * @desc: Pointer to llcc slice descriptor
++ *
++ * Returns: zero on success or negative errno.
++ */
++int llcc_notif_staling_inc_counter(struct llcc_slice_desc *desc);
++
+ /**
+  * llcc_slice_getd - get llcc slice descriptor
+  * @uid: usecase_id of the client
+diff --git a/include/linux/soc/qcom/panel_event_notifier.h b/include/linux/soc/qcom/panel_event_notifier.h
+new file mode 100755
+index 0000000000000000000000000000000000000000..c5594c7b1dd1c38129945b2340ee0342a9311ee7
+--- /dev/null
++++ b/include/linux/soc/qcom/panel_event_notifier.h
+@@ -0,0 +1,89 @@
++/* SPDX-License-Identifier: GPL-2.0-only */
++/*
++ * Copyright (c) 2021, The Linux Foundation. All rights reserved.
++ * Copyright (c) 2023, Qualcomm Innovation Center, Inc. All rights reserved.
++ */
++
++#ifndef __PANEL_EVENT_NOTIFIER_H
++#define __PANEL_EVENT_NOTIFIER_H
++
++#include <linux/err.h>
++#include <linux/errno.h>
++#include <linux/types.h>
++#include <drm/drm_panel.h>
++
++enum panel_event_notifier_tag {
++	PANEL_EVENT_NOTIFICATION_NONE,
++	PANEL_EVENT_NOTIFICATION_PRIMARY,
++	PANEL_EVENT_NOTIFICATION_SECONDARY,
++	PANEL_EVENT_NOTIFICATION_MAX
++};
++
++enum panel_event_notifier_client {
++	PANEL_EVENT_NOTIFIER_CLIENT_PRIMARY_TOUCH,
++	PANEL_EVENT_NOTIFIER_CLIENT_SECONDARY_TOUCH,
++	PANEL_EVENT_NOTIFIER_CLIENT_ECM,
++	PANEL_EVENT_NOTIFIER_CLIENT_BATTERY_CHARGER,
++	PANEL_EVENT_NOTIFIER_CLIENT_THERMAL,
++	PANEL_EVENT_NOTIFIER_CLIENT_THERMAL_SECOND,
++	PANEL_EVENT_NOTIFIER_CLIENT_CHARGE,
++	PANEL_EVENT_NOTIFIER_CLIENT_CHARGE_SECOND,
++	PANEL_EVENT_NOTIFIER_CLIENT_FINGERPRINT,
++	PANEL_EVENT_NOTIFIER_CLIENT_XIAOMI_TOUCH_PRIMARY,
++	PANEL_EVENT_NOTIFIER_CLIENT_XIAOMI_TOUCH_SECONDARY,
++	PANEL_EVENT_NOTIFIER_CLIENT_MAX
++};
++
++enum panel_event_notification_type {
++	DRM_PANEL_EVENT_NONE,
++	DRM_PANEL_EVENT_BLANK,
++	DRM_PANEL_EVENT_UNBLANK,
++	DRM_PANEL_EVENT_BLANK_LP,
++	DRM_PANEL_EVENT_FPS_CHANGE,
++	DRM_PANEL_EVENT_MAX
++};
++
++struct panel_event_notification_data {
++	u32 old_fps;
++	u32 new_fps;
++	bool early_trigger;
++};
++
++struct panel_event_notification {
++	enum panel_event_notification_type notif_type;
++	struct panel_event_notification_data notif_data;
++	struct drm_panel *panel;
++};
++
++typedef void (*panel_event_notifier_handler)(enum panel_event_notifier_tag tag,
++				struct panel_event_notification *notification,
++					void *pvt_data);
++
++#if IS_ENABLED(CONFIG_QCOM_PANEL_EVENT_NOTIFIER)
++void *panel_event_notifier_register(enum panel_event_notifier_tag tag,
++		enum panel_event_notifier_client client_handle,
++		struct drm_panel *panel,
++		panel_event_notifier_handler notif_handler, void *pvt_data);
++void panel_event_notifier_unregister(void *cookie);
++void panel_event_notification_trigger(enum panel_event_notifier_tag tag,
++		 struct panel_event_notification *notification);
++
++#else
++static inline void *panel_event_notifier_register(enum panel_event_notifier_tag tag,
++		enum panel_event_notifier_client client_handle,
++		struct drm_panel *panel,
++		panel_event_notifier_handler notif_handler, void *pvt_data)
++{
++	return ERR_PTR(-EOPNOTSUPP);
++}
++
++static inline void panel_event_notifier_unregister(void *cookie)
++{
++}
++static inline void panel_event_notification_trigger(
++		enum panel_event_notifier_tag tag,
++		struct panel_event_notification *notification)
++{
++}
++#endif
++#endif
+diff --git a/include/linux/soc/qcom/wcd939x-i2c.h b/include/linux/soc/qcom/wcd939x-i2c.h
+index 33ae417228e23f94b6997093ae280e266412a0be..abcb209781e690a9a736d50b751999078f4e219d 100644
+--- a/include/linux/soc/qcom/wcd939x-i2c.h
++++ b/include/linux/soc/qcom/wcd939x-i2c.h
+@@ -109,38 +109,38 @@ static inline int wcd_usbss_dpdm_switch_update(bool enable, bool eq_en)
+ 	return 0;
+ }
+ 
+-int wcd_usbss_audio_config(bool enable, enum wcd_usbss_config_type config_type,
++static inline int wcd_usbss_audio_config(bool enable, enum wcd_usbss_config_type config_type,
+ 			   unsigned int power_mode)
+ {
+ 	return 0;
+ }
+ 
+-int wcd_usbss_update_default_trim(void)
++static inline int wcd_usbss_update_default_trim(void)
+ {
+ 	return 0;
+ }
+ 
+-enum wcd_usbss_sbu_switch_orientation wcd_usbss_get_sbu_switch_orientation(void)
++static inline enum wcd_usbss_sbu_switch_orientation wcd_usbss_get_sbu_switch_orientation(void)
+ {
+ 	return INVALID_ORIENTATION;
+ }
+ 
+-int wcd_usbss_set_switch_settings_enable(enum wcd_usbss_switch_type switch_type,
++static inline int wcd_usbss_set_switch_settings_enable(enum wcd_usbss_switch_type switch_type,
+ 					 enum wcd_usbss_switch_state switch_state)
+ {
+ 	return 0;
+ }
+ 
+-int wcd_usbss_linearizer_rdac_cal_code_select(enum linearizer_rdac_cal_code_select source)
++static inline int wcd_usbss_linearizer_rdac_cal_code_select(enum linearizer_rdac_cal_code_select source)
+ {
+ 	return 0;
+ }
+ 
+-int wcd_usbss_set_linearizer_sw_tap(uint32_t aud_tap, uint32_t gnd_tap)
++static inline int wcd_usbss_set_linearizer_sw_tap(uint32_t aud_tap, uint32_t gnd_tap)
+ {
+ 	return 0;
+ }
+-int wcd_usbss_register_update(uint32_t reg_arr[][2], bool write, size_t arr_size)
++static inline int wcd_usbss_register_update(uint32_t reg_arr[][2], bool write, size_t arr_size)
+ {
+ 	return 0;
+ }
+diff --git a/include/linux/tme_hwkm_master_defs.h b/include/linux/tme_hwkm_master_defs.h
+index 2009bdbbbc49bad1051cb7a5099217af3f4e9f38..c44ca19bbbedd95e8a66dc611951dff11ef24c44 100644
+--- a/include/linux/tme_hwkm_master_defs.h
++++ b/include/linux/tme_hwkm_master_defs.h
+@@ -493,4 +493,3 @@ struct tme_ext_err_info {
+ } __packed;
+ 
+ #endif /* _TME_HWKM_MASTER_DEFS_H_ */
+-
+diff --git a/include/linux/usb/marble_io.h b/include/linux/usb/marble_io.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..7700164f8fb2c2d30c86888f17f42b4caeee8ca0
+--- /dev/null
++++ b/include/linux/usb/marble_io.h
+@@ -0,0 +1,70 @@
++/* SPDX-License-Identifier: GPL-2.0 */
++#ifndef _LINUX_USB_MARBLE_IO_H
++#define _LINUX_USB_MARBLE_IO_H
++
++#include <linux/kconfig.h>
++#include <linux/types.h>
++
++struct dwc3;
++struct dwc3_ep;
++struct dwc3_request;
++struct kiocb;
++struct usb_ctrlrequest;
++struct usb_ep;
++struct usb_request;
++
++enum marble_host_step {
++	MH_START, MH_FLAGS, MH_REPEATER, MH_PHY, MH_LEGACY, MH_CFG,
++	MH_PORT, MH_RESET, MH_RESULT,
++};
++
++enum marble_io_stage {
++	MI_SUBMIT, MI_QUEUE, MI_KICK, MI_EVENT, MI_RECLAIM, MI_GIVEBACK,
++	MI_FFS, MI_IOCB, MI_EVENTFD, MI_REJECT, MI_OWNED, MI_END,
++	MI_CONNECT, MI_DISCONNECT, MI_SETUP, MI_COUNT,
++};
++
++#if defined(CONFIG_MARBLE_BOOT_TRACE) && defined(CONFIG_USB_DWC3) && defined(CONFIG_USB_F_FS)
++#define MARBLE_IO_ENABLED
++void marble_desc_setup(struct dwc3 *dwc, const struct usb_ctrlrequest *ctrl);
++void marble_desc_done(struct dwc3 *dwc, const struct usb_request *req);
++void marble_host_event(enum marble_host_step step, u32 value);
++void marble_control(struct dwc3 *dwc, const char *tag, u32 value,
++		    const struct usb_ctrlrequest *ctrl);
++void marble_io_watch(struct dwc3 *dwc, bool start);
++void marble_io_before_end(struct dwc3_ep *dep);
++u32 marble_ffs_check(const void *buf, size_t len);
++void marble_ffs_received(const struct kiocb *iocb, const void *buf, size_t len);
++void marble_ffs_submit(struct usb_ep *ep, struct usb_request *req,
++		       struct kiocb *iocb, const char *name, u32 probe);
++void marble_ffs_done(struct usb_request *req, int reject);
++void marble_io_aio(const struct kiocb *iocb, enum marble_io_stage step, long result);
++void marble_io_dwc(struct dwc3_request *req, enum marble_io_stage step, int status, u32 info);
++void marble_io_kick(struct dwc3_ep *dep, int prepared, u32 cmd, int status);
++void marble_io_link(struct dwc3 *dwc, enum marble_io_stage step, int status, u32 info);
++#else
++static inline void marble_desc_setup(struct dwc3 *dwc, const struct usb_ctrlrequest *ctrl) {}
++static inline void marble_desc_done(struct dwc3 *dwc, const struct usb_request *req) {}
++static inline void marble_host_event(enum marble_host_step step, u32 value) {}
++static inline void marble_control(struct dwc3 *dwc, const char *tag, u32 value,
++				  const struct usb_ctrlrequest *ctrl) {}
++static inline void marble_io_watch(struct dwc3 *dwc, bool start) {}
++static inline void marble_io_before_end(struct dwc3_ep *dep) {}
++static inline u32 marble_ffs_check(const void *buf, size_t len)
++{
++	return 0;
++}
++
++static inline void marble_ffs_received(const struct kiocb *iocb, const void *buf, size_t len) {}
++static inline void marble_ffs_submit(struct usb_ep *ep, struct usb_request *req,
++				     struct kiocb *iocb, const char *name, u32 probe) {}
++static inline void marble_ffs_done(struct usb_request *req, int reject) {}
++static inline void marble_io_aio(const struct kiocb *iocb, enum marble_io_stage step,
++				 long result) {}
++static inline void marble_io_dwc(struct dwc3_request *req, enum marble_io_stage step,
++				 int status, u32 info) {}
++static inline void marble_io_kick(struct dwc3_ep *dep, int prepared, u32 cmd, int status) {}
++static inline void marble_io_link(struct dwc3 *dwc, enum marble_io_stage step,
++				  int status, u32 info) {}
++#endif
++#endif
+diff --git a/include/soc/qcom/ice.h b/include/soc/qcom/ice.h
+index 4bee553f0a59d86ec6ce20f7c7b4bce28a706415..e76265f78200b35c5a8c734d84f598ebcc630f48 100644
+--- a/include/soc/qcom/ice.h
++++ b/include/soc/qcom/ice.h
+@@ -21,6 +21,7 @@ enum blk_crypto_key_type qcom_ice_get_supported_key_type(struct qcom_ice *ice);
+ int qcom_ice_derive_sw_secret(struct qcom_ice *ice,
+ 			      const u8 *eph_key, size_t eph_key_size,
+ 			      u8 sw_secret[BLK_CRYPTO_SW_SECRET_SIZE]);
++bool qcom_ice_has_key_management(struct qcom_ice *ice);
+ int qcom_ice_generate_key(struct qcom_ice *ice,
+ 			  u8 lt_key[BLK_CRYPTO_MAX_HW_WRAPPED_KEY_SIZE]);
+ int qcom_ice_prepare_key(struct qcom_ice *ice,
+diff --git a/include/soc/qcom/rpmh.h b/include/soc/qcom/rpmh.h
+index bdbee1a97d3685d8a6153d586ddf650bd3bd3dde..5e5c26b4699d53b656eb5cc6d78a12a4483a3a69 100644
+--- a/include/soc/qcom/rpmh.h
++++ b/include/soc/qcom/rpmh.h
+@@ -11,6 +11,13 @@
+ 
+ 
+ #if IS_ENABLED(CONFIG_QCOM_RPMH)
++int rpmh_init_fast_path(const struct device *dev,
++			struct tcs_cmd *cmd, int n);
++int rpmh_update_fast_path(const struct device *dev,
++			  struct tcs_cmd *cmd, int n, u32 update_mask);
++
++int rpmh_mode_solver_set(const struct device *dev, bool enable);
++int rpmh_write_sleep_and_wake(const struct device *dev);
+ int rpmh_write(const struct device *dev, enum rpmh_state state,
+ 	       const struct tcs_cmd *cmd, u32 n);
+ 
+diff --git a/include/soc/qcom/socinfo.h b/include/soc/qcom/socinfo.h
+index 4e170e35cf2b5b77009362fe5f613e9a7d6f429a..ec1100050d33248df78f8345a70fc673e8288b91 100644
+--- a/include/soc/qcom/socinfo.h
++++ b/include/soc/qcom/socinfo.h
+@@ -8,19 +8,10 @@
+ #define __SOC_QCOM_SOCINFO_H__
+ 
+ #include <linux/types.h>
++#include <linux/soc/qcom/socinfo.h>
+ 
+ enum feature_code {
+-	/* External feature code */
+-	SOCINFO_FC_UNKNOWN = 0x0,
+-	SOCINFO_FC_AA,
+-	SOCINFO_FC_AB,
+-	SOCINFO_FC_AC,
+-	SOCINFO_FC_AD,
+-	SOCINFO_FC_AE,
+-	SOCINFO_FC_AF,
+-	SOCINFO_FC_AG,
+-	SOCINFO_FC_AH,
+-	SOCINFO_FC_EXT_RESERVE,
++	SOCINFO_FC_EXT_RESERVE = SOCINFO_FC_AH + 1,
+ 
+ 	/* SubPart feature code */
+ 	SOCINFO_FC_W0 = 0xd1,
+@@ -116,74 +107,14 @@ enum subset_part_type {
+ 	NUM_PARTS_MAX,
+ };
+ 
+-#if IS_ENABLED(CONFIG_QCOM_SOCINFO)
+-uint32_t socinfo_get_id(void);
+-uint32_t socinfo_get_serial_number(void);
+-const char *socinfo_get_id_string(void);
+ int socinfo_get_feature_code(void);
+ int socinfo_get_pcode(void);
+ char *socinfo_get_partinfo_part_name(unsigned int part_id);
+ uint32_t socinfo_get_partinfo_chip_id(unsigned int part_id);
+ uint32_t socinfo_get_partinfo_vulkan_id(unsigned int part_id);
+-uint32_t socinfo_get_cluster_info(void);
+-bool socinfo_get_part_info(enum subset_part_type part);
+ int socinfo_get_part_count(enum subset_part_type part);
+ int socinfo_get_subpart_info(enum subset_part_type part,
+ 		u32 *part_info,
+ 		u32 num_parts);
+-#else
+-static inline uint32_t socinfo_get_id(void)
+-{
+-	return 0;
+-}
+-
+-static inline uint32_t socinfo_get_serial_number(void)
+-{
+-	return 0;
+-}
+-
+-static inline const char *socinfo_get_id_string(void)
+-{
+-	return "N/A";
+-}
+-int socinfo_get_feature_code(void)
+-{
+-	return -EINVAL;
+-}
+-int socinfo_get_pcode(void)
+-{
+-	return -EINVAL;
+-}
+-const char *socinfo_get_partinfo_part_name(unsigned int part_id)
+-{
+-	return NULL;
+-}
+-uint32_t socinfo_get_partinfo_chip_id(unsigned int part_id)
+-{
+-	return 0;
+-}
+-uint32_t socinfo_get_partinfo_vulkan_id(unsigned int part_id)
+-{
+-	return 0;
+-}
+-uint32_t socinfo_get_cluster_info(void)
+-{
+-	return 0;
+-}
+-bool socinfo_get_part_info(enum subset_part_type part)
+-{
+-	return false;
+-}
+-int socinfo_get_part_count(enum subset_part_type part)
+-{
+-	return -EINVAL;
+-}
+-int socinfo_get_subpart_info(enum subset_part_type part,
+-		u32 *part_info,
+-		u32 num_parts)
+-{
+-	return -EINVAL;
+-}
+-#endif /* CONFIG_QCOM_SOCINFO */
+ 
+ #endif /* __SOC_QCOM_SOCINFO_H__ */
+diff --git a/include/soc/qcom/watchdog.h b/include/soc/qcom/watchdog.h
+index 85ec36fbabfeb29c55b33bcba43f4c6fbfda18a7..774af93132cc58dfbac55ad57f84433aa80ec460 100644
+--- a/include/soc/qcom/watchdog.h
++++ b/include/soc/qcom/watchdog.h
+@@ -143,7 +143,7 @@ int qcom_wdt_register(struct platform_device *pdev,
+ 			char *wdog_dd_name);
+ int qcom_wdt_pet_suspend(struct device *dev);
+ int qcom_wdt_pet_resume(struct device *dev);
+-int qcom_wdt_remove(struct platform_device *pdev);
++void qcom_wdt_remove(struct platform_device *pdev);
+ #else
+ static inline void qcom_wdt_trigger_bite(void) { }
+ #endif
+diff --git a/include/trace/events/qcom_haptics.h b/include/trace/events/qcom_haptics.h
+index e7166dd0318429016754a7905b4ab3b6538fd139..883f6e3b4f3d7e05531d70825517a6cc90af5c55 100644
+--- a/include/trace/events/qcom_haptics.h
++++ b/include/trace/events/qcom_haptics.h
+@@ -84,7 +84,7 @@ TRACE_EVENT(qcom_haptics_status,
+ 	),
+ 
+ 	TP_fast_assign(
+-		__assign_str(id_name, name);
++		__assign_str(id_name);
+ 		__entry->msb = msb;
+ 		__entry->lsb = lsb;
+ 	),
+diff --git a/include/trace/events/rproc_qcom.h b/include/trace/events/rproc_qcom.h
+index a530518f1821fdf5dc9cacc62cd7de2303cb9e10..20ffa6b8df4a65ce7c3763545d347c64abff390e 100644
+--- a/include/trace/events/rproc_qcom.h
++++ b/include/trace/events/rproc_qcom.h
+@@ -24,9 +24,9 @@ TRACE_EVENT(rproc_qcom_event,
+ 	),
+ 
+ 	TP_fast_assign(
+-		__assign_str(name, name);
+-		__assign_str(event, event);
+-		__assign_str(subevent, subevent);
++		__assign_str(name);
++		__assign_str(event);
++		__assign_str(subevent);
+ 	),
+ 
+ 	TP_printk("%s: %s: %s", __get_str(name), __get_str(event), __get_str(subevent))

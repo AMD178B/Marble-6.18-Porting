@@ -1,0 +1,362 @@
+diff --git a/qcom/opensource/eva-kernel-v1/msm/eva/cvp.c b/qcom/opensource/eva-kernel-v1/msm/eva/cvp.c
+index 6681174c36f50ef25f8f27b06c65e7504bf0766c..d80ff474e2bd4829f9d0154866b2775fca0ba644 100644
+--- a/qcom/opensource/eva-kernel-v1/msm/eva/cvp.c
++++ b/qcom/opensource/eva-kernel-v1/msm/eva/cvp.c
+@@ -523,20 +523,19 @@ static int msm_cvp_probe(struct platform_device *pdev)
+ 	return -EINVAL;
+ }
+ 
+-static int msm_cvp_remove(struct platform_device *pdev)
++static void msm_cvp_remove(struct platform_device *pdev)
+ {
+-	int rc = 0;
+ 	struct msm_cvp_core *core;
+ 
+ 	if (!pdev) {
+ 		dprintk(CVP_ERR, "%s invalid input %pK", __func__, pdev);
+-		return -EINVAL;
++		return;
+ 	}
+ 
+ 	core = dev_get_drvdata(&pdev->dev);
+ 	if (!core) {
+ 		dprintk(CVP_ERR, "%s invalid core", __func__);
+-		return -EINVAL;
++		return;
+ 	}
+ 
+ 	cvp_hfi_deinitialize(core->hfi_type, core->device);
+@@ -546,7 +545,6 @@ static int msm_cvp_remove(struct platform_device *pdev)
+ 	mutex_destroy(&core->lock);
+ 	mutex_destroy(&core->clk_lock);
+ 	kfree(core);
+-	return rc;
+ }
+ 
+ static int msm_cvp_pm_suspend(struct device *dev)
+@@ -652,5 +650,6 @@ module_init(msm_cvp_init);
+ module_exit(msm_cvp_exit);
+ 
+ MODULE_SOFTDEP("pre: msm-mmrm");
+-MODULE_IMPORT_NS(DMA_BUF);
++MODULE_IMPORT_NS("DMA_BUF");
++MODULE_DESCRIPTION("Qualcomm embedded vision accelerator");
+ MODULE_LICENSE("GPL v2");
+diff --git a/qcom/opensource/eva-kernel-v1/msm/eva/cvp_dump.c b/qcom/opensource/eva-kernel-v1/msm/eva/cvp_dump.c
+index 09ddc8cec7ccea78b9dbeb790e4ffd6484d1b6bf..fe19cf663e1d48ca0f2fd83ffca8fa2e6ec4f53c 100644
+--- a/qcom/opensource/eva-kernel-v1/msm/eva/cvp_dump.c
++++ b/qcom/opensource/eva-kernel-v1/msm/eva/cvp_dump.c
+@@ -96,7 +96,7 @@ int md_eva_static_dump_register(const char *name, u64 virt, u64 phys, u64 size)
+ 	if (msm_minidump_enabled()) {
+ 		dprintk(CVP_INFO, "Minidump is enabled!\n");
+ 
+-		strlcpy(temp_node->md_entry.name, name, sizeof(temp_node->md_entry.name));
++		strscpy(temp_node->md_entry.name, name, sizeof(temp_node->md_entry.name));
+ 		temp_node->md_entry.virt_addr = (uintptr_t)virt;
+ 		temp_node->md_entry.phys_addr = phys;
+ 		temp_node->md_entry.size = size;
+@@ -206,7 +206,7 @@ void add_va_node_to_list(enum cvp_dump_type type, void *buff_va, u32 buff_size,
+ 
+ 	temp_node->va_md_buff = buff_va;
+ 	temp_node->va_md_buff_size = buff_size;
+-	strlcpy(temp_node->region_name, region_name,
++	strscpy(temp_node->region_name, region_name,
+ 		sizeof(temp_node->region_name));
+ 	temp_node->copy = copy;
+ 
+@@ -303,7 +303,7 @@ static int eva_hfiq_list_notif_handler(struct notifier_block *this,
+ 			}
+ 		}
+ 		entry.size = cursor->va_md_buff_size;
+-		strlcpy(entry.owner, cursor->region_name, sizeof(entry.owner));
++		strscpy(entry.owner, cursor->region_name, sizeof(entry.owner));
+ 		entry.cb = NULL;
+ 
+ 		if (msm_cvp_minidump_enable) {
+@@ -344,7 +344,7 @@ static int eva_struct_list_notif_handler(struct notifier_block *this,
+ 			}
+ 		}
+ 		entry.size = cursor->va_md_buff_size;
+-		strlcpy(entry.owner, cursor->region_name, sizeof(entry.owner));
++		strscpy(entry.owner, cursor->region_name, sizeof(entry.owner));
+ 		entry.cb = NULL;
+ 
+ 		if (msm_cvp_minidump_enable) {
+diff --git a/qcom/opensource/eva-kernel-v1/msm/eva/cvp_hfi.c b/qcom/opensource/eva-kernel-v1/msm/eva/cvp_hfi.c
+index 5766a0203b0d37de954b131a086e5139b5514729..e6957218bfb4d291670b70a12aa2f0f31073ecee 100644
+--- a/qcom/opensource/eva-kernel-v1/msm/eva/cvp_hfi.c
++++ b/qcom/opensource/eva-kernel-v1/msm/eva/cvp_hfi.c
+@@ -1622,7 +1622,7 @@ static int __interface_queues_init(struct iris_hfi_device *dev)
+ 			dev->iface_q_table.align_virtual_addr;
+ 	q_tbl_hdr->qtbl_version = 0;
+ 	q_tbl_hdr->device_addr = (void *)dev;
+-	strlcpy(q_tbl_hdr->name, "msm_cvp", sizeof(q_tbl_hdr->name));
++	strscpy(q_tbl_hdr->name, "msm_cvp", sizeof(q_tbl_hdr->name));
+ 	q_tbl_hdr->qtbl_size = CVP_IFACEQ_TABLE_SIZE;
+ 	q_tbl_hdr->qtbl_qhdr0_offset =
+ 				sizeof(struct cvp_hfi_queue_table_header);
+@@ -4649,7 +4649,7 @@ static int __initialize_packetization(struct iris_hfi_device *device)
+ 	return rc;
+ }
+ 
+-void __init_cvp_ops(struct iris_hfi_device *device)
++static void __init_cvp_ops(struct iris_hfi_device *device)
+ {
+ 	device->vpu_ops = &iris2_ops;
+ }
+diff --git a/qcom/opensource/eva-kernel-v1/msm/eva/hfi_packetization.c b/qcom/opensource/eva-kernel-v1/msm/eva/hfi_packetization.c
+index fce5ce21a1919b93989f659cad5176d6dab38037..3c41223ab236ece256a5ede964879140210570d8 100644
+--- a/qcom/opensource/eva-kernel-v1/msm/eva/hfi_packetization.c
++++ b/qcom/opensource/eva-kernel-v1/msm/eva/hfi_packetization.c
+@@ -15,7 +15,7 @@
+  * sensible index.
+  */
+ 
+-int cvp_create_pkt_cmd_sys_init(struct cvp_hfi_cmd_sys_init_packet *pkt,
++static int cvp_create_pkt_cmd_sys_init(struct cvp_hfi_cmd_sys_init_packet *pkt,
+ 			   u32 arch_type)
+ {
+ 	int rc = 0;
+@@ -29,7 +29,7 @@ int cvp_create_pkt_cmd_sys_init(struct cvp_hfi_cmd_sys_init_packet *pkt,
+ 	return rc;
+ }
+ 
+-int cvp_create_pkt_cmd_sys_pc_prep(struct cvp_hfi_cmd_sys_pc_prep_packet *pkt)
++static int cvp_create_pkt_cmd_sys_pc_prep(struct cvp_hfi_cmd_sys_pc_prep_packet *pkt)
+ {
+ 	int rc = 0;
+ 
+@@ -41,7 +41,7 @@ int cvp_create_pkt_cmd_sys_pc_prep(struct cvp_hfi_cmd_sys_pc_prep_packet *pkt)
+ 	return rc;
+ }
+ 
+-int cvp_create_pkt_cmd_sys_debug_config(
++static int cvp_create_pkt_cmd_sys_debug_config(
+ 	struct cvp_hfi_cmd_sys_set_property_packet *pkt,
+ 	u32 mode)
+ {
+@@ -64,7 +64,7 @@ int cvp_create_pkt_cmd_sys_debug_config(
+ 	return 0;
+ }
+ 
+-int cvp_create_pkt_cmd_sys_coverage_config(
++static int cvp_create_pkt_cmd_sys_coverage_config(
+ 	struct cvp_hfi_cmd_sys_set_property_packet *pkt,
+ 	u32 mode)
+ {
+@@ -86,7 +86,7 @@ int cvp_create_pkt_cmd_sys_coverage_config(
+ 	return 0;
+ }
+ 
+-int cvp_create_pkt_cmd_sys_set_idle_indicator(
++static int cvp_create_pkt_cmd_sys_set_idle_indicator(
+ 	struct cvp_hfi_cmd_sys_set_property_packet *pkt,
+ 	u32 mode)
+ {
+@@ -108,7 +108,7 @@ int cvp_create_pkt_cmd_sys_set_idle_indicator(
+ 	return 0;
+ }
+ 
+-int cvp_create_pkt_cmd_sys_set_resource(
++static int cvp_create_pkt_cmd_sys_set_resource(
+ 		struct cvp_hfi_cmd_sys_set_resource_packet *pkt,
+ 		struct cvp_resource_hdr *res_hdr,
+ 		void *res_value)
+@@ -166,7 +166,7 @@ int cvp_create_pkt_cmd_sys_set_resource(
+ 	return rc;
+ }
+ 
+-int cvp_create_pkt_cmd_sys_release_resource(
++static int cvp_create_pkt_cmd_sys_release_resource(
+ 		struct cvp_hfi_cmd_sys_release_resource_packet *pkt,
+ 		struct cvp_resource_hdr *res_hdr)
+ {
+@@ -266,7 +266,7 @@ static int create_pkt_cmd_sys_ubwc_config(
+ 	return rc;
+ }
+ 
+-int cvp_create_pkt_cmd_session_cmd(struct cvp_hal_session_cmd_pkt *pkt,
++static int cvp_create_pkt_cmd_session_cmd(struct cvp_hal_session_cmd_pkt *pkt,
+ 			int pkt_type, struct cvp_hal_session *session)
+ {
+ 	int rc = 0;
+@@ -281,7 +281,7 @@ int cvp_create_pkt_cmd_session_cmd(struct cvp_hal_session_cmd_pkt *pkt,
+ 	return rc;
+ }
+ 
+-int cvp_create_pkt_cmd_sys_power_control(
++static int cvp_create_pkt_cmd_sys_power_control(
+ 	struct cvp_hfi_cmd_sys_set_property_packet *pkt, u32 enable)
+ {
+ 	struct cvp_hfi_enable *hfi;
+@@ -301,7 +301,7 @@ int cvp_create_pkt_cmd_sys_power_control(
+ 	return 0;
+ }
+ 
+-int cvp_create_pkt_cmd_session_set_buffers(
++static int cvp_create_pkt_cmd_session_set_buffers(
+ 		void *cmd,
+ 		struct cvp_hal_session *session,
+ 		u32 iova,
+@@ -323,7 +323,7 @@ int cvp_create_pkt_cmd_session_set_buffers(
+ 	return rc;
+ }
+ 
+-int cvp_create_pkt_cmd_session_release_buffers(
++static int cvp_create_pkt_cmd_session_release_buffers(
+ 		void *cmd,
+ 		struct cvp_hal_session *session)
+ {
+@@ -343,7 +343,7 @@ int cvp_create_pkt_cmd_session_release_buffers(
+ 	return 0;
+ }
+ 
+-int cvp_create_pkt_cmd_session_send(
++static int cvp_create_pkt_cmd_session_send(
+ 		struct eva_kmd_hfi_packet *out_pkt,
+ 		struct cvp_hal_session *session,
+ 		struct eva_kmd_hfi_packet *in_pkt)
+@@ -402,7 +402,7 @@ static int get_hfi_ssr_type(enum hal_ssr_trigger_type type)
+ 	return rc;
+ }
+ 
+-int cvp_create_pkt_ssr_cmd(enum hal_ssr_trigger_type type,
++static int cvp_create_pkt_ssr_cmd(enum hal_ssr_trigger_type type,
+ 		struct cvp_hfi_cmd_sys_test_ssr_packet *pkt)
+ {
+ 	if (!pkt) {
+@@ -415,7 +415,7 @@ int cvp_create_pkt_ssr_cmd(enum hal_ssr_trigger_type type,
+ 	return 0;
+ }
+ 
+-int cvp_create_pkt_cmd_sys_image_version(
++static int cvp_create_pkt_cmd_sys_image_version(
+ 		struct cvp_hfi_cmd_sys_get_property_packet *pkt)
+ {
+ 	if (!pkt) {
+diff --git a/qcom/opensource/eva-kernel-v1/msm/eva/msm_cvp_buf.c b/qcom/opensource/eva-kernel-v1/msm/eva/msm_cvp_buf.c
+index 11faaa14e2667cada42b433109384a1ff374a191..0582f85703851a033473fd3212b3d4b3412ef4a4 100644
+--- a/qcom/opensource/eva-kernel-v1/msm/eva/msm_cvp_buf.c
++++ b/qcom/opensource/eva-kernel-v1/msm/eva/msm_cvp_buf.c
+@@ -190,34 +190,19 @@ static bool __is_buf_valid(struct msm_cvp_inst *inst,
+ 	return true;
+ }
+ 
+-static struct file *msm_cvp_fget(unsigned int fd, struct task_struct *task,
+-			fmode_t mask, unsigned int refs)
++static struct file *msm_cvp_fget(unsigned int fd, struct task_struct *task)
+ {
+-	struct files_struct *files = task->files;
++	unsigned int found = fd;
+ 	struct file *file;
+ 
+-	if (!files)
+-		return NULL;
+-
+ 	rcu_read_lock();
+-loop:
+-#if (LINUX_VERSION_CODE < KERNEL_VERSION(5, 13, 0))
+-	file = fcheck_files(files, fd);
+-#else
+-	file = files_lookup_fd_rcu(files, fd);
+-#endif
+-	if (file) {
+-		/* File object ref couldn't be taken.
+-		 * dup2() atomicity guarantee is the reason
+-		 * we loop to catch the new file (or NULL pointer)
+-		 */
+-		if (file->f_mode & mask)
+-			file = NULL;
+-		else if (!get_file_rcu(file))
+-			goto loop;
+-	}
++	file = fget_task_next(task, &found);
+ 	rcu_read_unlock();
+-
++	/* Iteration can find the next descriptor if fd was concurrently closed. */
++	if (file && (found != fd || (file->f_mode & FMODE_PATH))) {
++		fput(file);
++		return NULL;
++	}
+ 	return file;
+ }
+ 
+@@ -246,7 +231,7 @@ int msm_cvp_map_buf_dsp(struct msm_cvp_inst *inst, struct eva_kmd_buffer *buf)
+ 	if (!inst->task)
+ 		return -EINVAL;
+ 
+-	file = msm_cvp_fget(buf->fd, inst->task, FMODE_PATH, 1);
++	file = msm_cvp_fget(buf->fd, inst->task);
+ 	if (file == NULL) {
+ 		dprintk(CVP_WARN, "%s fail to get file from fd\n", __func__);
+ 		return -EINVAL;
+diff --git a/qcom/opensource/eva-kernel-v1/msm/eva/msm_cvp_clocks.c b/qcom/opensource/eva-kernel-v1/msm/eva/msm_cvp_clocks.c
+index b61fd359a58e39097e4f28773f7388515996a1e3..d6cb7ee2b55d37228ad4c2f447ebdec6313a796d 100644
+--- a/qcom/opensource/eva-kernel-v1/msm/eva/msm_cvp_clocks.c
++++ b/qcom/opensource/eva-kernel-v1/msm/eva/msm_cvp_clocks.c
+@@ -50,7 +50,7 @@ static int __mmrm_client_set_value_in_range(struct mmrm_client *client,
+ #endif
+ }
+ 
+-int msm_cvp_mmrm_notifier_cb(
++static int msm_cvp_mmrm_notifier_cb(
+ 	struct mmrm_client_notifier_data *notifier_data)
+ {
+ 	if (!notifier_data) {
+@@ -118,7 +118,7 @@ int msm_cvp_mmrm_register(struct iris_hfi_device *device)
+ 		if (cl->has_scaling) {	/* only clk source enabled in dtsi */
+ 			device->mmrm_desc.client_info.desc.clk=cl->clk;
+ 			device->mmrm_desc.client_info.desc.client_id=cl->clk_id;
+-			strlcpy(name, cl->name,
++			strscpy(name, cl->name,
+ 			sizeof(device->mmrm_desc.client_info.desc.name));
+ 		}
+ 	}
+diff --git a/qcom/opensource/eva-kernel-v1/msm/eva/msm_cvp_common.c b/qcom/opensource/eva-kernel-v1/msm/eva/msm_cvp_common.c
+index cd5ec5167682f008ae2fdafc411b941e744c5f4c..a1d3f2115e3110dfd7a3987fe787b9ca0a65c8ab 100644
+--- a/qcom/opensource/eva-kernel-v1/msm/eva/msm_cvp_common.c
++++ b/qcom/opensource/eva-kernel-v1/msm/eva/msm_cvp_common.c
+@@ -321,7 +321,7 @@ static void handle_sys_release_res_done(
+ 			SYS_MSG_INDEX(HAL_SYS_RELEASE_RESOURCE_DONE)]);
+ }
+ 
+-void change_cvp_inst_state(struct msm_cvp_inst *inst, enum instance_state state)
++static void change_cvp_inst_state(struct msm_cvp_inst *inst, enum instance_state state)
+ {
+ 	if (!inst) {
+ 		dprintk(CVP_ERR, "Invalid parameter %s\n", __func__);
+diff --git a/qcom/opensource/eva-kernel-v1/msm/eva/msm_cvp_dsp.c b/qcom/opensource/eva-kernel-v1/msm/eva/msm_cvp_dsp.c
+index e678c8fbd7c4f152ee0b3a2fdb4d3d8c14e63c35..ea6385bba1613693411f6c7f37c5c7dfc56ec885 100644
+--- a/qcom/opensource/eva-kernel-v1/msm/eva/msm_cvp_dsp.c
++++ b/qcom/opensource/eva-kernel-v1/msm/eva/msm_cvp_dsp.c
+@@ -724,7 +724,7 @@ void cvp_dsp_init_hfi_queue_hdr(struct iris_hfi_device *device)
+ 			device->dsp_iface_q_table.align_virtual_addr;
+ 	q_tbl_hdr->qtbl_version = 0;
+ 	q_tbl_hdr->device_addr = (void *)device;
+-	strlcpy(q_tbl_hdr->name, "msm_cvp", sizeof(q_tbl_hdr->name));
++	strscpy(q_tbl_hdr->name, "msm_cvp", sizeof(q_tbl_hdr->name));
+ 	q_tbl_hdr->qtbl_size = CVP_IFACEQ_TABLE_SIZE;
+ 	q_tbl_hdr->qtbl_qhdr0_offset =
+ 				sizeof(struct cvp_hfi_queue_table_header);
+diff --git a/qcom/opensource/eva-kernel-v1/msm/eva/msm_cvp_res_parse.c b/qcom/opensource/eva-kernel-v1/msm/eva/msm_cvp_res_parse.c
+index d226a11e1124162f88c2f217a45babff2ee453b9..1ee7685e804cc293cd5dcc6979ac3fa89ba0ffd3 100644
+--- a/qcom/opensource/eva-kernel-v1/msm/eva/msm_cvp_res_parse.c
++++ b/qcom/opensource/eva-kernel-v1/msm/eva/msm_cvp_res_parse.c
+@@ -578,7 +578,7 @@ static int msm_cvp_load_regulator_table(
+ 					"Failed to alloc memory for regulator name\n");
+ 			goto err_reg_name_alloc;
+ 		}
+-		strlcpy(rinfo->name, domains_property->name,
++		strscpy(rinfo->name, domains_property->name,
+ 			(supply - domains_property->name) + 1);
+ 
+ 		rinfo->has_hw_power_collapse = of_property_read_bool(
+@@ -963,7 +963,7 @@ remove_cb:
+ 	return rc;
+ }
+ 
+-int msm_cvp_smmu_fault_handler(struct iommu_domain *domain,
++static int msm_cvp_smmu_fault_handler(struct iommu_domain *domain,
+ 		struct device *dev, unsigned long iova, int flags, void *token)
+ {
+ 	struct msm_cvp_core *core = token;

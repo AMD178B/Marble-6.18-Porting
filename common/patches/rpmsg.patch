@@ -1,0 +1,469 @@
+diff --git a/drivers/rpmsg/Kconfig b/drivers/rpmsg/Kconfig
+index d3795860f5c080d36c8ea71691dfff90df7c889c..d28224b915e7eab373e0adda5bc105f050ac2a90 100644
+--- a/drivers/rpmsg/Kconfig
++++ b/drivers/rpmsg/Kconfig
+@@ -82,3 +82,24 @@ config RPMSG_VIRTIO
+ 	select VIRTIO
+ 
+ endmenu
++
++config QCOM_GLINK_PKT
++	tristate "Enable device interface for GLINK packet channels"
++	depends on RPMSG_QCOM_GLINK_SMEM || RPMSG_QCOM_GLINK_SLATECOM
++	help
++	  G-link packet driver provides the interface for the userspace
++	  clients to communicate over G-Link via device nodes.
++	  This enable the userspace clients to read and write to
++	  some glink packets channel.
++
++config RPMSG_QCOM_GLINK_SPSS
++	tristate "QTI SPSS Glink driver"
++	select RPMSG_QCOM_GLINK_NATIVE
++	depends on MAILBOX
++	depends on QCOM_SMEM
++	help
++	  Say y here to enable support for the GLINK SPSS communication driver,
++	  which provides support for using the GLINK communication protocol
++	  over SMEM. This protocol maps the smem and then shares the mapped
++	  region with the remote proc by writing the smem descriptor location
++	  and size into shared registers.
+diff --git a/drivers/rpmsg/Makefile b/drivers/rpmsg/Makefile
+index 1e02b58ff61fe12a0ab92d45355b47704b9fda41..497c156d362c7ef35646686c68577ddc93af531b 100644
+--- a/drivers/rpmsg/Makefile
++++ b/drivers/rpmsg/Makefile
+@@ -5,9 +5,13 @@ obj-$(CONFIG_RPMSG_CTRL)	+= rpmsg_ctrl.o
+ obj-$(CONFIG_RPMSG_NS)		+= rpmsg_ns.o
+ obj-$(CONFIG_RPMSG_MTK_SCP)	+= mtk_rpmsg.o
+ CFLAGS_qcom_glink_native.o	:= -I$(src)
+-qcom_glink-objs			:= qcom_glink_native.o qcom_glink_ssr.o
++qcom_glink-objs			:= qcom_glink_native.o qcom_glink_ssr.o qcom_glink_memshare.o
+ obj-$(CONFIG_RPMSG_QCOM_GLINK) += qcom_glink.o
+ obj-$(CONFIG_RPMSG_QCOM_GLINK_RPM) += qcom_glink_rpm.o
+ obj-$(CONFIG_RPMSG_QCOM_GLINK_SMEM) += qcom_glink_smem.o
+ obj-$(CONFIG_RPMSG_QCOM_SMD)	+= qcom_smd.o
+ obj-$(CONFIG_RPMSG_VIRTIO)	+= virtio_rpmsg_bus.o
++
++obj-$(CONFIG_QCOM_GLINK_PKT) += glink_pkt.o
++
++obj-$(CONFIG_RPMSG_QCOM_GLINK_SPSS) += qcom_glink_spss.o
+diff --git a/drivers/rpmsg/glink_pkt.c b/drivers/rpmsg/glink_pkt.c
+index 63b29a4b55aeb80ab1c81717860b04ac416289c5..d2a38e3a3badc7846c4c1a3fcfea1fe91ccdfc9d 100644
+--- a/drivers/rpmsg/glink_pkt.c
++++ b/drivers/rpmsg/glink_pkt.c
+@@ -1153,7 +1153,7 @@ static void glink_pkt_release_device(struct device *dev)
+ 		       gpdev->ch_name, current->comm,
+ 		       task_pid_nr(current), refcount_read(&gpdev->refcount));
+ 
+-	ida_simple_remove(&glink_pkt_minor_ida, MINOR(gpdev->dev.devt));
++	ida_free(&glink_pkt_minor_ida, MINOR(gpdev->dev.devt));
+ 	cdev_del(&gpdev->cdev);
+ 	kfree(gpdev);
+ }
+@@ -1202,7 +1202,7 @@ static int glink_pkt_create_device(struct device *parent,
+ 	if (!gpdev)
+ 		return -ENOMEM;
+ 
+-	minor = ida_simple_get(&glink_pkt_minor_ida, 0, num_glink_pkt_devs,
++	minor = ida_alloc_range(&glink_pkt_minor_ida, 0, num_glink_pkt_devs - 1,
+ 			     GFP_KERNEL);
+ 	if (minor < 0) {
+ 		kfree(gpdev);
+@@ -1214,7 +1214,7 @@ static int glink_pkt_create_device(struct device *parent,
+ 	ret = glink_pkt_parse_devicetree(np, gpdev);
+ 	if (ret < 0) {
+ 		GLINK_PKT_ERR("failed to parse dt ret:%d\n", ret);
+-		ida_simple_remove(&glink_pkt_minor_ida, MINOR(dev->devt));
++		ida_free(&glink_pkt_minor_ida, MINOR(dev->devt));
+ 		kfree(gpdev);
+ 		return ret;
+ 	}
+@@ -1256,7 +1256,7 @@ static int glink_pkt_create_device(struct device *parent,
+ 	if (ret) {
+ 		GLINK_PKT_ERR("cdev_add failed for %s ret:%d\n",
+ 			      gpdev->dev_name, ret);
+-		ida_simple_remove(&glink_pkt_minor_ida, MINOR(dev->devt));
++		ida_free(&glink_pkt_minor_ida, MINOR(dev->devt));
+ 		kfree(gpdev);
+ 		return ret;
+ 	}
+diff --git a/drivers/rpmsg/qcom_glink_memshare.c b/drivers/rpmsg/qcom_glink_memshare.c
+index a14c56e9a3d921d9227c362476a9d80ba4d01d10..682b303d97311728f5d50b4a24b45d9261af3328 100644
+--- a/drivers/rpmsg/qcom_glink_memshare.c
++++ b/drivers/rpmsg/qcom_glink_memshare.c
+@@ -4,6 +4,7 @@
+  */
+ 
+ #include <linux/device.h>
++#include <linux/rpmsg/qcom_glink.h>
+ #include <linux/dma-mapping.h>
+ #include <linux/list.h>
+ #include <linux/types.h>
+diff --git a/drivers/rpmsg/qcom_glink_native.c b/drivers/rpmsg/qcom_glink_native.c
+index 3a15d9d108089f9dc805e0a2d1784d06a997cd67..91878df59f09658e23ed13bcaf54b232f9b9c8da 100644
+--- a/drivers/rpmsg/qcom_glink_native.c
++++ b/drivers/rpmsg/qcom_glink_native.c
+@@ -21,6 +21,8 @@
+ #include <linux/mailbox_client.h>
+ 
+ #include "rpmsg_internal.h"
++#include <linux/tty.h>
++#include <linux/suspend.h>
+ #include "qcom_glink_native.h"
+ 
+ #define CREATE_TRACE_POINTS
+@@ -161,6 +163,10 @@ enum {
+  * @intent_req_wq: wait queue for intent_req signalling
+  */
+ struct glink_channel {
++	u32 local_signals;
++	u32 remote_signals;
++	int (*signals_cb)(struct rpmsg_device *, void *, u32, u32);
++	struct list_head defer_intents;
+ 	struct rpmsg_endpoint ept;
+ 
+ 	struct rpmsg_device *rpdev;
+@@ -219,6 +225,8 @@ static const struct rpmsg_endpoint_ops glink_endpoint_ops;
+ #define NATIVE_DSR_SIG			BIT(31)
+ #define NATIVE_RTS_SIG			NATIVE_CTS_SIG
+ #define NATIVE_CTS_SIG			BIT(30)
++#define NATIVE_CD_SIG			BIT(29)
++#define NATIVE_RI_SIG			BIT(28)
+ 
+ static void qcom_glink_rx_done_work(struct work_struct *work);
+ 
+@@ -247,6 +255,7 @@ static struct glink_channel *qcom_glink_alloc_channel(struct qcom_glink *glink,
+ 	init_completion(&channel->open_ack);
+ 	init_waitqueue_head(&channel->intent_req_wq);
+ 
++	INIT_LIST_HEAD(&channel->defer_intents);
+ 	INIT_LIST_HEAD(&channel->done_intents);
+ 	INIT_WORK(&channel->intent_work, qcom_glink_rx_done_work);
+ 
+@@ -592,7 +601,7 @@ static void qcom_glink_rx_done_work(struct work_struct *work)
+ 	spin_unlock_irqrestore(&channel->intent_lock, flags);
+ }
+ 
+-static void qcom_glink_rx_done(struct qcom_glink *glink,
++static void glink_complete_rx(struct qcom_glink *glink,
+ 			       struct glink_channel *channel,
+ 			       struct glink_core_rx_intent *intent)
+ {
+@@ -618,6 +627,45 @@ static void qcom_glink_rx_done(struct qcom_glink *glink,
+ 	schedule_work(&channel->intent_work);
+ }
+ 
++bool qcom_glink_rx_done_supported(struct rpmsg_endpoint *ept)
++{
++	struct glink_channel *channel;
++
++	if (!ept || ept->ops != &glink_endpoint_ops)
++		return false;
++	channel = to_glink_channel(ept);
++	return !channel->glink->intentless &&
++		(channel->glink->features & GLINK_FEATURE_ZERO_COPY);
++}
++EXPORT_SYMBOL_GPL(qcom_glink_rx_done_supported);
++
++int qcom_glink_rx_done(struct rpmsg_endpoint *ept, void *data)
++{
++	struct glink_core_rx_intent *intent;
++	struct glink_channel *channel;
++	unsigned long flags;
++
++	if (!ept || ept->ops != &glink_endpoint_ops)
++		return -EINVAL;
++	channel = to_glink_channel(ept);
++	spin_lock_irqsave(&channel->intent_lock, flags);
++	list_for_each_entry(intent, &channel->defer_intents, node) {
++		if (intent->data != data)
++			continue;
++		list_del(&intent->node);
++		if (!intent->reuse)
++			idr_remove(&channel->liids, intent->id);
++		list_add_tail(&intent->node, &channel->done_intents);
++		spin_unlock_irqrestore(&channel->intent_lock, flags);
++		schedule_work(&channel->intent_work);
++		return 0;
++	}
++	spin_unlock_irqrestore(&channel->intent_lock, flags);
++	return -EINVAL;
++}
++EXPORT_SYMBOL_GPL(qcom_glink_rx_done);
++
++
+ /**
+  * qcom_glink_receive_version() - receive version/features from remote system
+  *
+@@ -991,20 +1039,30 @@ static int qcom_glink_rx_data(struct qcom_glink *glink, size_t avail)
+ 
+ 	/* Handle message when no fragments remain to be received */
+ 	if (!left_size) {
+-		spin_lock(&channel->recv_lock);
+-		if (channel->ept.cb) {
+-			channel->ept.cb(channel->ept.rpdev,
+-					intent->data,
+-					intent->offset,
+-					channel->ept.priv,
+-					RPMSG_ADDR_ANY);
+-		}
+-		spin_unlock(&channel->recv_lock);
++		int status = 0;
++		size_t length = intent->offset;
++		void *data = intent->data;
++		bool defer;
+ 
++		spin_lock(&channel->recv_lock);
+ 		intent->offset = 0;
+ 		channel->buf = NULL;
++		defer = channel->signals_cb && qcom_glink_rx_done_supported(&channel->ept);
++		if (defer) {
++			/* A reader may release the buffer before the callback returns. */
++			spin_lock(&channel->intent_lock);
++			list_add_tail(&intent->node, &channel->defer_intents);
++			spin_unlock(&channel->intent_lock);
++		}
++		if (channel->ept.cb)
++			status = channel->ept.cb(channel->ept.rpdev, data, length,
++						 channel->ept.priv, RPMSG_ADDR_ANY);
++		spin_unlock(&channel->recv_lock);
+ 
+-		qcom_glink_rx_done(glink, channel, intent);
++		if (!defer)
++			glink_complete_rx(glink, channel, intent);
++		else if (status != RPMSG_DEFER)
++			qcom_glink_rx_done(&channel->ept, data);
+ 	}
+ 
+ advance_rx:
+@@ -1143,6 +1201,95 @@ static int qcom_glink_set_flow_control(struct rpmsg_endpoint *ept, bool pause, u
+ 	return qcom_glink_tx(glink, &msg, sizeof(msg), NULL, 0, true);
+ }
+ 
++static int qcom_glink_send_signals(struct qcom_glink *glink,
++				   struct glink_channel *channel,
++				   u32 signals)
++{
++	struct glink_msg msg;
++
++	/* convert signals from TIOCM to NATIVE */
++	signals &= 0x0fff;
++	if (signals & TIOCM_DTR)
++		signals |= NATIVE_DTR_SIG;
++	if (signals & TIOCM_RTS)
++		signals |= NATIVE_CTS_SIG;
++	if (signals & TIOCM_CD)
++		signals |= NATIVE_CD_SIG;
++	if (signals & TIOCM_RI)
++		signals |= NATIVE_RI_SIG;
++
++	msg.cmd = cpu_to_le16(GLINK_CMD_SIGNALS);
++	msg.param1 = cpu_to_le16(channel->lcid);
++	msg.param2 = cpu_to_le32(signals);
++
++	return qcom_glink_tx(glink, &msg, sizeof(msg), NULL, 0, true);
++}
++
++int qcom_glink_get_signals(struct rpmsg_endpoint *ept)
++{
++	struct glink_channel *channel;
++
++	if (!ept || ept->ops != &glink_endpoint_ops)
++		return 0;
++
++	channel = to_glink_channel(ept);
++
++	return READ_ONCE(channel->remote_signals);
++}
++EXPORT_SYMBOL_GPL(qcom_glink_get_signals);
++
++int qcom_glink_set_signals(struct rpmsg_endpoint *ept, u32 set, u32 clear)
++{
++	struct glink_channel *channel;
++	struct qcom_glink *glink;
++	u32 signals;
++
++	if (!ept || ept->ops != &glink_endpoint_ops)
++		return -EINVAL;
++
++	channel = to_glink_channel(ept);
++	glink = channel->glink;
++	signals = channel->local_signals;
++
++	if (set & TIOCM_DTR)
++		signals |= TIOCM_DTR;
++	if (set & TIOCM_RTS)
++		signals |= TIOCM_RTS;
++	if (set & TIOCM_CD)
++		signals |= TIOCM_CD;
++	if (set & TIOCM_RI)
++		signals |= TIOCM_RI;
++	if (clear & TIOCM_DTR)
++		signals &= ~TIOCM_DTR;
++	if (clear & TIOCM_RTS)
++		signals &= ~TIOCM_RTS;
++	if (clear & TIOCM_CD)
++		signals &= ~TIOCM_CD;
++	if (clear & TIOCM_RI)
++		signals &= ~TIOCM_RI;
++
++	channel->local_signals = signals;
++
++	return qcom_glink_send_signals(glink, channel, signals);
++}
++EXPORT_SYMBOL_GPL(qcom_glink_set_signals);
++
++int qcom_glink_register_signals_cb(struct rpmsg_endpoint *ept,
++		int (*cb)(struct rpmsg_device *, void *, u32, u32))
++{
++	struct glink_channel *channel;
++	unsigned long flags;
++
++	if (!ept || ept->ops != &glink_endpoint_ops || !cb)
++		return -EINVAL;
++	channel = to_glink_channel(ept);
++	spin_lock_irqsave(&channel->recv_lock, flags);
++	channel->signals_cb = cb;
++	spin_unlock_irqrestore(&channel->recv_lock, flags);
++	return 0;
++}
++EXPORT_SYMBOL_GPL(qcom_glink_register_signals_cb);
++
+ static void qcom_glink_handle_signals(struct qcom_glink *glink,
+ 				      unsigned int rcid, unsigned int sigs)
+ {
+@@ -1165,10 +1312,48 @@ static void qcom_glink_handle_signals(struct qcom_glink *glink,
+ 
+ 	enable = sigs & NATIVE_DSR_SIG || sigs & NATIVE_CTS_SIG;
+ 
++	spin_lock_irqsave(&channel->recv_lock, flags);
++	if (channel->signals_cb) {
++		u32 old = channel->remote_signals;
++		u32 value = sigs & 0x0fff;
++
++		if (sigs & NATIVE_DSR_SIG)
++			value |= TIOCM_DSR;
++		if (sigs & NATIVE_CTS_SIG)
++			value |= TIOCM_CTS;
++		if (sigs & NATIVE_CD_SIG)
++			value |= TIOCM_CD;
++		if (sigs & NATIVE_RI_SIG)
++			value |= TIOCM_RI;
++		WRITE_ONCE(channel->remote_signals, value);
++		channel->signals_cb(channel->ept.rpdev, channel->ept.priv, old, value);
++	}
++	spin_unlock_irqrestore(&channel->recv_lock, flags);
++
+ 	if (channel->ept.flow_cb)
+ 		channel->ept.flow_cb(channel->ept.rpdev, channel->ept.priv, enable);
+ }
+ 
++static atomic_t glink_wake_pending = ATOMIC_INIT(0);
++
++static int glink_suspend_noirq(struct device *dev)
++{
++	atomic_set(&glink_wake_pending, 1);
++	return 0;
++}
++
++static int glink_resume_noirq(struct device *dev)
++{
++	atomic_set(&glink_wake_pending, 0);
++	return 0;
++}
++
++const struct dev_pm_ops glink_native_pm_ops = {
++	.suspend_noirq = glink_suspend_noirq,
++	.resume_noirq = glink_resume_noirq,
++};
++EXPORT_SYMBOL_GPL(glink_native_pm_ops);
++
+ void qcom_glink_native_rx(struct qcom_glink *glink)
+ {
+ 	struct glink_msg msg;
+@@ -1178,6 +1363,9 @@ void qcom_glink_native_rx(struct qcom_glink *glink)
+ 	unsigned int cmd;
+ 	int ret = 0;
+ 
++	if (atomic_xchg(&glink_wake_pending, 0))
++		pm_system_wakeup();
++
+ 	/* To wakeup any blocking writers */
+ 	wake_up_all(&glink->tx_avail_notify);
+ 
+@@ -1404,6 +1592,7 @@ static void qcom_glink_destroy_ept(struct rpmsg_endpoint *ept)
+ 
+ 	spin_lock_irqsave(&channel->recv_lock, flags);
+ 	channel->ept.cb = NULL;
++	channel->signals_cb = NULL;
+ 	spin_unlock_irqrestore(&channel->recv_lock, flags);
+ 
+ 	/* Decouple the potential rpdev from the channel */
+@@ -1746,6 +1935,9 @@ static void qcom_glink_rx_close_ack(struct qcom_glink *glink, unsigned int lcid)
+ 	struct glink_channel *channel;
+ 	unsigned long flags;
+ 
++	if (atomic_xchg(&glink_wake_pending, 0))
++		pm_system_wakeup();
++
+ 	/* To wakeup any blocking writers */
+ 	wake_up_all(&glink->tx_avail_notify);
+ 
+diff --git a/drivers/rpmsg/qcom_glink_native.h b/drivers/rpmsg/qcom_glink_native.h
+index 8dbec24de23e0b00a74f3ba20004ffe90cc8a61d..cc649dc0b1cdac85d906e727a4e2095266f85527 100644
+--- a/drivers/rpmsg/qcom_glink_native.h
++++ b/drivers/rpmsg/qcom_glink_native.h
+@@ -12,6 +12,19 @@
+ #define GLINK_FEATURE_MIGRATION		BIT(1)
+ #define GLINK_FEATURE_TRACER_PKT	BIT(2)
+ 
++#define GLINK_FEATURE_ZERO_COPY		BIT(3)
++#define RPMSG_DEFER			1
++
++struct rpmsg_device;
++struct rpmsg_endpoint;
++
++bool qcom_glink_rx_done_supported(struct rpmsg_endpoint *ept);
++int qcom_glink_rx_done(struct rpmsg_endpoint *ept, void *data);
++int qcom_glink_set_signals(struct rpmsg_endpoint *ept, u32 set, u32 clear);
++int qcom_glink_get_signals(struct rpmsg_endpoint *ept);
++int qcom_glink_register_signals_cb(struct rpmsg_endpoint *ept,
++		int (*cb)(struct rpmsg_device *, void *, u32, u32));
++
+ struct qcom_glink_pipe {
+ 	size_t length;
+ 
+diff --git a/drivers/rpmsg/qcom_glink_smem.c b/drivers/rpmsg/qcom_glink_smem.c
+index 7a982c60a8ddc1c7442ae7c027f48f4a2d4fa511..37d6eb898e2393d0f18ff569aba106dec9cba3f3 100644
+--- a/drivers/rpmsg/qcom_glink_smem.c
++++ b/drivers/rpmsg/qcom_glink_smem.c
+@@ -336,7 +336,7 @@ struct qcom_glink_smem *qcom_glink_smem_register(struct device *parent,
+ 	*tx_pipe->head = 0;
+ 
+ 	glink = qcom_glink_native_probe(dev,
+-					GLINK_FEATURE_INTENT_REUSE,
++					GLINK_FEATURE_INTENT_REUSE | GLINK_FEATURE_ZERO_COPY,
+ 					&rx_pipe->native, &tx_pipe->native,
+ 					false);
+ 	if (IS_ERR(glink)) {
+diff --git a/drivers/rpmsg/qcom_glink_spss.c b/drivers/rpmsg/qcom_glink_spss.c
+index 64cd316c517888ec7fe66790972a6dface0ddb85..1b8e8ef77d7d2cfe2146566693115e70d3744085 100644
+--- a/drivers/rpmsg/qcom_glink_spss.c
++++ b/drivers/rpmsg/qcom_glink_spss.c
+@@ -380,6 +380,7 @@ struct qcom_glink_spss *qcom_glink_spss_register(struct device *parent,
+ 	if (ret)
+ 		goto err_free_mbox;
+ 
++	/* ACK probe sends VERSION and registers the control device. */
+ 	glink = qcom_glink_native_probe(dev,
+ 					GLINK_FEATURE_INTENT_REUSE,
+ 					&rx_pipe->native, &tx_pipe->native,
+@@ -393,9 +394,6 @@ struct qcom_glink_spss *qcom_glink_spss_register(struct device *parent,
+ 
+ 	enable_irq(spss->irq);
+ 
+-	ret = qcom_glink_native_start(glink);
+-	if (ret)
+-		goto err_free_mbox;
+ 
+ 	return spss;
+ 

@@ -1,0 +1,3638 @@
+diff --git a/drivers/usb/Kconfig b/drivers/usb/Kconfig
+index abf8c6cdea9ea53a40f2115525913ed5ba440f59..56967d2dd3f93665a59a666139061c6b75a340da 100644
+--- a/drivers/usb/Kconfig
++++ b/drivers/usb/Kconfig
+@@ -160,3 +160,7 @@ source "drivers/usb/typec/Kconfig"
+ source "drivers/usb/roles/Kconfig"
+ 
+ endif # USB_SUPPORT
++
++source "drivers/usb/redriver/Kconfig"
++
++source "drivers/usb/repeater/Kconfig"
+diff --git a/drivers/usb/Makefile b/drivers/usb/Makefile
+index 949eca0adebea36f36099a915c6d4fb8a18a2e26..0d931118926754cb458169c639340c91bcbcf54d 100644
+--- a/drivers/usb/Makefile
++++ b/drivers/usb/Makefile
+@@ -68,3 +68,7 @@ obj-$(CONFIG_USBIP_CORE)	+= usbip/
+ obj-$(CONFIG_TYPEC)		+= typec/
+ 
+ obj-$(CONFIG_USB_ROLE_SWITCH)	+= roles/
++
++obj-$(CONFIG_USB_REDRIVER) += redriver/
++
++obj-$(CONFIG_USB_REPEATER) += repeater/
+diff --git a/drivers/usb/core/hub.c b/drivers/usb/core/hub.c
+index f636ec5d40590c4d778dc7c9cad73a6ea0dac72e..91a289be50cebe9bfe045e88e941cda5ecafa15d 100644
+--- a/drivers/usb/core/hub.c
++++ b/drivers/usb/core/hub.c
+@@ -10,6 +10,7 @@
+  * Released under the GPLv2 only.
+  */
+ 
++#include <linux/usb/marble_io.h>
+ #include <linux/kernel.h>
+ #include <linux/errno.h>
+ #include <linux/module.h>
+@@ -3107,6 +3108,9 @@ static int hub_port_reset(struct usb_hub *hub, int port1,
+ 						status);
+ 		}
+ 
++		if (!hub->hdev->parent && port1 == 1 && !hub_is_superspeed(hub->hdev))
++			marble_host_event(MH_RESULT, status);
++
+ 		/*
+ 		 * Check for disconnect or reset, and bail out after several
+ 		 * reset attempts to avoid warm reset loop.
+diff --git a/drivers/usb/dwc3/Kconfig b/drivers/usb/dwc3/Kconfig
+index 4925d15084f816d3ff92059b476ebcc799b56b51..69f8c38d5065a268325b084212c8fed8d452f6e3 100644
+--- a/drivers/usb/dwc3/Kconfig
++++ b/drivers/usb/dwc3/Kconfig
+@@ -201,3 +201,13 @@ config USB_DWC3_GENERIC_PLAT
+ 	  Say 'Y' or 'M' here if your platform integrates DWC3 in a similar way.
+ 
+ endif
++
++config USB_DWC3_MSM
++	tristate "QTI MSM Platforms"
++	depends on ARCH_QCOM || COMPILE_TEST
++	depends on USB_DWC3 && ARM64 && IPC_LOGGING && USB_REDRIVER && USB_REPEATER
++	help
++	  Applicable to QTI MSM Platforms with DesignWare Core
++	  USB3 IP.
++	  Driver supports host, device and dual-role modes of operation.
++	  Say 'Y' or 'M' if you have one such device.
+diff --git a/drivers/usb/dwc3/Makefile b/drivers/usb/dwc3/Makefile
+index 96469e48ff9d189cc8d0b65e65424eae2158bcfe..6d77cced516c7754f6ad88ab4712adf06100df2b 100644
+--- a/drivers/usb/dwc3/Makefile
++++ b/drivers/usb/dwc3/Makefile
+@@ -16,6 +16,7 @@ endif
+ 
+ ifneq ($(filter y,$(CONFIG_USB_DWC3_GADGET) $(CONFIG_USB_DWC3_DUAL_ROLE)),)
+ 	dwc3-y				+= gadget.o ep0.o
++dwc3-$(CONFIG_MARBLE_BOOT_TRACE)		+= marble-io.o
+ endif
+ 
+ ifneq ($(CONFIG_USB_DWC3_DUAL_ROLE),)
+@@ -58,3 +59,7 @@ obj-$(CONFIG_USB_DWC3_XILINX)		+= dwc3-xilinx.o
+ obj-$(CONFIG_USB_DWC3_OCTEON)		+= dwc3-octeon.o
+ obj-$(CONFIG_USB_DWC3_RTK)		+= dwc3-rtk.o
+ obj-$(CONFIG_USB_DWC3_GENERIC_PLAT)	+= dwc3-generic-plat.o
++
++CFLAGS_dwc3-msm-core.o := -I$(srctree)/drivers/usb/host
++obj-$(CONFIG_USB_DWC3_MSM) += dwc3-msm.o
++dwc3-msm-y := dwc3-msm-core.o debug_ipc.o dwc3-msm-ops.o
+diff --git a/drivers/usb/dwc3/core.c b/drivers/usb/dwc3/core.c
+index 6530557aef6ec0ecfd8190d716b990134c188883..0abfcf60f9f17115f9bde0e50e2accc284ce3e07 100644
+--- a/drivers/usb/dwc3/core.c
++++ b/drivers/usb/dwc3/core.c
+@@ -33,6 +33,7 @@
+ 
+ #include <linux/usb/ch9.h>
+ #include <linux/usb/gadget.h>
++#include <linux/usb/marble_io.h>
+ #include <linux/usb/of.h>
+ #include <linux/usb/otg.h>
+ 
+@@ -193,6 +194,7 @@ static void __dwc3_set_mode(struct work_struct *work)
+ 	switch (dwc->current_dr_role) {
+ 	case DWC3_GCTL_PRTCAP_HOST:
+ 		dwc3_host_exit(dwc);
++		marble_control(dwc, "HOST_STOP", 0, NULL);
+ 		break;
+ 	case DWC3_GCTL_PRTCAP_DEVICE:
+ 		dwc3_gadget_exit(dwc);
+@@ -252,6 +254,7 @@ static void __dwc3_set_mode(struct work_struct *work)
+ 				phy_set_mode(dwc->usb2_generic_phy[i], PHY_MODE_USB_HOST);
+ 			for (i = 0; i < dwc->num_usb3_ports; i++)
+ 				phy_set_mode(dwc->usb3_generic_phy[i], PHY_MODE_USB_HOST);
++			marble_control(dwc, "PHY_MODE", PHY_MODE_USB_HOST, NULL);
+ 
+ 			if (dwc->dis_split_quirk) {
+ 				reg = dwc3_readl(dwc, DWC3_GUCTL3);
+@@ -269,6 +272,7 @@ static void __dwc3_set_mode(struct work_struct *work)
+ 			otg_set_vbus(dwc->usb2_phy->otg, false);
+ 		phy_set_mode(dwc->usb2_generic_phy[0], PHY_MODE_USB_DEVICE);
+ 		phy_set_mode(dwc->usb3_generic_phy[0], PHY_MODE_USB_DEVICE);
++		marble_control(dwc, "PHY_MODE", PHY_MODE_USB_DEVICE, NULL);
+ 
+ 		ret = dwc3_gadget_init(dwc);
+ 		if (ret)
+@@ -793,6 +797,8 @@ static int dwc3_hs_phy_setup(struct dwc3 *dwc, int index)
+ 		reg |= DWC3_GUSB2PHYCFG_ULPIEXTVBUSDRV;
+ 
+ 	dwc3_writel(dwc, DWC3_GUSB2PHYCFG(index), reg);
++	if (!index)
++		marble_host_event(MH_CFG, reg);
+ 
+ 	return 0;
+ }
+@@ -831,8 +837,15 @@ static int dwc3_phy_init(struct dwc3 *dwc)
+ 	int i;
+ 	int j;
+ 
+-	usb_phy_init(dwc->usb2_phy);
+-	usb_phy_init(dwc->usb3_phy);
++	ret = usb_phy_init(dwc->usb2_phy);
++	if (dwc->usb2_phy)
++		marble_host_event(MH_LEGACY, ret);
++	if (ret < 0)
++		return ret;
++
++	ret = usb_phy_init(dwc->usb3_phy);
++	if (ret < 0)
++		goto err_shutdown_usb2;
+ 
+ 	for (i = 0; i < dwc->num_usb2_ports; i++) {
+ 		ret = phy_init(dwc->usb2_generic_phy[i]);
+@@ -876,6 +889,7 @@ err_exit_usb2_phy:
+ 		phy_exit(dwc->usb2_generic_phy[i]);
+ 
+ 	usb_phy_shutdown(dwc->usb3_phy);
++err_shutdown_usb2:
+ 	usb_phy_shutdown(dwc->usb2_phy);
+ 
+ 	return ret;
+diff --git a/drivers/usb/dwc3/dwc3-msm-core.c b/drivers/usb/dwc3/dwc3-msm-core.c
+index 6db0a21381d5f39a4e717a787f71b5fec6b1c41b..6fb088a8d11243ffa0f707cca71972df31511535 100644
+--- a/drivers/usb/dwc3/dwc3-msm-core.c
++++ b/drivers/usb/dwc3/dwc3-msm-core.c
+@@ -4,6 +4,7 @@
+  * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
+  */
+ 
++#include <linux/usb/marble_io.h>
+ #include <linux/module.h>
+ #include <linux/kernel.h>
+ #include <linux/slab.h>
+@@ -75,9 +76,7 @@
+ #define DWC3_GUCTL3_USB20_RETRY_DISABLE	BIT(16)
+ #define DWC3_GUSB3PIPECTL_DISRXDETU3	BIT(22)
+ 
+-#define DWC3_LLUCTL	0xd024
+ /* Force Gen1 speed on Gen2 link */
+-#define DWC3_LLUCTL_FORCE_GEN1	BIT(10)
+ 
+ #define DWC31_LINK_GDBGLTSSM	0xd050
+ #define DWC3_GDBGLTSSM_LINKSTATE_MASK	(0xF << 22)
+@@ -1220,9 +1219,9 @@ static int dwc3_core_send_gadget_ep_cmd(struct dwc3_ep *dep, unsigned int cmd,
+ 			dwc3_msm_write_reg(mdwc->base, DWC3_GUSB2PHYCFG(0), reg);
+ 	}
+ 
+-	dwc3_msm_ep_writel(dep->regs, DWC3_DEPCMDPAR0, params->param0);
+-	dwc3_msm_ep_writel(dep->regs, DWC3_DEPCMDPAR1, params->param1);
+-	dwc3_msm_ep_writel(dep->regs, DWC3_DEPCMDPAR2, params->param2);
++	dwc3_msm_ep_writel(dwc->regs, DWC3_DEPCMDPAR0(dep->number), params->param0);
++	dwc3_msm_ep_writel(dwc->regs, DWC3_DEPCMDPAR1(dep->number), params->param1);
++	dwc3_msm_ep_writel(dwc->regs, DWC3_DEPCMDPAR2(dep->number), params->param2);
+ 
+ 	/*
+ 	 * Synopsys Databook 2.60a states in section 6.3.2.5.6 of that if we're
+@@ -1245,9 +1244,9 @@ static int dwc3_core_send_gadget_ep_cmd(struct dwc3_ep *dep, unsigned int cmd,
+ 	else
+ 		cmd |= DWC3_DEPCMD_CMDACT;
+ 
+-	dwc3_msm_ep_writel(dep->regs, DWC3_DEPCMD, cmd);
++	dwc3_msm_ep_writel(dwc->regs, DWC3_DEPCMD(dep->number), cmd);
+ 	do {
+-		reg = dwc3_msm_ep_readl(dep->regs, DWC3_DEPCMD);
++		reg = dwc3_msm_ep_readl(dwc->regs, DWC3_DEPCMD(dep->number));
+ 		if (!(reg & DWC3_DEPCMD_CMDACT)) {
+ 			cmd_status = DWC3_DEPCMD_STATUS(reg);
+ 
+@@ -1299,7 +1298,7 @@ static int dwc3_core_send_gadget_ep_cmd(struct dwc3_ep *dep, unsigned int cmd,
+ 		if (ret != -ETIMEDOUT) {
+ 			u32 res_id;
+ 
+-			res_id = dwc3_msm_ep_readl(dep->regs, DWC3_DEPCMD);
++			res_id = dwc3_msm_ep_readl(dwc->regs, DWC3_DEPCMD(dep->number));
+ 			dep->resource_index = DWC3_DEPCMD_GET_RSC_IDX(res_id);
+ 		}
+ 	}
+@@ -2032,7 +2031,7 @@ static void gsi_get_channel_info(struct usb_ep *ep,
+ 
+ 	/* Provide physical USB addresses for DEPCMD and GEVENTCNT registers */
+ 	ch_info->depcmd_low_addr = (u32)(mdwc->reg_phys +
+-				DWC3_DEP_BASE(dep->number) + DWC3_DEPCMD);
++				DWC3_DEPCMD(dep->number));
+ 
+ 	ch_info->depcmd_hi_addr = 0;
+ 
+@@ -3613,6 +3612,7 @@ static void dwc3_en_sleep_mode(struct dwc3_msm *mdwc)
+ 	reg = dwc3_msm_read_reg(mdwc->base, DWC3_GUSB2PHYCFG(0));
+ 	reg |= DWC3_GUSB2PHYCFG_ENBLSLPM;
+ 	dwc3_msm_write_reg(mdwc->base, DWC3_GUSB2PHYCFG(0), reg);
++	marble_host_event(MH_CFG, reg);
+ 
+ 	reg = dwc3_msm_read_reg(mdwc->base, DWC3_GUCTL1);
+ 	reg |= DWC3_GUCTL1_L1_SUSP_THRLD_EN_FOR_HOST;
+@@ -3683,7 +3683,7 @@ static int dwc3_msm_power_collapse_por(struct dwc3_msm *mdwc)
+ 
+ 	/* Force Gen1 speed on Gen2 controller if required */
+ 	if (mdwc->force_gen1 && mdwc->ip == DWC31_IP)
+-		dwc3_msm_write_reg_field(mdwc->base, DWC3_LLUCTL, DWC3_LLUCTL_FORCE_GEN1, 1);
++		dwc3_msm_write_reg_field(mdwc->base, DWC3_LLUCTL(0), DWC3_LLUCTL_FORCE_GEN1, 1);
+ 	return 0;
+ }
+ 
+@@ -5371,7 +5371,8 @@ static ssize_t dynamic_disable_store(struct device *dev, struct device_attribute
+ 	struct dwc3_msm *mdwc = dev_get_drvdata(dev);
+ 	bool disable;
+ 
+-	strtobool(buf, &disable);
++	if (kstrtobool(buf, &disable))
++		return -EINVAL;
+ 	if (disable) {
+ 		if (mdwc->dynamic_disable) {
+ 			dbg_log_string("USB already disabled\n");
+@@ -6555,7 +6556,7 @@ static int vbus_regulator_toggle(struct dwc3_msm *mdwc, bool on)
+ 	return regulator_enable(mdwc->vbus_reg);
+ }
+ 
+-static int dwc3_msm_remove(struct platform_device *pdev)
++static void dwc3_msm_remove(struct platform_device *pdev)
+ {
+ 	struct dwc3_msm	*mdwc = platform_get_drvdata(pdev);
+ 	struct dwc3 *dwc = platform_get_drvdata(mdwc->dwc3);
+@@ -6641,8 +6642,6 @@ static int dwc3_msm_remove(struct platform_device *pdev)
+ 
+ 	kfree(mdwc->xhci_pm_ops);
+ 	kfree(mdwc->dwc3_pm_ops);
+-
+-	return 0;
+ }
+ 
+ static void dwc3_msm_shutdown(struct platform_device *pdev)
+@@ -6967,6 +6966,7 @@ static int dwc3_otg_start_host(struct dwc3_msm *mdwc, int on)
+ 			return ret;
+ 		}
+ 		mdwc->hs_phy->flags |= PHY_HOST_MODE;
++		marble_host_event(MH_START, mdwc->hs_phy->flags);
+ 		dbg_event(0xFF, "hs_phy_flag:", mdwc->hs_phy->flags);
+ 
+ 		if (mdwc->wcd_usbss)
+diff --git a/drivers/usb/dwc3/ep0.c b/drivers/usb/dwc3/ep0.c
+index a8ff8db610d349ec5ed8bb4341b2ea6db167f3ae..b0e68da7737516f8dc3d0999dcbfd8c4abb4d595 100644
+--- a/drivers/usb/dwc3/ep0.c
++++ b/drivers/usb/dwc3/ep0.c
+@@ -22,6 +22,8 @@
+ #include <linux/usb/gadget.h>
+ #include <linux/usb/composite.h>
+ 
++#include <linux/usb/marble_io.h>
++
+ #include "core.h"
+ #include "debug.h"
+ #include "gadget.h"
+@@ -68,8 +70,10 @@ static int dwc3_ep0_start_trans(struct dwc3_ep *dep)
+ 	struct dwc3			*dwc;
+ 	int				ret;
+ 
+-	if (dep->flags & DWC3_EP_TRANSFER_STARTED)
++	if (dep->flags & DWC3_EP_TRANSFER_STARTED) {
++		marble_control(dep->dwc, "EP0_BUSY", dep->number, NULL);
+ 		return 0;
++	}
+ 
+ 	dwc = dep->dwc;
+ 
+@@ -225,6 +229,7 @@ void dwc3_ep0_stall_and_restart(struct dwc3 *dwc)
+ {
+ 	struct dwc3_ep		*dep;
+ 
++	marble_control(dwc, "EP0_STALL", 0, NULL);
+ 	/* reinitialize physical ep1 */
+ 	dep = dwc->eps[1];
+ 	dep->flags &= DWC3_EP_RESOURCE_ALLOCATED;
+@@ -277,7 +282,7 @@ int dwc3_gadget_ep0_set_halt(struct usb_ep *ep, int value)
+ 	return ret;
+ }
+ 
+-void dwc3_ep0_out_start(struct dwc3 *dwc)
++int dwc3_ep0_out_start(struct dwc3 *dwc)
+ {
+ 	struct dwc3_ep			*dep;
+ 	int				ret;
+@@ -289,6 +294,7 @@ void dwc3_ep0_out_start(struct dwc3 *dwc)
+ 	dwc3_ep0_prepare_one_trb(dep, dwc->ep0_trb_addr, 8,
+ 			DWC3_TRBCTL_CONTROL_SETUP, false);
+ 	ret = dwc3_ep0_start_trans(dep);
++	marble_control(dwc, "EP0_OUT_START", ret, NULL);
+ 	if (ret < 0)
+ 		dev_err(dwc->dev, "ep0 out start transfer failed: %d\n", ret);
+ 
+@@ -308,6 +314,8 @@ void dwc3_ep0_out_start(struct dwc3 *dwc)
+ 		else
+ 			dwc3_remove_requests(dwc, dwc3_ep, -ESHUTDOWN);
+ 	}
++
++	return ret;
+ }
+ 
+ static struct dwc3_ep *dwc3_wIndex_to_dep(struct dwc3 *dwc, __le16 wIndex_le)
+@@ -829,11 +837,23 @@ static void dwc3_ep0_inspect_setup(struct dwc3 *dwc,
+ 	struct usb_ctrlrequest *ctrl = (void *) dwc->ep0_trb;
+ 	int ret = -EINVAL;
+ 	u32 len;
++	const char *tag = "EP0_SETUP";
+ 
++	if ((ctrl->bRequestType & USB_TYPE_MASK) == USB_TYPE_STANDARD) {
++		if (ctrl->bRequest == USB_REQ_SET_ADDRESS)
++			tag = "SET_ADDR";
++		if (ctrl->bRequest == USB_REQ_SET_CONFIGURATION)
++			tag = "SET_CONFIG";
++	}
++	marble_desc_setup(dwc, ctrl);
++	marble_control(dwc, tag, 0, ctrl);
+ 	if (!dwc->gadget_driver || !dwc->softconnect || !dwc->connected)
+ 		goto out;
+ 
+ 	trace_dwc3_ctrl_req(ctrl);
++	if ((ctrl->bRequestType & USB_TYPE_MASK) == USB_TYPE_STANDARD)
++		marble_io_link(dwc, MI_SETUP, 0, (ctrl->bRequest << 16) |
++			       (le16_to_cpu(ctrl->wValue) & 0xff00));
+ 
+ 	len = le16_to_cpu(ctrl->wLength);
+ 	if (!len) {
+@@ -855,6 +875,7 @@ static void dwc3_ep0_inspect_setup(struct dwc3 *dwc,
+ 		dwc->delayed_status = true;
+ 
+ out:
++	marble_control(dwc, "DISPATCH", ret, NULL);
+ 	if (ret < 0)
+ 		dwc3_ep0_stall_and_restart(dwc);
+ }
+diff --git a/drivers/usb/dwc3/gadget.c b/drivers/usb/dwc3/gadget.c
+index ea8487d4bbb3cce2405351e3348789e44bb3f373..76023bc2777af45b7579900b631a37850079d4b5 100644
+--- a/drivers/usb/dwc3/gadget.c
++++ b/drivers/usb/dwc3/gadget.c
+@@ -21,6 +21,7 @@
+ 
+ #include <linux/usb/ch9.h>
+ #include <linux/usb/gadget.h>
++#include <linux/usb/marble_io.h>
+ 
+ #include "debug.h"
+ #include "core.h"
+@@ -206,8 +207,11 @@ static void dwc3_gadget_del_and_unmap_request(struct dwc3_ep *dep,
+ 		usb_gadget_unmap_request_by_dev(dwc->sysdev,
+ 				&req->request, req->direction);
+ 
++	if (dep->number <= 1 && req->direction)
++		marble_desc_done(dwc, &req->request);
+ 	req->trb = NULL;
+ 	trace_dwc3_gadget_giveback(req);
++	marble_io_dwc(req, MI_GIVEBACK, req->request.status, 0);
+ 
+ 	if (dep->number > 1)
+ 		pm_runtime_put(dwc->dev);
+@@ -967,12 +971,8 @@ static int __dwc3_gadget_ep_enable(struct dwc3_ep *dep, unsigned int action)
+ 		trb_link->ctrl |= DWC3_TRB_CTRL_HWO;
+ 	}
+ 
+-	/*
+-	 * Issue StartTransfer here with no-op TRB so we can always rely on No
+-	 * Response Update Transfer command.
+-	 */
+-	if (usb_endpoint_xfer_bulk(desc) ||
+-			usb_endpoint_xfer_int(desc)) {
++	/* Only streams need a priming transfer before the first request. */
++	if (dep->stream_capable) {
+ 		struct dwc3_gadget_ep_cmd_params params;
+ 		struct dwc3_trb	*trb;
+ 		dma_addr_t trb_dma;
+@@ -991,35 +991,33 @@ static int __dwc3_gadget_ep_enable(struct dwc3_ep *dep, unsigned int action)
+ 		if (ret < 0)
+ 			return ret;
+ 
+-		if (dep->stream_capable) {
+-			/*
+-			 * For streams, at start, there maybe a race where the
+-			 * host primes the endpoint before the function driver
+-			 * queues a request to initiate a stream. In that case,
+-			 * the controller will not see the prime to generate the
+-			 * ERDY and start stream. To workaround this, issue a
+-			 * no-op TRB as normal, but end it immediately. As a
+-			 * result, when the function driver queues the request,
+-			 * the next START_TRANSFER command will cause the
+-			 * controller to generate an ERDY to initiate the
+-			 * stream.
+-			 */
+-			dwc3_stop_active_transfer(dep, true, true);
++		/*
++		 * For streams, at start, there maybe a race where the
++		 * host primes the endpoint before the function driver
++		 * queues a request to initiate a stream. In that case,
++		 * the controller will not see the prime to generate the
++		 * ERDY and start stream. To workaround this, issue a
++		 * no-op TRB as normal, but end it immediately. As a
++		 * result, when the function driver queues the request,
++		 * the next START_TRANSFER command will cause the
++		 * controller to generate an ERDY to initiate the
++		 * stream.
++		 */
++		dwc3_stop_active_transfer(dep, true, true);
+ 
+-			/*
+-			 * All stream eps will reinitiate stream on NoStream
+-			 * rejection.
+-			 *
+-			 * However, if the controller is capable of
+-			 * TXF_FLUSH_BYPASS, then IN direction endpoints will
+-			 * automatically restart the stream without the driver
+-			 * initiation.
+-			 */
+-			if (!dep->direction ||
+-			    !(dwc->hwparams.hwparams9 &
+-			      DWC3_GHWPARAMS9_DEV_TXF_FLUSH_BYPASS))
+-				dep->flags |= DWC3_EP_FORCE_RESTART_STREAM;
+-		}
++		/*
++		 * All stream eps will reinitiate stream on NoStream
++		 * rejection.
++		 *
++		 * However, if the controller is capable of
++		 * TXF_FLUSH_BYPASS, then IN direction endpoints will
++		 * automatically restart the stream without the driver
++		 * initiation.
++		 */
++		if (!dep->direction ||
++		    !(dwc->hwparams.hwparams9 &
++		      DWC3_GHWPARAMS9_DEV_TXF_FLUSH_BYPASS))
++			dep->flags |= DWC3_EP_FORCE_RESTART_STREAM;
+ 	}
+ 
+ out:
+@@ -1084,6 +1082,8 @@ static int __dwc3_gadget_ep_disable(struct dwc3_ep *dep)
+ 	reg &= ~DWC3_DALEPENA_EP(dep->number);
+ 	dwc3_writel(dwc, DWC3_DALEPENA, reg);
+ 
++	/* Giveback drops the lock and can re-enter the queue. */
++	dep->flags &= ~DWC3_EP_ENABLED;
+ 	dwc3_remove_requests(dwc, dep, -ESHUTDOWN);
+ 
+ 	dep->stream_capable = false;
+@@ -1593,7 +1593,8 @@ static int dwc3_prepare_trbs_linear(struct dwc3_ep *dep,
+ static int dwc3_prepare_trbs(struct dwc3_ep *dep)
+ {
+ 	struct dwc3_request	*req, *n;
+-	int			ret = 0;
++	int prepared = 0;
++	int ret;
+ 
+ 	BUILD_BUG_ON_NOT_POWER_OF_2(DWC3_TRB_NUM);
+ 
+@@ -1610,12 +1611,13 @@ static int dwc3_prepare_trbs(struct dwc3_ep *dep)
+ 	list_for_each_entry(req, &dep->started_list, list) {
+ 		if (req->num_pending_sgs > 0) {
+ 			ret = dwc3_prepare_trbs_sg(dep, req);
++			prepared += ret;
+ 			if (!ret || req->num_pending_sgs)
+-				return ret;
++				return prepared;
+ 		}
+ 
+ 		if (!dwc3_calc_trbs_left(dep))
+-			return ret;
++			return prepared;
+ 
+ 		/*
+ 		 * Don't prepare beyond a transfer. In DWC_usb32, its transfer
+@@ -1624,7 +1626,7 @@ static int dwc3_prepare_trbs(struct dwc3_ep *dep)
+ 		 */
+ 		if (dep->stream_capable && req->request.is_last &&
+ 		    !DWC3_MST_CAPABLE(&dep->dwc->hwparams))
+-			return ret;
++			return prepared;
+ 	}
+ 
+ 	list_for_each_entry_safe(req, n, &dep->pending_list, list) {
+@@ -1633,21 +1635,27 @@ static int dwc3_prepare_trbs(struct dwc3_ep *dep)
+ 		ret = usb_gadget_map_request_by_dev(dwc->sysdev, &req->request,
+ 						    dep->direction);
+ 		if (ret)
+-			return ret;
++			return prepared ? prepared : ret;
+ 
+ 		req->start_sg		= req->request.sg;
+ 		req->num_pending_sgs	= req->request.num_mapped_sgs;
+ 
+-		if (req->num_pending_sgs > 0) {
++		if (req->num_pending_sgs)
+ 			ret = dwc3_prepare_trbs_sg(dep, req);
+-			if (req->num_pending_sgs)
+-				return ret;
+-		} else {
++		else
+ 			ret = dwc3_prepare_trbs_linear(dep, req);
++
++		if (!ret) {
++			/* The last segment and its padding must fit together. */
++			usb_gadget_unmap_request_by_dev(dwc->sysdev, &req->request,
++							dep->direction);
++			req->num_pending_sgs = 0;
++			return prepared;
+ 		}
+ 
+-		if (!ret || !dwc3_calc_trbs_left(dep))
+-			return ret;
++		prepared += ret;
++		if (req->num_pending_sgs || !dwc3_calc_trbs_left(dep))
++			return prepared;
+ 
+ 		/*
+ 		 * Don't prepare beyond a transfer. In DWC_usb32, its transfer
+@@ -1656,10 +1664,10 @@ static int dwc3_prepare_trbs(struct dwc3_ep *dep)
+ 		 */
+ 		if (dep->stream_capable && req->request.is_last &&
+ 		    !DWC3_MST_CAPABLE(&dwc->hwparams))
+-			return ret;
++			return prepared;
+ 	}
+ 
+-	return ret;
++	return prepared;
+ }
+ 
+ static void dwc3_gadget_ep_cleanup_cancelled_requests(struct dwc3_ep *dep);
+@@ -1669,6 +1677,7 @@ static int __dwc3_gadget_kick_transfer(struct dwc3_ep *dep)
+ 	struct dwc3_gadget_ep_cmd_params params;
+ 	struct dwc3_request		*req;
+ 	int				starting;
++	int				prepared;
+ 	int				ret;
+ 	u32				cmd;
+ 
+@@ -1678,6 +1687,7 @@ static int __dwc3_gadget_kick_transfer(struct dwc3_ep *dep)
+ 	 * the case of reinitiating a stream or retrying an isoc transfer.
+ 	 */
+ 	ret = dwc3_prepare_trbs(dep);
++	prepared = ret;
+ 	if (ret < 0)
+ 		return ret;
+ 
+@@ -1714,6 +1724,7 @@ static int __dwc3_gadget_kick_transfer(struct dwc3_ep *dep)
+ 	}
+ 
+ 	ret = dwc3_send_gadget_ep_cmd(dep, cmd, &params);
++	marble_io_kick(dep, prepared, cmd, ret);
+ 	if (ret < 0) {
+ 		struct dwc3_request *tmp;
+ 
+@@ -1764,12 +1775,14 @@ static int __dwc3_stop_active_transfer(struct dwc3_ep *dep, bool force, bool int
+ 	u32 cmd;
+ 	int ret;
+ 
++	marble_io_before_end(dep);
+ 	cmd = DWC3_DEPCMD_ENDTRANSFER;
+ 	cmd |= force ? DWC3_DEPCMD_HIPRI_FORCERM : 0;
+ 	cmd |= interrupt ? DWC3_DEPCMD_CMDIOC : 0;
+ 	cmd |= DWC3_DEPCMD_PARAM(dep->resource_index);
+ 	memset(&params, 0, sizeof(params));
+ 	ret = dwc3_send_gadget_ep_cmd(dep, cmd, &params);
++	marble_io_link(dep->dwc, MI_END, ret, (dep->number << 8) | dep->resource_index);
+ 	/*
+ 	 * If the End Transfer command was timed out while the device is
+ 	 * not in SETUP phase, it's possible that an incoming Setup packet
+@@ -1787,9 +1800,13 @@ static int __dwc3_stop_active_transfer(struct dwc3_ep *dep, bool force, bool int
+ 
+ 	dep->resource_index = 0;
+ 
+-	if (!interrupt)
++	/*
++	 * Rejected commands leave no completion to wait for. A timeout,
++	 * however, can still be followed by the command interrupt.
++	 */
++	if (!interrupt || (ret && ret != -ETIMEDOUT))
+ 		dep->flags &= ~DWC3_EP_TRANSFER_STARTED;
+-	else if (!ret)
++	else
+ 		dep->flags |= DWC3_EP_END_TRANSFER_PENDING;
+ 
+ 	dep->flags &= ~DWC3_EP_DELAY_STOP;
+@@ -1981,7 +1998,8 @@ static int __dwc3_gadget_ep_queue(struct dwc3_ep *dep, struct dwc3_request *req)
+ {
+ 	struct dwc3		*dwc = dep->dwc;
+ 
+-	if (!dep->endpoint.desc || !dwc->pullups_connected || !dwc->connected) {
++	if (!(dep->flags & DWC3_EP_ENABLED) || !dep->endpoint.desc ||
++	    !dwc->pullups_connected || !dwc->connected) {
+ 		dev_dbg(dwc->dev, "%s: can't queue to disabled endpoint\n",
+ 				dep->name);
+ 		return -ESHUTDOWN;
+@@ -2002,6 +2020,7 @@ static int __dwc3_gadget_ep_queue(struct dwc3_ep *dep, struct dwc3_request *req)
+ 	req->request.status	= -EINPROGRESS;
+ 
+ 	trace_dwc3_ep_queue(req);
++	marble_io_dwc(req, MI_QUEUE, -EINPROGRESS, 0);
+ 
+ 	list_add_tail(&req->list, &dep->pending_list);
+ 	req->status = DWC3_REQUEST_STATUS_QUEUED;
+@@ -2176,6 +2195,10 @@ static int dwc3_gadget_ep_dequeue(struct usb_ep *ep,
+ 						DWC3_REQUEST_STATUS_DEQUEUED);
+ 
+ 			dep->flags &= ~DWC3_EP_WAIT_TRANSFER_COMPLETE;
++			if (!(dep->flags & (DWC3_EP_TRANSFER_STARTED |
++					    DWC3_EP_END_TRANSFER_PENDING |
++					    DWC3_EP_DELAY_STOP)))
++				dwc3_gadget_ep_cleanup_cancelled_requests(dep);
+ 
+ 			goto out;
+ 		}
+@@ -2698,6 +2721,7 @@ static int __dwc3_gadget_start(struct dwc3 *dwc);
+ static int dwc3_gadget_soft_disconnect(struct dwc3 *dwc)
+ {
+ 	unsigned long flags;
++	bool wait_setup;
+ 	int ret;
+ 
+ 	spin_lock_irqsave(&dwc->lock, flags);
+@@ -2723,6 +2747,10 @@ static int dwc3_gadget_soft_disconnect(struct dwc3 *dwc)
+ 	 * bit.
+ 	 */
+ 	dwc3_stop_active_transfers(dwc);
++	/* Serialize arming the wait with the EP0 completion interrupt. */
++	wait_setup = dwc->ep0state != EP0_SETUP_PHASE;
++	if (wait_setup)
++		reinit_completion(&dwc->ep0_in_setup);
+ 	spin_unlock_irqrestore(&dwc->lock, flags);
+ 
+ 	/*
+@@ -2732,15 +2760,15 @@ static int dwc3_gadget_soft_disconnect(struct dwc3 *dwc)
+ 	 * stall the transfer, and move back to the SETUP phase, so that any
+ 	 * pending endxfers can be executed.
+ 	 */
+-	if (dwc->ep0state != EP0_SETUP_PHASE) {
+-		reinit_completion(&dwc->ep0_in_setup);
+-
++	if (wait_setup) {
+ 		ret = wait_for_completion_timeout(&dwc->ep0_in_setup,
+ 				msecs_to_jiffies(DWC3_PULL_UP_TIMEOUT));
+ 		if (ret == 0) {
+-			dev_warn(dwc->dev, "wait for SETUP phase timed out\n");
+ 			spin_lock_irqsave(&dwc->lock, flags);
+-			dwc3_ep0_reset_state(dwc);
++			if (dwc->ep0state != EP0_SETUP_PHASE) {
++				dev_warn(dwc->dev, "wait for SETUP phase timed out\n");
++				dwc3_ep0_reset_state(dwc);
++			}
+ 			spin_unlock_irqrestore(&dwc->lock, flags);
+ 		}
+ 	}
+@@ -2753,6 +2781,7 @@ static int dwc3_gadget_soft_disconnect(struct dwc3 *dwc)
+ 	 * DSTS.DEVCTLHLT.
+ 	 */
+ 	ret = dwc3_gadget_run_stop(dwc, false);
++	marble_io_link(dwc, MI_DISCONNECT, ret, wait_setup);
+ 
+ 	/*
+ 	 * Stop the gadget after controller is halted, so that if needed, the
+@@ -2780,12 +2809,31 @@ static int dwc3_gadget_soft_connect(struct dwc3 *dwc)
+ 	 * (DCTL.CSftRst) before enabling the run/stop bit.
+ 	 */
+ 	ret = dwc3_core_soft_reset(dwc);
+-	if (ret)
++	if (ret) {
++		marble_io_link(dwc, MI_CONNECT, ret, 1);
++		return ret;
++	}
++
++	ret = dwc3_event_buffers_setup(dwc);
++	if (ret) {
++		marble_io_link(dwc, MI_CONNECT, ret, 2);
++		return ret;
++	}
++
++	ret = __dwc3_gadget_start(dwc);
++	if (ret) {
++		marble_io_link(dwc, MI_CONNECT, ret, 3);
+ 		return ret;
++	}
++
++	ret = dwc3_gadget_run_stop(dwc, true);
++	marble_io_link(dwc, MI_CONNECT, ret, 4);
++	if (ret) {
++		dev_err_ratelimited(dwc->dev, "failed to start gadget: %d\n", ret);
++		dwc3_gadget_soft_disconnect(dwc);
++	}
+ 
+-	dwc3_event_buffers_setup(dwc);
+-	__dwc3_gadget_start(dwc);
+-	return dwc3_gadget_run_stop(dwc, true);
++	return ret;
+ }
+ 
+ static int dwc3_gadget_pullup(struct usb_gadget *g, int is_on)
+@@ -2859,6 +2907,7 @@ static void dwc3_gadget_enable_irq(struct dwc3 *dwc)
+ 		reg |= DWC3_DEVTEN_U3L2L1SUSPEN;
+ 
+ 	dwc3_writel(dwc, DWC3_DEVTEN, reg);
++	marble_control(dwc, "DEVTEN", reg, NULL);
+ }
+ 
+ static void dwc3_gadget_disable_irq(struct dwc3 *dwc)
+@@ -2917,6 +2966,8 @@ static int __dwc3_gadget_start(struct dwc3 *dwc)
+ 	int			ret = 0;
+ 	u32			reg;
+ 
++	marble_control(dwc, "GADGET_START", 0, NULL);
++
+ 	/*
+ 	 * Use IMOD if enabled via dwc->imod_interval. Otherwise, if
+ 	 * the core supports IMOD, disable it.
+@@ -2993,7 +3044,11 @@ static int __dwc3_gadget_start(struct dwc3 *dwc)
+ 	dwc->ep0_bounced = false;
+ 	dwc->link_state = DWC3_LINK_STATE_SS_DIS;
+ 	dwc->delayed_status = false;
+-	dwc3_ep0_out_start(dwc);
++	ret = dwc3_ep0_out_start(dwc);
++	if (ret) {
++		__dwc3_gadget_ep_disable(dwc->eps[1]);
++		goto err1;
++	}
+ 
+ 	dwc3_gadget_enable_irq(dwc);
+ 	dwc3_enable_susphy(dwc, true);
+@@ -3027,6 +3082,7 @@ static int dwc3_gadget_start(struct usb_gadget *g,
+ 	spin_lock_irqsave(&dwc->lock, flags);
+ 	dwc->gadget_driver	= driver;
+ 	spin_unlock_irqrestore(&dwc->lock, flags);
++	marble_io_watch(dwc, true);
+ 
+ 	if (dwc->sys_wakeup)
+ 		device_wakeup_enable(dwc->sysdev);
+@@ -3046,6 +3102,7 @@ static int dwc3_gadget_stop(struct usb_gadget *g)
+ 	struct dwc3		*dwc = gadget_to_dwc(g);
+ 	unsigned long		flags;
+ 
++	marble_io_watch(dwc, false);
+ 	if (dwc->sys_wakeup)
+ 		device_wakeup_disable(dwc->sysdev);
+ 
+@@ -3554,9 +3611,6 @@ static int dwc3_gadget_ep_reclaim_completed_trb(struct dwc3_ep *dep,
+ 	count = trb->size & DWC3_TRB_SIZE_MASK;
+ 	req->remaining += count;
+ 
+-	if ((trb->ctrl & DWC3_TRB_CTRL_HWO) && status != -ESHUTDOWN)
+-		return 1;
+-
+ 	if (event->status & DEPEVT_STATUS_SHORT &&
+ 	    !(trb->ctrl & DWC3_TRB_CTRL_CHN))
+ 		return 1;
+@@ -3578,12 +3632,30 @@ static int dwc3_gadget_ep_reclaim_trb_sg(struct dwc3_ep *dep,
+ {
+ 	struct dwc3_trb *trb;
+ 	unsigned int num_completed_trbs = req->num_trbs;
++	bool bulk = usb_endpoint_xfer_bulk(dep->endpoint.desc);
++	bool skipped = false;
+ 	unsigned int i;
+ 	int ret = 0;
+ 
+ 	for (i = 0; i < num_completed_trbs; i++) {
++		u32 ctrl;
++
+ 		trb = &dep->trb_pool[dep->trb_dequeue];
++		ctrl = READ_ONCE(trb->ctrl);
++		if (bulk && !status) {
++			if ((ctrl & DWC3_TRB_CTRL_HWO) && !skipped) {
++				marble_io_dwc(req, MI_OWNED, status, ctrl);
++				return 1;
++			}
++
++			/* Read the residual only after observing ownership. */
++			dma_rmb();
++			skipped = !req->direction && (ctrl & DWC3_TRB_CTRL_CHN) &&
++				  (skipped || (event->status & DEPEVT_STATUS_SHORT) ||
++				   (trb->size & DWC3_TRB_SIZE_MASK));
++		}
+ 
++		marble_io_dwc(req, MI_RECLAIM, status, ctrl);
+ 		ret = dwc3_gadget_ep_reclaim_completed_trb(dep, req,
+ 				trb, event, status);
+ 		if (ret)
+@@ -3605,12 +3677,14 @@ static int dwc3_gadget_ep_cleanup_completed_request(struct dwc3_ep *dep,
+ 	int request_status;
+ 	int ret;
+ 
++	marble_io_dwc(req, MI_EVENT, status, (event->endpoint_event << 8) | event->status);
+ 	ret = dwc3_gadget_ep_reclaim_trb_sg(dep, req, event, status);
+ 
+ 	req->request.actual = req->request.length - req->remaining;
+ 
++	/* An incomplete head must be kicked before another reclaim. */
+ 	if (!dwc3_gadget_ep_request_completed(req))
+-		goto out;
++		return 1;
+ 
+ 	/*
+ 	 * The event status only reflects the status of the TRB with IOC set.
+@@ -3642,7 +3716,6 @@ static int dwc3_gadget_ep_cleanup_completed_request(struct dwc3_ep *dep,
+ 
+ 	dwc3_gadget_giveback(dep, req, request_status);
+ 
+-out:
+ 	return ret;
+ }
+ 
+@@ -3673,8 +3746,8 @@ static bool dwc3_gadget_ep_should_continue(struct dwc3_ep *dep)
+ 	struct dwc3_request	*req;
+ 	struct dwc3		*dwc = dep->dwc;
+ 
+-	if (!dep->endpoint.desc || !dwc->pullups_connected ||
+-	    !dwc->connected)
++	if (!(dep->flags & DWC3_EP_ENABLED) || !dep->endpoint.desc ||
++	    !dwc->pullups_connected || !dwc->connected)
+ 		return false;
+ 
+ 	if (!list_empty(&dep->pending_list))
+@@ -3851,6 +3924,7 @@ static void dwc3_gadget_endpoint_command_complete(struct dwc3_ep *dep,
+ 	}
+ 
+ 	if ((dep->flags & DWC3_EP_DELAY_START) &&
++	    (dep->flags & DWC3_EP_ENABLED) && dep->endpoint.desc &&
+ 	    !usb_endpoint_xfer_isoc(dep->endpoint.desc))
+ 		__dwc3_gadget_kick_transfer(dep);
+ 
+@@ -4135,6 +4209,7 @@ static void dwc3_gadget_reset_interrupt(struct dwc3 *dwc)
+ 	u32			reg;
+ 
+ 	dwc->suspended = false;
++	marble_control(dwc, "RESET", 0, NULL);
+ 
+ 	/*
+ 	 * Ideally, dwc3_reset_gadget() would trigger the function
+@@ -4222,6 +4297,7 @@ static void dwc3_gadget_conndone_interrupt(struct dwc3 *dwc)
+ 	reg = dwc3_readl(dwc, DWC3_DSTS);
+ 	speed = reg & DWC3_DSTS_CONNECTSPD;
+ 	dwc->speed = speed;
++	marble_control(dwc, "CONNECT_DONE", reg, NULL);
+ 
+ 	if (DWC3_IP_IS(DWC32))
+ 		lanes = DWC3_DSTS_CONNLANES(reg) + 1;
+diff --git a/drivers/usb/dwc3/gadget.h b/drivers/usb/dwc3/gadget.h
+index 45f113b3c146c5e208003fd3a3f0dcb47d3b4ead..0f20cf1238fe28a4bf62f8b713ec68d1d9c49cd5 100644
+--- a/drivers/usb/dwc3/gadget.h
++++ b/drivers/usb/dwc3/gadget.h
+@@ -109,7 +109,7 @@ void dwc3_gadget_giveback(struct dwc3_ep *dep, struct dwc3_request *req,
+ 
+ void dwc3_ep0_interrupt(struct dwc3 *dwc,
+ 		const struct dwc3_event_depevt *event);
+-void dwc3_ep0_out_start(struct dwc3 *dwc);
++int dwc3_ep0_out_start(struct dwc3 *dwc);
+ void dwc3_ep0_end_control_data(struct dwc3 *dwc, struct dwc3_ep *dep);
+ void dwc3_ep0_stall_and_restart(struct dwc3 *dwc);
+ int __dwc3_gadget_ep0_set_halt(struct usb_ep *ep, int value);
+diff --git a/drivers/usb/dwc3/host.c b/drivers/usb/dwc3/host.c
+index 3f075c57605cb562f733761f271f3ecb75173cd5..e61317b1df433385caa104f202955014eefe0849 100644
+--- a/drivers/usb/dwc3/host.c
++++ b/drivers/usb/dwc3/host.c
+@@ -53,7 +53,12 @@ static void dwc3_power_off_all_roothub_ports(struct dwc3 *dwc)
+ 		for (i = 1; i <= port_num; i++) {
+ 			offset = op_regs_base + XHCI_PORTSC_BASE + 0x10 * (i - 1);
+ 			reg = readl(xhci_regs + offset);
+-			reg &= ~PORT_POWER;
++			if (reg == U32_MAX)
++				continue;
++
++			/* Keep sticky fields except PP. Do not ack changes or start a reset. */
++			reg &= PORT_PLS_MASK | PORT_LED_MASK | PORT_WKCONN_E |
++			       PORT_WKDISC_E | PORT_WKOC_E;
+ 			writel(reg, xhci_regs + offset);
+ 		}
+ 
+diff --git a/drivers/usb/dwc3/marble-io.c b/drivers/usb/dwc3/marble-io.c
+new file mode 100644
+index 0000000000000000000000000000000000000000..0990ad1dbd8895ca6614da5338c74cd6b0a668fa
+--- /dev/null
++++ b/drivers/usb/dwc3/marble-io.c
+@@ -0,0 +1,965 @@
++// SPDX-License-Identifier: GPL-2.0
++/* Bounded FunctionFS flight recorder for the Marble diagnostic kernel. */
++#include <linux/usb/marble_io.h>
++
++#ifdef MARBLE_IO_ENABLED
++#include <linux/bitmap.h>
++#include <linux/crc32.h>
++#include <linux/fs.h>
++#include <linux/unaligned.h>
++#include <linux/hashtable.h>
++#include <linux/kernel_stat.h>
++#include <linux/ktime.h>
++#include <linux/mutex.h>
++#include <linux/pm_runtime.h>
++#include <linux/moduleparam.h>
++#include <linux/proc_fs.h>
++#include <linux/seq_file.h>
++#include <linux/sizes.h>
++#include <linux/usb/gadget.h>
++
++#include "core.h"
++#include "io.h"
++
++#define MI_ACTIVE	128
++#define MI_LOG		512
++
++/* Stop admitting new requests while allowing active records to drain. */
++static bool mi_enabled = true;
++module_param_named(marble_record, mi_enabled, bool, 0600);
++
++/* Only explicit test frames can set bits. Zero means unavailable. */
++static unsigned long mi_nonce;
++module_param_named(marble_nonce, mi_nonce, ulong, 0600);
++
++struct mi_sample {
++	u32 probe;
++	u64 generation;
++	u32 offset;
++	u32 pages;
++	u32 entries;
++	u32 mapped;
++	u32 peak;
++	u32 retired;
++	int usb_status;
++	bool mapped_valid;
++	bool invalid;
++	u64 seq;
++	u64 id;
++	u64 ns;
++	u32 requested;
++	u32 actual;
++	int status;
++	u32 flags;
++	u32 sg;
++	u32 trbs;
++	u32 ctrl;
++	u32 info;
++	u32 seen;
++	u8 ep;
++	u8 resource;
++	u8 cmd;
++	u8 step;
++	u8 pm;
++	u8 function;
++	u8 enqueue;
++	u8 dequeue;
++};
++
++/* Keys are compared only, never dereferenced or exported. */
++struct mi_live {
++	struct hlist_node node;
++	const void *key;
++	const struct kiocb *aio;
++	struct mi_sample sample;
++	bool resfd;
++};
++
++static const char * const mi_names[] = {
++	"FFS_SUBMIT", "DWC3_QUEUE", "DWC3_KICK", "DWC3_EVENT", "DWC3_RECLAIM",
++	"DWC3_GIVEBACK", "FFS_COMPLETE", "KIOCB_COMPLETE", "AIO_EVENTFD",
++	"FFS_REJECT", "HWO_WAIT", "END_TRANSFER", "CONNECT", "DISCONNECT", "EP0_SETUP",
++};
++
++static const char * const mi_functions[] = { "link", "adb", "fastboot", "mtp", "other" };
++static DEFINE_RAW_SPINLOCK(mi_lock);
++static DEFINE_HASHTABLE(mi_lookup, 7);
++static DECLARE_BITMAP(mi_used, MI_ACTIVE);
++static struct mi_live mi_slots[MI_ACTIVE];
++static struct mi_sample mi_log[MI_LOG];
++static struct mi_sample mi_last[3];
++static struct mi_sample mi_error[3];
++static u64 mi_counts[3][MI_COUNT];
++static u64 mi_seq;
++static u64 mi_id;
++static u64 mi_dropped;
++static u64 mi_invalid;
++static u64 mi_generation[MI_ACTIVE];
++static unsigned int mi_active;
++
++static struct mi_live *mi_find(const void *key)
++{
++	struct mi_live *slot;
++
++	hash_for_each_possible(mi_lookup, slot, node, (unsigned long)key) {
++		if (slot->key == key)
++			return slot;
++	}
++	return NULL;
++}
++
++static void mi_drop(struct mi_live *slot)
++{
++	hash_del(&slot->node);
++	__clear_bit(slot - mi_slots, mi_used);
++	WRITE_ONCE(mi_active, mi_active - 1);
++}
++
++static void mi_append(struct mi_sample *s, enum marble_io_stage step, int status, u32 info)
++{
++	unsigned int dir = s->id ? 1 + !!(s->ep & USB_DIR_IN) : 0;
++
++	s->seq = ++mi_seq;
++	s->ns = ktime_get_mono_fast_ns();
++	s->step = step;
++	s->seen |= BIT(step);
++	s->status = status;
++	s->info = info;
++	mi_log[(s->seq - 1) % MI_LOG] = *s;
++	mi_counts[dir][step]++;
++	mi_last[dir] = *s;
++	if (status < 0 && status != -EINPROGRESS)
++		mi_error[dir] = *s;
++}
++
++/*
++ * Scan at most one page for framing, then up to four whole test pages.
++ * No DMA-owned memory, partial pages or untagged payload checksums.
++ * Bits 0..3 indicate sampled pages, 4..7 mismatches, 8..19 framing.
++ */
++u32 marble_ffs_check(const void *buf, size_t len)
++{
++	unsigned long nonce = READ_ONCE(mi_nonce);
++	const u8 *p = buf;
++	u32 i, mask = 0;
++	size_t off;
++
++	if (!nonce || !READ_ONCE(mi_enabled) || !buf || len < SZ_4K ||
++	    !in_task() || irqs_disabled())
++		return 0;
++
++	for (off = 0; off < SZ_4K && off <= len - SZ_4K; off++) {
++		if (p[off] == 'M' && !memcmp(p + off, "MBL321pg", 8) &&
++		    get_unaligned_le64(p + off + 8) == nonce)
++			break;
++	}
++	if (off == SZ_4K || off > len - SZ_4K)
++		return 0;
++	p += off;
++	len -= off;
++	for (i = 0; i < 4 && len >= SZ_4K; i++, p += SZ_4K, len -= SZ_4K) {
++		if (memcmp(p, "MBL321pg", 8) || get_unaligned_le64(p + 8) != nonce)
++			continue;
++		mask |= BIT(i);
++		if ((crc32_le(~0U, p, SZ_4K - 4) ^ ~0U) != get_unaligned_le32(p + SZ_4K - 4))
++			mask |= BIT(i + 4);
++	}
++	return mask | (off << 8);
++}
++
++void marble_ffs_received(const struct kiocb *iocb, const void *buf, size_t len)
++{
++	u32 probe = marble_ffs_check(buf, len);
++	struct mi_live *slot;
++	unsigned long flags;
++
++	if (!probe)
++		return;
++	raw_spin_lock_irqsave(&mi_lock, flags);
++	slot = mi_find(iocb);
++	if (slot && slot->aio == iocb)
++		slot->sample.probe = probe;
++	raw_spin_unlock_irqrestore(&mi_lock, flags);
++}
++
++void marble_ffs_submit(struct usb_ep *ep, struct usb_request *req,
++		       struct kiocb *iocb, const char *name, u32 probe)
++{
++	struct mi_live *slot;
++	unsigned long flags;
++	unsigned int i;
++	unsigned int fn = 1;
++
++	if (!READ_ONCE(mi_enabled) || !ep->desc || !usb_endpoint_xfer_bulk(ep->desc))
++		return;
++	while (fn < ARRAY_SIZE(mi_functions) - 1 &&
++	       (!name || strcmp(name, mi_functions[fn])))
++		fn++;
++
++	raw_spin_lock_irqsave(&mi_lock, flags);
++	i = find_first_zero_bit(mi_used, MI_ACTIVE);
++	if (i == MI_ACTIVE || mi_find(req)) {
++		mi_dropped++;
++		goto out;
++	}
++	__set_bit(i, mi_used);
++	slot = &mi_slots[i];
++	*slot = (struct mi_live) {
++		.key = req,
++		.sample = {
++			.id = ++mi_id,
++			.generation = ++mi_generation[i],
++			.probe = probe,
++			.entries = req->num_sgs,
++			.offset = req->num_sgs ? req->sg->offset : offset_in_page(req->buf),
++			.requested = req->length,
++			.ep = ep->desc->bEndpointAddress,
++			.function = fn,
++		},
++	};
++	if (req->length)
++		slot->sample.pages = DIV_ROUND_UP((u64)slot->sample.offset + req->length,
++						  PAGE_SIZE);
++	if (iocb && (iocb->ki_flags & IOCB_AIO_RW)) {
++		slot->aio = iocb;
++		slot->resfd = iocb->ki_flags & IOCB_EVENTFD;
++	}
++	hash_add(mi_lookup, &slot->node, (unsigned long)req);
++	WRITE_ONCE(mi_active, mi_active + 1);
++	mi_append(&slot->sample, MI_SUBMIT, 0, req->zero);
++out:
++	raw_spin_unlock_irqrestore(&mi_lock, flags);
++}
++
++void marble_ffs_done(struct usb_request *req, int reject)
++{
++	struct mi_live *slot;
++	unsigned long flags;
++
++	raw_spin_lock_irqsave(&mi_lock, flags);
++	slot = mi_find(req);
++	if (slot) {
++		slot->sample.usb_status = reject ? reject : req->status;
++		slot->sample.actual = reject ? 0 : req->actual;
++		mi_append(&slot->sample, reject ? MI_REJECT : MI_FFS,
++			  reject ? reject : req->status, 0);
++		if (slot->aio) {
++			/* The USB request can be freed before AIO signals. */
++			hash_del(&slot->node);
++			slot->key = slot->aio;
++			hash_add(mi_lookup, &slot->node, (unsigned long)slot->key);
++		} else {
++			mi_drop(slot);
++		}
++	}
++	raw_spin_unlock_irqrestore(&mi_lock, flags);
++}
++
++void marble_io_aio(const struct kiocb *iocb, enum marble_io_stage step, long result)
++{
++	struct mi_live *slot;
++	unsigned long flags;
++
++	if (!READ_ONCE(mi_active))
++		return;
++
++	raw_spin_lock_irqsave(&mi_lock, flags);
++	slot = mi_find(iocb);
++	if (slot && slot->aio == iocb) {
++		mi_append(&slot->sample, step, result < 0 ? result : 0, result);
++		if (step == MI_EVENTFD || !slot->resfd)
++			mi_drop(slot);
++	}
++	raw_spin_unlock_irqrestore(&mi_lock, flags);
++}
++
++void marble_io_dwc(struct dwc3_request *req, enum marble_io_stage step, int status, u32 info)
++{
++	struct dwc3_ep *dep = req->dep;
++	struct mi_sample *s;
++	struct mi_live *slot;
++	unsigned long flags;
++
++	if (!READ_ONCE(mi_active))
++		return;
++
++	raw_spin_lock_irqsave(&mi_lock, flags);
++	slot = mi_find(&req->request);
++	if (slot) {
++		s = &slot->sample;
++		s->actual = req->request.actual;
++		s->resource = dep->resource_index;
++		s->flags = dep->flags;
++		s->sg = req->num_pending_sgs;
++		s->trbs = req->num_trbs;
++		s->enqueue = dep->trb_enqueue;
++		s->dequeue = dep->trb_dequeue;
++		s->pm = READ_ONCE(dep->dwc->dev->power.runtime_status);
++		if (step == MI_RECLAIM || step == MI_OWNED)
++			s->ctrl = info;
++		if (step == MI_KICK) {
++			s->cmd = DWC3_DEPCMD_CMD(info);
++			s->peak = max(s->peak, s->trbs);
++			s->mapped = req->request.num_mapped_sgs;
++			s->mapped_valid = true;
++		}
++		if (step == MI_RECLAIM)
++			s->retired++;
++		if (step == MI_GIVEBACK)
++			s->usb_status = status;
++		if (!s->invalid && (s->actual > s->requested ||
++				    (s->mapped_valid && s->mapped > s->entries))) {
++			s->invalid = true;
++			mi_invalid++;
++		}
++		mi_append(s, step, status, info);
++	}
++	raw_spin_unlock_irqrestore(&mi_lock, flags);
++}
++
++void marble_io_kick(struct dwc3_ep *dep, int prepared, u32 cmd, int status)
++{
++	struct dwc3_request *req;
++
++	if (!READ_ONCE(mi_active))
++		return;
++
++	/* An update publishes only the new suffix of the started list. */
++	list_for_each_entry_reverse(req, &dep->started_list, list) {
++		marble_io_dwc(req, MI_KICK, status, cmd);
++		if (DWC3_DEPCMD_CMD(cmd) == DWC3_DEPCMD_UPDATETRANSFER) {
++			if (req->num_trbs >= prepared)
++				break;
++			prepared -= req->num_trbs;
++		}
++	}
++}
++
++void marble_io_link(struct dwc3 *dwc, enum marble_io_stage step, int status, u32 info)
++{
++	struct mi_sample sample = {};
++	unsigned long flags;
++
++	if (!READ_ONCE(mi_enabled))
++		return;
++	sample.pm = READ_ONCE(dwc->dev->power.runtime_status);
++	raw_spin_lock_irqsave(&mi_lock, flags);
++	mi_append(&sample, step, status, info);
++	raw_spin_unlock_irqrestore(&mi_lock, flags);
++}
++
++static const char *mi_reason(const struct mi_sample *s)
++{
++	if (s->seen & BIT(MI_REJECT))
++		return "reject";
++	if (!(s->seen & (BIT(MI_GIVEBACK) | BIT(MI_FFS))))
++		return "unavailable";
++	switch (s->usb_status) {
++	case -ECONNRESET:
++		return "cancel";
++	case -ESHUTDOWN:
++		return "shutdown";
++	case 0:
++		return s->actual < s->requested ? "short" : "full";
++	default:
++		return "error";
++	}
++}
++
++static void mi_print(struct seq_file *m, const char *tag, const struct mi_sample *s)
++{
++	const char *cmd = "-";
++
++	if (!s->seq)
++		return;
++	if (s->cmd == DWC3_DEPCMD_STARTTRANSFER)
++		cmd = "START_TRANSFER";
++	else if (s->cmd == DWC3_DEPCMD_UPDATETRANSFER)
++		cmd = "UPDATE_TRANSFER";
++
++	seq_printf(m, "%s seq=%llu ns=%llu id=%llu %s ep=%02x %s %s mask=%x len=%u actual=%u status=%d pending_sgs=%u trbs=%u ctrl=%08x resource=%u flags=%x enq=%u deq=%u cmd=%s pm=%u info=%08x",
++		   tag, s->seq, s->ns, s->id, mi_functions[s->function], s->ep,
++		   s->id ? (s->ep & USB_DIR_IN ? "IN" : "OUT") : "CTL",
++		   mi_names[s->step], s->seen, s->requested, s->actual, s->status,
++		   s->sg, s->trbs, s->ctrl, s->resource, s->flags, s->enqueue,
++		   s->dequeue, cmd, s->pm, s->info);
++	seq_printf(m, " gen=%llu off=%u pages=%u sg=%u mapped=%u map_valid=%u peak=%u retired=%u usb=%d reason=%s invalid=%u probe=%x\n",
++		   s->generation, s->offset, s->pages, s->entries, s->mapped, s->mapped_valid,
++		   s->peak, s->retired, s->usb_status, mi_reason(s), s->invalid, s->probe);
++}
++
++/*
++ * Keep the controller borrowed only between gadget start and stop. Never
++ * hold this mutex on the submit, interrupt or End Transfer paths.
++ */
++static DEFINE_MUTEX(mi_watch_lock);
++static struct dwc3 *mi_watched;
++
++struct mi_hw {
++	u64 id;
++	u64 ns;
++	u32 ctrl;
++	u32 size;
++	u32 events;
++	u32 cached;
++	u32 pending;
++	u32 dsts;
++	u32 cmd;
++	u32 par[3];
++	u32 irq;
++	u32 irqs;
++	u32 role;
++	u32 sw_role;
++	u32 deq;
++	u32 ep;
++};
++
++static struct mi_hw mi_ended[2];
++
++void marble_io_watch(struct dwc3 *dwc, bool start)
++{
++	mutex_lock(&mi_watch_lock);
++	if (start && !mi_watched)
++		mi_watched = dwc;
++	else if (!start && mi_watched == dwc)
++		mi_watched = NULL;
++	mutex_unlock(&mi_watch_lock);
++}
++
++/*
++ * The first started request owns the next unretired TRB. The original
++ * request TRB may already have wrapped. Do not inspect payloads or
++ * acknowledge events. Hardware may still advance between reads.
++ */
++static void mi_hw_capture(struct dwc3_ep *dep, struct mi_hw *out)
++{
++	struct dwc3 *dwc = dep->dwc;
++	struct dwc3_request *req;
++	struct dwc3_trb *trb;
++	struct mi_live *slot;
++	struct mi_hw hw = {};
++	unsigned long flags;
++	u32 ep = dep->number;
++
++	lockdep_assert_held(&dwc->lock);
++	if (dep->type != USB_ENDPOINT_XFER_BULK || !dep->trb_pool ||
++	    dep->trb_dequeue >= DWC3_TRB_NUM - 1 ||
++	    !list_empty(&dep->cancelled_list))
++		return;
++
++	req = list_first_entry_or_null(&dep->started_list, struct dwc3_request, list);
++	if (!req || !req->num_trbs)
++		return;
++
++	raw_spin_lock_irqsave(&mi_lock, flags);
++	slot = mi_find(&req->request);
++	if (slot) {
++		hw.id = slot->sample.id;
++		hw.ep = slot->sample.ep;
++	}
++	raw_spin_unlock_irqrestore(&mi_lock, flags);
++	if (!hw.id)
++		return;
++
++	hw.ns = ktime_get_mono_fast_ns();
++	hw.deq = dep->trb_dequeue;
++	trb = &dep->trb_pool[hw.deq];
++	hw.ctrl = READ_ONCE(trb->ctrl);
++	dma_rmb();
++	hw.size = READ_ONCE(trb->size);
++	hw.sw_role = READ_ONCE(dwc->current_dr_role);
++	hw.role = DWC3_GCTL_PRTCAP(dwc3_readl(dwc, DWC3_GCTL));
++	hw.events = dwc3_readl(dwc, DWC3_GEVNTCOUNT(0));
++	if (dwc->ev_buf) {
++		hw.cached = READ_ONCE(dwc->ev_buf->count);
++		hw.pending = READ_ONCE(dwc->ev_buf->flags);
++	}
++	hw.dsts = dwc3_readl(dwc, DWC3_DSTS);
++	hw.cmd = dwc3_readl(dwc, DWC3_DEPCMD(ep));
++	hw.par[0] = dwc3_readl(dwc, DWC3_DEPCMDPAR0(ep));
++	hw.par[1] = dwc3_readl(dwc, DWC3_DEPCMDPAR1(ep));
++	hw.par[2] = dwc3_readl(dwc, DWC3_DEPCMDPAR2(ep));
++	hw.irq = dwc->irq_gadget;
++	hw.irqs = kstat_irqs_usr(hw.irq);
++	*out = hw;
++}
++
++void marble_io_before_end(struct dwc3_ep *dep)
++{
++	struct mi_hw hw = {};
++	unsigned long flags;
++
++	if (!READ_ONCE(mi_enabled) || !READ_ONCE(mi_active))
++		return;
++
++	mi_hw_capture(dep, &hw);
++	if (!hw.id)
++		return;
++
++	raw_spin_lock_irqsave(&mi_lock, flags);
++	mi_ended[!!(hw.ep & USB_DIR_IN)] = hw;
++	raw_spin_unlock_irqrestore(&mi_lock, flags);
++}
++
++static void mi_hw_print(struct seq_file *m, const char *tag, const struct mi_hw *hw)
++{
++	if (!hw->id)
++		return;
++
++	seq_printf(m, "hw %s ep=%02x id=%llu ns=%llu deq=%u ctrl=%08x size=%08x",
++		   tag, hw->ep, hw->id, hw->ns, hw->deq, hw->ctrl, hw->size);
++	seq_printf(m, " HWO=%u CHN=%u IOC=%u LST=%u",
++		   !!(hw->ctrl & DWC3_TRB_CTRL_HWO), !!(hw->ctrl & DWC3_TRB_CTRL_CHN),
++		   !!(hw->ctrl & DWC3_TRB_CTRL_IOC), !!(hw->ctrl & DWC3_TRB_CTRL_LST));
++	seq_printf(m, " gev=%08x cached=%u pending=%x dsts=%08x cmd=%08x status=%u",
++		   hw->events, hw->cached, hw->pending, hw->dsts, hw->cmd,
++		   DWC3_DEPCMD_STATUS(hw->cmd));
++	seq_printf(m, " par=%08x/%08x/%08x role=%u sw=%u irq=%u hits=%u\n",
++		   hw->par[0], hw->par[1], hw->par[2], hw->role, hw->sw_role,
++		   hw->irq, hw->irqs);
++}
++
++static void mi_hw_summary(struct seq_file *m)
++{
++	struct mi_hw live[2] = {}, ended[2];
++	unsigned long flags;
++	struct dwc3 *dwc;
++	unsigned int i;
++
++	/* Do not resume an idle device or wait for a busy controller lock. */
++	mutex_lock(&mi_watch_lock);
++	dwc = mi_watched;
++	if (dwc && READ_ONCE(mi_enabled) && READ_ONCE(mi_active) &&
++	    pm_runtime_get_if_in_use(dwc->dev) > 0) {
++		if (spin_trylock_irqsave(&dwc->lock, flags)) {
++			if (dwc->pullups_connected && dwc->gadget_driver &&
++			    dwc->current_dr_role == DWC3_GCTL_PRTCAP_DEVICE) {
++				for (i = 2; i < dwc->num_eps; i++) {
++					struct dwc3_ep *dep = dwc->eps[i];
++
++					if (dep && !live[i & 1].id)
++						mi_hw_capture(dep, &live[i & 1]);
++				}
++			}
++			spin_unlock_irqrestore(&dwc->lock, flags);
++		}
++		pm_runtime_put(dwc->dev);
++	}
++	mutex_unlock(&mi_watch_lock);
++
++	raw_spin_lock_irqsave(&mi_lock, flags);
++	memcpy(ended, mi_ended, sizeof(ended));
++	raw_spin_unlock_irqrestore(&mi_lock, flags);
++	for (i = 0; i < ARRAY_SIZE(ended); i++) {
++		mi_hw_print(m, "live", &live[i]);
++		mi_hw_print(m, "end", &ended[i]);
++	}
++}
++
++static int mi_summary(struct seq_file *m, void *unused)
++{
++	struct mi_sample last, error;
++	unsigned long flags;
++	unsigned int i, j, active;
++	u64 totals[MI_COUNT];
++	u64 drops, seq, invalid;
++
++	raw_spin_lock_irqsave(&mi_lock, flags);
++	drops = mi_dropped;
++	invalid = mi_invalid;
++	active = mi_active;
++	seq = mi_seq;
++	raw_spin_unlock_irqrestore(&mi_lock, flags);
++	seq_printf(m, "seq=%llu active=%u dropped=%llu history=%d\n", seq, active, drops, MI_LOG);
++	seq_printf(m, "recorder enabled=%u overflow=%llu invalid=%llu\n",
++		   READ_ONCE(mi_enabled), seq > MI_LOG ? seq - MI_LOG : 0, invalid);
++	mi_hw_summary(m);
++	for (i = 0; i < ARRAY_SIZE(mi_last); i++) {
++		raw_spin_lock_irqsave(&mi_lock, flags);
++		last = mi_last[i];
++		error = mi_error[i];
++		memcpy(totals, mi_counts[i], sizeof(totals));
++		raw_spin_unlock_irqrestore(&mi_lock, flags);
++		seq_puts(m, i ? (i == 1 ? "OUT" : "IN") : "CTL");
++		for (j = 0; j < MI_COUNT; j++)
++			seq_printf(m, " %s=%llu", mi_names[j], totals[j]);
++		seq_putc(m, '\n');
++		mi_print(m, "last", &last);
++		mi_print(m, "error", &error);
++	}
++	for (i = 0; i < MI_ACTIVE; i++) {
++		raw_spin_lock_irqsave(&mi_lock, flags);
++		active = test_bit(i, mi_used);
++		last = mi_slots[i].sample;
++		raw_spin_unlock_irqrestore(&mi_lock, flags);
++		if (active)
++			mi_print(m, "pending", &last);
++	}
++	return 0;
++}
++
++struct mi_snapshot {
++	unsigned int count;
++	struct mi_sample rows[MI_LOG];
++};
++
++static int mi_history(struct seq_file *m, void *unused)
++{
++	const struct mi_snapshot *snap = m->private;
++	unsigned int i;
++
++	for (i = 0; i < snap->count; i++) {
++		mi_print(m, "trace", &snap->rows[i]);
++		if (seq_has_overflowed(m))
++			break;
++	}
++	return 0;
++}
++
++static int mi_open(struct inode *inode, struct file *file)
++{
++	struct mi_snapshot *snap;
++	unsigned long flags;
++	unsigned int i;
++	u64 seq, end;
++	int ret;
++
++	snap = kvmalloc_obj(*snap, GFP_KERNEL_ACCOUNT);
++	if (!snap)
++		return -ENOMEM;
++
++	raw_spin_lock_irqsave(&mi_lock, flags);
++	end = mi_seq;
++	raw_spin_unlock_irqrestore(&mi_lock, flags);
++	snap->count = min_t(u64, end, MI_LOG);
++	seq = end - snap->count + 1;
++	for (i = 0; i < snap->count; i++, seq++) {
++		raw_spin_lock_irqsave(&mi_lock, flags);
++		snap->rows[i] = mi_log[(seq - 1) % MI_LOG];
++		raw_spin_unlock_irqrestore(&mi_lock, flags);
++		/* Never splice two windows on a concurrent wrap. */
++		if (snap->rows[i].seq != seq) {
++			kvfree(snap);
++			return -EAGAIN;
++		}
++	}
++	ret = single_open_size(file, mi_history, snap, MI_LOG * 384);
++	if (ret)
++		kvfree(snap);
++	return ret;
++}
++
++static int mi_release(struct inode *inode, struct file *file)
++{
++	struct seq_file *m = file->private_data;
++
++	kvfree(m->private);
++	return single_release(inode, file);
++}
++
++static const struct proc_ops mi_ops = {
++	.proc_open = mi_open,
++	.proc_read = seq_read,
++	.proc_lseek = seq_lseek,
++	.proc_release = mi_release,
++};
++
++#define MI_EP0_DEPTH 16
++
++struct mi_control {
++	const char *tag;
++	u32 value;
++	u16 length;
++	u8 request;
++	u8 state;
++};
++
++static DEFINE_RAW_SPINLOCK(mi_control_lock);
++static struct mi_control mi_control_log[MI_EP0_DEPTH];
++static unsigned int mi_cursor;
++
++void marble_control(struct dwc3 *dwc, const char *tag, u32 value,
++		    const struct usb_ctrlrequest *ctrl)
++{
++	struct mi_control entry = { .tag = tag, .value = value };
++	unsigned long flags;
++
++	if (!READ_ONCE(mi_enabled))
++		return;
++
++	entry.state = READ_ONCE(dwc->ep0state);
++	if (ctrl) {
++		entry.request = ctrl->bRequest;
++		entry.value = le16_to_cpu(ctrl->wValue);
++		entry.length = le16_to_cpu(ctrl->wLength);
++	}
++
++	raw_spin_lock_irqsave(&mi_control_lock, flags);
++	mi_control_log[mi_cursor++ % MI_EP0_DEPTH] = entry;
++	raw_spin_unlock_irqrestore(&mi_control_lock, flags);
++}
++
++static void mi_control_live(struct seq_file *m)
++{
++	unsigned long flags;
++	struct dwc3 *dwc;
++	u32 irq = 0, events = 0, control = 0, status = 0;
++	u32 ep = 0, state = 0, owned = 0;
++
++	mutex_lock(&mi_watch_lock);
++	dwc = mi_watched;
++	if (dwc && pm_runtime_get_if_in_use(dwc->dev) > 0) {
++		if (spin_trylock_irqsave(&dwc->lock, flags)) {
++			if (dwc->pullups_connected && dwc->gadget_driver &&
++			    dwc->current_dr_role == DWC3_GCTL_PRTCAP_DEVICE &&
++			    dwc->eps[0] && dwc->ep0_trb) {
++				irq = dwc->irq_gadget;
++				state = dwc->ep0state;
++				ep = dwc->eps[0]->flags;
++				owned = READ_ONCE(dwc->ep0_trb->ctrl) & DWC3_TRB_CTRL_HWO;
++				events = dwc3_readl(dwc, DWC3_DEVTEN);
++				control = dwc3_readl(dwc, DWC3_DCTL);
++				status = dwc3_readl(dwc, DWC3_DSTS);
++			}
++			spin_unlock_irqrestore(&dwc->lock, flags);
++		}
++		pm_runtime_put(dwc->dev);
++	}
++	if (irq) {
++		seq_printf(m, "S%u H%u F%x IRQ%u/%u\n", state, owned, ep, irq, kstat_irqs_usr(irq));
++		seq_printf(m, "E%x C%x D%x\n", events, control, status);
++	} else {
++		seq_puts(m, "live unavailable\n");
++	}
++	mutex_unlock(&mi_watch_lock);
++}
++
++static void mi_desc_show(struct seq_file *m);
++
++static int mi_control_show(struct seq_file *m, void *unused)
++{
++	struct mi_control log[MI_EP0_DEPTH];
++	unsigned int cursor, i;
++	unsigned long flags;
++
++	raw_spin_lock_irqsave(&mi_control_lock, flags);
++	cursor = mi_cursor;
++	memcpy(log, mi_control_log, sizeof(log));
++	raw_spin_unlock_irqrestore(&mi_control_lock, flags);
++
++	for (i = 0; i < MI_EP0_DEPTH; i++) {
++		struct mi_control *e = &log[(cursor + i) % MI_EP0_DEPTH];
++
++		if (!e->tag)
++			continue;
++		seq_printf(m, "%u %s ", e->state, e->tag);
++		if (e->length || e->request)
++			seq_printf(m, "%02x/%04x/%04x\n", e->request, e->value, e->length);
++		else
++			seq_printf(m, "%x\n", e->value);
++	}
++	mi_control_live(m);
++	mi_desc_show(m);
++	return 0;
++}
++
++/* Keep the device reply across later configuration and string requests. */
++struct mi_descriptor {
++	u32 actual;
++	int status;
++	u16 value, length;
++	u8 data[USB_DT_DEVICE_SIZE];
++	u8 count;
++};
++
++static DEFINE_RAW_SPINLOCK(mi_desc_lock);
++static struct mi_descriptor mi_desc[2];
++static struct dwc3 *mi_owner;
++static int mi_pending = -1;
++
++void marble_desc_setup(struct dwc3 *dwc, const struct usb_ctrlrequest *ctrl)
++{
++	u16 value = le16_to_cpu(ctrl->wValue);
++	unsigned long flags;
++	int index;
++
++	raw_spin_lock_irqsave(&mi_desc_lock, flags);
++	mi_pending = -1;
++	if (!READ_ONCE(mi_enabled) || ctrl->bRequestType != USB_DIR_IN ||
++	    ctrl->bRequest != USB_REQ_GET_DESCRIPTOR)
++		goto out;
++
++	index = value == (USB_DT_DEVICE << 8) ? 0 : 1;
++	mi_owner = dwc;
++	mi_desc[index] = (struct mi_descriptor) {
++		.value = value,
++		.length = le16_to_cpu(ctrl->wLength),
++		.status = -EINPROGRESS,
++	};
++	if (mi_desc[index].length)
++		mi_pending = index;
++out:
++	raw_spin_unlock_irqrestore(&mi_desc_lock, flags);
++}
++
++void marble_desc_done(struct dwc3 *dwc, const struct usb_request *req)
++{
++	struct mi_descriptor *desc;
++	unsigned long flags;
++
++	raw_spin_lock_irqsave(&mi_desc_lock, flags);
++	if (mi_pending < 0 || mi_owner != dwc)
++		goto out;
++
++	desc = &mi_desc[mi_pending];
++	mi_pending = -1;
++	desc->actual = req->actual;
++	desc->status = req->status;
++
++	/* The UDC has unmapped the buffer and has not called completion yet. */
++	if (desc == mi_desc && !req->status && req->buf && !req->sg &&
++	    !req->dma_mapped && req->actual <= req->length && req->actual <= desc->length) {
++		desc->count = min_t(u32, req->actual, USB_DT_DEVICE_SIZE);
++		memcpy(desc->data, req->buf, desc->count);
++	}
++out:
++	raw_spin_unlock_irqrestore(&mi_desc_lock, flags);
++}
++
++static void mi_desc_show(struct seq_file *m)
++{
++	struct mi_descriptor snap[2];
++	unsigned long flags;
++	int i;
++
++	raw_spin_lock_irqsave(&mi_desc_lock, flags);
++	memcpy(snap, mi_desc, sizeof(snap));
++	raw_spin_unlock_irqrestore(&mi_desc_lock, flags);
++	for (i = 0; i < ARRAY_SIZE(snap); i++) {
++		struct mi_descriptor *d = &snap[i];
++
++		if (!d->value)
++			continue;
++		seq_printf(m, "GD 06/%04x/%04x a%u s%d %*phN\n",
++			   d->value, d->length, d->actual, d->status, d->count, d->data);
++	}
++}
++
++/* Preserve the most recent host attempt even after returning to gadget mode. */
++struct mi_host {
++	u32 epoch, start, flags, cfg, valid, seen, last, resets, changes;
++	int repeater, phy, legacy, result, first;
++};
++
++static struct mi_host mi_host;
++static DEFINE_RAW_SPINLOCK(mi_host_lock);
++
++void marble_host_event(enum marble_host_step step, u32 value)
++{
++	struct mi_host *h = &mi_host;
++	unsigned long flags;
++
++	if (!READ_ONCE(mi_enabled))
++		return;
++
++	raw_spin_lock_irqsave(&mi_host_lock, flags);
++	switch (step) {
++	case MH_START:
++		*h = (struct mi_host){ .epoch = h->epoch + 1, .start = value };
++		break;
++	case MH_FLAGS:
++		h->flags = value;
++		break;
++	case MH_REPEATER:
++		h->repeater = value;
++		break;
++	case MH_PHY:
++		h->phy = value;
++		break;
++	case MH_LEGACY:
++		h->legacy = value;
++		break;
++	case MH_CFG:
++		h->cfg = value;
++		break;
++	case MH_RESET:
++		h->resets++;
++		break;
++	case MH_PORT:
++		if (value == U32_MAX)
++			goto out;
++		if (!(h->valid & BIT(MH_PORT)) || value != h->last)
++			h->changes++;
++		h->seen |= value;
++		h->last = value;
++		break;
++	case MH_RESULT:
++		h->result = value;
++		if ((int)value < 0 && !h->first)
++			h->first = value;
++		break;
++	default:
++		goto out;
++	}
++	h->valid |= BIT(step);
++out:
++	raw_spin_unlock_irqrestore(&mi_host_lock, flags);
++}
++EXPORT_SYMBOL_GPL(marble_host_event);
++
++static int mi_host_show(struct seq_file *m, void *unused)
++{
++	unsigned long flags;
++	struct mi_host h;
++
++	raw_spin_lock_irqsave(&mi_host_lock, flags);
++	h = mi_host;
++	raw_spin_unlock_irqrestore(&mi_host_lock, flags);
++
++	seq_printf(m, "epoch=%u start=%x valid=%x\n", h.epoch, h.start, h.valid);
++	if (h.valid & BIT(MH_FLAGS))
++		seq_printf(m, "phy_flags=%x\n", h.flags);
++	if (h.valid & BIT(MH_REPEATER))
++		seq_printf(m, "repeater=%d\n", h.repeater);
++	if (h.valid & BIT(MH_PHY))
++		seq_printf(m, "phy=%d\n", h.phy);
++	if (h.valid & BIT(MH_LEGACY))
++		seq_printf(m, "legacy=%d\n", h.legacy);
++	if (h.valid & BIT(MH_CFG))
++		seq_printf(m, "cfg=%08x\n", h.cfg);
++	if (h.valid & BIT(MH_PORT)) {
++		seq_printf(m, "last=%08x changes=%u\n", h.last, h.changes);
++		seq_printf(m, "CSC=%u PR=%u PRC=%u PED=%u\n",
++			   !!(h.seen & BIT(17)), !!(h.seen & BIT(4)),
++			   !!(h.seen & BIT(21)), !!(h.seen & BIT(1)));
++	}
++	seq_printf(m, "resets=%u\n", h.resets);
++	if (h.valid & BIT(MH_RESULT))
++		seq_printf(m, "result=%d first=%d\n", h.result, h.first);
++	return 0;
++}
++
++static int __init mi_init(void)
++{
++	BUILD_BUG_ON(ARRAY_SIZE(mi_names) != MI_COUNT);
++	if (!proc_create_single("marble_usb", 0400, NULL, mi_summary))
++		return -ENOMEM;
++	if (!proc_create("marble_usb_trace", 0400, NULL, &mi_ops)) {
++		remove_proc_entry("marble_usb", NULL);
++		return -ENOMEM;
++	}
++	if (!proc_create_single("marble_ep0", 0400, NULL, mi_control_show)) {
++		remove_proc_entry("marble_usb_trace", NULL);
++		remove_proc_entry("marble_usb", NULL);
++		return -ENOMEM;
++	}
++	if (!proc_create_single("marble_host", 0400, NULL, mi_host_show)) {
++		remove_proc_entry("marble_ep0", NULL);
++		remove_proc_entry("marble_usb_trace", NULL);
++		remove_proc_entry("marble_usb", NULL);
++		return -ENOMEM;
++	}
++	return 0;
++}
++late_initcall(mi_init);
++#endif
+diff --git a/drivers/usb/gadget/Kconfig b/drivers/usb/gadget/Kconfig
+index 39d93ea210e1e772b0d18807436b55f8255320f3..32b56aa8885a54f4179fca0ace9cd9da20fb7bc4 100644
+--- a/drivers/usb/gadget/Kconfig
++++ b/drivers/usb/gadget/Kconfig
+@@ -536,3 +536,72 @@ config ANDROID_USB_CONFIGFS_F_ACC
+ source "drivers/usb/gadget/legacy/Kconfig"
+ 
+ endif # USB_GADGET
++
++config USB_F_GSI
++	tristate
++
++config USB_CONFIGFS_F_GSI
++	tristate "USB GSI function"
++	select USB_F_GSI
++	depends on USB_CONFIGFS
++	depends on USB_DWC3_MSM
++	help
++	  Generic function driver to support h/w acceleration to IPA
++	  over GSI. This driver provides USB RMNET/RNDIS/ECM/MBIM/DPL
++	  related functionalities using GSI hardware accelerated data
++	  path and control path.
++
++config USB_F_FS_IPC_LOGGING
++        tristate "Enable IPC logging for FunctionFS via f_fs_ipc_log"
++	depends on IPC_LOGGING
++	depends on ARM64
++	help
++	 Enables additional debug messages for FunctionFS driver with the help
++	 of f_fs_ipc_log module and output via IPC Logging mechanism. This can
++	 be useful when troubleshooting transfer stalls or other general
++	 failures and determine if the issue is in the kernel gadget or the
++	 userspace client. Separate IPC log contexts are created for each
++	 function instance at mount time.
++
++config USB_F_CDEV
++	tristate
++
++config USB_F_CCID
++	tristate
++
++config USB_F_QDSS
++	tristate
++
++config USB_CONFIGFS_F_CDEV
++	tristate "USB Serial Character function"
++	select USB_F_CDEV
++	depends on USB_CONFIGFS
++	help
++	  The serial character function is a generic function driver that
++	  exposes a pair of bulk IN and OUT endpoints which are backed by
++	  a character device and mapped to its read/write routines. The
++	  function also supports a single interrupt IN endpoint for
++	  asynchronous notification to the host. This driver is typically
++	  used to support DUN/NMEA functions.
++
++config USB_CONFIGFS_F_CCID
++	tristate "USB CCID function"
++	select USB_F_CCID
++	depends on USB_CONFIGFS
++	help
++	  The Chip Card Interface Device (CCID) function implements a USB
++	  interface that exposes a standard CSCID class that consists of a
++	  pair of bulk IN and OUT endpoints and a single interrupt IN
++	  endpoint. This driver provides a character device interface
++	  allowing a userspace component to be able to provide the
++	  implementation necessary to interface with the smartcard.
++
++config USB_CONFIGFS_F_QDSS
++	tristate "USB QDSS function"
++	select USB_F_QDSS
++	depends on USB_CONFIGFS
++	help
++	  USB QDSS function driver to get hwtracing related data over
++	  USB. USB QDSS function driver which allows communication
++	  between USB BAM and QDSS BAM for QDSS debug functionality
++	  over USB.
+diff --git a/drivers/usb/gadget/Makefile b/drivers/usb/gadget/Makefile
+index 370b393032f41999432349a55991d2c65b02cebe..8c3f79a15622d8e928e6313eb2622d0136c3b04b 100644
+--- a/drivers/usb/gadget/Makefile
++++ b/drivers/usb/gadget/Makefile
+@@ -11,3 +11,5 @@ libcomposite-y			+= composite.o functions.o configfs.o u_f.o
+ libcomposite-$(CONFIG_ANDROID_USB_CONFIGFS_UEVENT) += android_configfs_uevent.o
+ 
+ obj-$(CONFIG_USB_GADGET)	+= udc/ function/ legacy/
++
++libcomposite-$(CONFIG_MARBLE_BOOT_TRACE) += marble_usb_diag.o
+diff --git a/drivers/usb/gadget/composite.c b/drivers/usb/gadget/composite.c
+index 96e8790c59cc6247bf83c54e6e8c947e7d217b14..3fafd380164c904b127a5b4ee2d822b489f6c6aa 100644
+--- a/drivers/usb/gadget/composite.c
++++ b/drivers/usb/gadget/composite.c
+@@ -2721,6 +2721,8 @@ static const struct usb_gadget_driver composite_driver_template = {
+  * while it was binding.  That would usually be done in order to wait for
+  * some userspace participation.
+  */
++#include "marble_usb_diag.h"
++
+ int usb_composite_probe(struct usb_composite_driver *driver)
+ {
+ 	struct usb_gadget_driver *gadget_driver;
+@@ -2737,6 +2739,12 @@ int usb_composite_probe(struct usb_composite_driver *driver)
+ 	gadget_driver->function =  (char *) driver->name;
+ 	gadget_driver->driver.name = driver->name;
+ 	gadget_driver->max_speed = driver->max_speed;
++#ifdef MARBLE_ACM_TRACE
++	if (driver == &marble_driver) {
++		gadget_driver->udc_name = marble_udc_name;
++		gadget_driver->match_existing_only = true;
++	}
++#endif
+ 
+ 	return usb_gadget_register_driver(gadget_driver);
+ }
+diff --git a/drivers/usb/gadget/configfs.c b/drivers/usb/gadget/configfs.c
+index cbc301bffb45c45e15bb47476cd0f94067ae8699..064849f54af5a7143170d491af67d0d4d12c30df 100644
+--- a/drivers/usb/gadget/configfs.c
++++ b/drivers/usb/gadget/configfs.c
+@@ -1,4 +1,5 @@
+ // SPDX-License-Identifier: GPL-2.0
++#include <linux/marble_early.h>
+ #include <linux/configfs.h>
+ #include <linux/module.h>
+ #include <linux/slab.h>
+@@ -269,6 +270,8 @@ static int unregister_gadget(struct gadget_info *gi)
+ 	return 0;
+ }
+ 
++#include "marble_usb_diag.h"
++
+ static ssize_t gadget_dev_desc_UDC_store(struct config_item *item,
+ 		const char *page, size_t len)
+ {
+@@ -276,7 +279,7 @@ static ssize_t gadget_dev_desc_UDC_store(struct config_item *item,
+ 	char *name;
+ 	int ret;
+ 
+-	if (strlen(page) < len)
++	if (!len || strlen(page) < len)
+ 		return -EOVERFLOW;
+ 
+ 	name = kstrdup(page, GFP_KERNEL);
+@@ -295,22 +298,28 @@ static ssize_t gadget_dev_desc_UDC_store(struct config_item *item,
+ 		ret = unregister_gadget(gi);
+ 		if (ret)
+ 			goto err;
++		MARBLE_USB(ME_UDC, "none", 0, _RET_IP_);
+ 		kfree(name);
+ 	} else {
+ 		if (gi->composite.gadget_driver.udc_name) {
+ 			ret = -EBUSY;
+ 			goto err;
+ 		}
++#ifdef MARBLE_ACM_TRACE
++		marble_usb_handover(name);
++#endif
+ 		gi->composite.gadget_driver.udc_name = name;
+ 		ret = usb_gadget_register_driver(&gi->composite.gadget_driver);
+ 		if (ret) {
+ 			gi->composite.gadget_driver.udc_name = NULL;
+ 			goto err;
+ 		}
++		MARBLE_USB(ME_UDC, name, 0, _RET_IP_);
+ 	}
+ 	mutex_unlock(&gi->lock);
+ 	return len;
+ err:
++	MARBLE_USB(ME_UDC, name, ret, _RET_IP_);
+ 	kfree(name);
+ 	mutex_unlock(&gi->lock);
+ 	return ret;
+diff --git a/drivers/usb/gadget/function/Makefile b/drivers/usb/gadget/function/Makefile
+index 45bfaad036d28499dc958152896ab50331618b84..c2573ecb36aed50531f57dfd6f6d6a9c63227713 100644
+--- a/drivers/usb/gadget/function/Makefile
++++ b/drivers/usb/gadget/function/Makefile
+@@ -58,3 +58,23 @@ usb_f_tcm-y			:= f_tcm.o
+ obj-$(CONFIG_USB_F_TCM)		+= usb_f_tcm.o
+ usb_f_acc-y			:= android_f_accessory.o
+ obj-$(CONFIG_ANDROID_USB_F_ACC)	+= usb_f_acc.o
++
++usb_f_gsi-y := f_gsi.o
++ifeq ($(CONFIG_USB_F_RNDIS),)
++usb_f_gsi-y += rndis.o
++endif
++obj-$(CONFIG_USB_F_GSI) += usb_f_gsi.o
++
++obj-$(CONFIG_USB_F_FS_IPC_LOGGING)	+= f_fs_ipc_log.o
++
++obj-$(CONFIG_USB_F_CCID)	+= usb_f_ccid.o
++
++usb_f_ccid-y := f_ccid.o
++
++obj-$(CONFIG_USB_F_CDEV)	+= usb_f_cdev.o
++
++usb_f_cdev-y := f_cdev.o
++
++obj-$(CONFIG_USB_F_QDSS)	+= usb_f_qdss.o
++
++usb_f_qdss-y := f_qdss.o u_qdss.o
+diff --git a/drivers/usb/gadget/function/f_acm.c b/drivers/usb/gadget/function/f_acm.c
+index 106046e17c4e11253e3257899042ab803f3f2657..97bcd7e7be16d007edadb502a612a6fea525142e 100644
+--- a/drivers/usb/gadget/function/f_acm.c
++++ b/drivers/usb/gadget/function/f_acm.c
+@@ -40,6 +40,8 @@
+  * descriptors (roughly equivalent to CDC Unions) may sometimes help.
+  */
+ 
++#include "../marble_usb_diag.h"
++
+ struct f_acm {
+ 	struct gserial			port;
+ 	u8				ctrl_id, data_id;
+@@ -385,6 +387,10 @@ static int acm_setup(struct usb_function *f, const struct usb_ctrlrequest *ctrl)
+ 		 * that bit, we should return to that no-flow state.
+ 		 */
+ 		acm->port_handshake_bits = w_value;
++#ifdef MARBLE_ACM_TRACE
++		if (marble_owns_acm(f))
++			marble_acm_dtr(w_value & USB_CDC_CTRL_DTR);
++#endif
+ 		break;
+ 
+ 	case ((USB_DIR_OUT | USB_TYPE_CLASS | USB_RECIP_INTERFACE) << 8)
+@@ -459,6 +465,18 @@ static int acm_set_alt(struct usb_function *f, unsigned intf, unsigned alt)
+ 				return -EINVAL;
+ 			}
+ 		}
++#ifdef MARBLE_ACM_TRACE
++		if (marble_owns_acm(f)) {
++			int ret;
++
++			marble_acm_online(false);
++			if (acm->port.in->enabled)
++				usb_ep_disable(acm->port.in);
++			ret = usb_ep_enable(acm->port.in);
++			marble_acm_online(!ret);
++			return ret;
++		}
++#endif
+ 		gserial_connect(&acm->port, acm->port_num);
+ 
+ 	} else
+@@ -473,7 +491,15 @@ static void acm_disable(struct usb_function *f)
+ 	struct usb_composite_dev *cdev = f->config->cdev;
+ 
+ 	dev_dbg(&cdev->gadget->dev, "acm ttyGS%d deactivated\n", acm->port_num);
+-	gserial_disconnect(&acm->port);
++#ifdef MARBLE_ACM_TRACE
++	if (marble_owns_acm(f)) {
++		marble_acm_online(false);
++		marble_acm_dtr(false);
++		if (acm->port.in->enabled)
++			usb_ep_disable(acm->port.in);
++	} else
++#endif
++		gserial_disconnect(&acm->port);
+ 	usb_ep_disable(acm->notify);
+ }
+ 
+diff --git a/drivers/usb/gadget/function/f_ccid.c b/drivers/usb/gadget/function/f_ccid.c
+index 0fe88f1eded50bf0b5aee75643b4fca4768db41d..e2711d0fb952094731c9ae88a15763ee432e6faf 100644
+--- a/drivers/usb/gadget/function/f_ccid.c
++++ b/drivers/usb/gadget/function/f_ccid.c
+@@ -1003,7 +1003,7 @@ static int ccid_cdev_init(struct cdev *cdev, const struct file_operations *fops,
+ 	struct device *dev;
+ 	int ret, minor;
+ 
+-	minor = ida_simple_get(&ccid_ida, 0, MAX_INSTANCES, GFP_KERNEL);
++	minor = ida_alloc_range(&ccid_ida, 0, MAX_INSTANCES - 1, GFP_KERNEL);
+ 	if (minor < 0) {
+ 		pr_err("%s: No more minor numbers left! rc:%d\n", __func__,
+ 				minor);
+@@ -1028,7 +1028,7 @@ static int ccid_cdev_init(struct cdev *cdev, const struct file_operations *fops,
+ err_create_dev:
+ 	cdev_del(cdev);
+ err_cdev_add:
+-	ida_simple_remove(&ccid_ida, minor);
++	ida_free(&ccid_ida, minor);
+ 	return ret;
+ }
+ 
+@@ -1038,7 +1038,7 @@ static void ccid_cdev_free(struct cdev *cdev)
+ 
+ 	device_destroy(ccid_class, cdev->dev);
+ 	cdev_del(cdev);
+-	ida_simple_remove(&ccid_ida, minor);
++	ida_free(&ccid_ida, minor);
+ }
+ 
+ static void ccid_free_func(struct usb_function *f)
+diff --git a/drivers/usb/gadget/function/f_cdev.c b/drivers/usb/gadget/function/f_cdev.c
+index 096f3bdb52c44c6457acf19cd25a0cdfc8bf461f..b3059559007f544c80766c580b5792751c582a2c 100644
+--- a/drivers/usb/gadget/function/f_cdev.c
++++ b/drivers/usb/gadget/function/f_cdev.c
+@@ -647,7 +647,7 @@ static void dun_cser_connect(struct cserial *cser)
+ 	port_notify_serial_state(cser);
+ }
+ 
+-unsigned int dun_cser_get_dtr(struct cserial *cser)
++static unsigned int dun_cser_get_dtr(struct cserial *cser)
+ {
+ 	if (cser->port_handshake_bits & ACM_CTRL_DTR)
+ 		return 1;
+@@ -655,7 +655,7 @@ unsigned int dun_cser_get_dtr(struct cserial *cser)
+ 		return 0;
+ }
+ 
+-unsigned int dun_cser_get_rts(struct cserial *cser)
++static unsigned int dun_cser_get_rts(struct cserial *cser)
+ {
+ 	if (cser->port_handshake_bits & ACM_CTRL_RTS)
+ 		return 1;
+@@ -663,7 +663,7 @@ unsigned int dun_cser_get_rts(struct cserial *cser)
+ 		return 0;
+ }
+ 
+-unsigned int dun_cser_send_carrier_detect(struct cserial *cser,
++static unsigned int dun_cser_send_carrier_detect(struct cserial *cser,
+ 				unsigned int yes)
+ {
+ 	u16 state;
+@@ -677,7 +677,7 @@ unsigned int dun_cser_send_carrier_detect(struct cserial *cser,
+ 	return port_notify_serial_state(cser);
+ }
+ 
+-unsigned int dun_cser_send_ring_indicator(struct cserial *cser,
++static unsigned int dun_cser_send_ring_indicator(struct cserial *cser,
+ 				unsigned int yes)
+ {
+ 	u16 state;
+@@ -860,7 +860,7 @@ static void cser_free_inst(struct usb_function_instance *fi)
+ 	if (opts->port) {
+ 		cdev_device_del(&opts->port->fcdev_cdev, &opts->port->dev);
+ 		mutex_lock(&chardev_ida_lock);
+-		ida_simple_remove(&chardev_ida, opts->port->minor);
++		ida_free(&chardev_ida, opts->port->minor);
+ 		mutex_unlock(&chardev_ida_lock);
+ 		usb_cser_debugfs_exit(opts->port);
+ 		put_device(&opts->port->dev);
+@@ -1104,7 +1104,7 @@ static void usb_cser_stop_io(struct f_cdev *port)
+ 	spin_unlock_irqrestore(&port->port_lock, flags);
+ }
+ 
+-int f_cdev_open(struct inode *inode, struct file *file)
++static int f_cdev_open(struct inode *inode, struct file *file)
+ {
+ 	int ret;
+ 	unsigned long flags;
+@@ -1138,7 +1138,7 @@ int f_cdev_open(struct inode *inode, struct file *file)
+ 	return 0;
+ }
+ 
+-int f_cdev_release(struct inode *inode, struct file *file)
++static int f_cdev_release(struct inode *inode, struct file *file)
+ {
+ 	unsigned long flags;
+ 	struct f_cdev *port;
+@@ -1154,7 +1154,7 @@ int f_cdev_release(struct inode *inode, struct file *file)
+ 	return 0;
+ }
+ 
+-ssize_t f_cdev_read(struct file *file,
++static ssize_t f_cdev_read(struct file *file,
+ 		       char __user *buf,
+ 		       size_t count,
+ 		       loff_t *ppos)
+@@ -1254,7 +1254,7 @@ start_rx:
+ 	return bytes_copied;
+ }
+ 
+-ssize_t f_cdev_write(struct file *file,
++static ssize_t f_cdev_write(struct file *file,
+ 		       const char __user *buf,
+ 		       size_t count,
+ 		       loff_t *ppos)
+@@ -1708,9 +1708,9 @@ static struct f_cdev *f_cdev_alloc(char *func_name, int portno)
+ 		}
+ 	}
+ 
+-	ret = ida_simple_get(&chardev_ida, 0, 0, GFP_KERNEL);
++	ret = ida_alloc(&chardev_ida, GFP_KERNEL);
+ 	if (ret >= NUM_INSTANCE) {
+-		ida_simple_remove(&chardev_ida, ret);
++		ida_free(&chardev_ida, ret);
+ 		mutex_unlock(&chardev_ida_lock);
+ 		ret = -ENODEV;
+ 		goto err_get_ida;
+diff --git a/drivers/usb/gadget/function/f_fs.c b/drivers/usb/gadget/function/f_fs.c
+index 1c2a699965f9460ad2df74f17533fb6e052f5be5..1f3cd27746a5eaae5ef7a6c3ef3fdb4ee92241df 100644
+--- a/drivers/usb/gadget/function/f_fs.c
++++ b/drivers/usb/gadget/function/f_fs.c
+@@ -14,7 +14,9 @@
+ /* #define DEBUG */
+ /* #define VERBOSE_DEBUG */
+ 
++#include <linux/marble_early.h>
+ #include <linux/blkdev.h>
++#include <linux/usb/marble_io.h>
+ #include <linux/dma-buf.h>
+ #include <linux/dma-fence.h>
+ #include <linux/dma-resv.h>
+@@ -25,6 +27,7 @@
+ #include <linux/mm.h>
+ #include <linux/module.h>
+ #include <linux/scatterlist.h>
++#include <linux/sizes.h>
+ #include <linux/sched/signal.h>
+ #include <linux/uio.h>
+ #include <linux/vmalloc.h>
+@@ -407,6 +410,7 @@ static ssize_t ffs_ep0_write(struct file *file, const char __user *buf,
+ 				break;
+ 
+ 			ffs->state = FFS_READ_STRINGS;
++			MARBLE_USB(ME_DESC, ffs->dev_name, 0, _RET_IP_);
+ 			ret = len;
+ 		} else {
+ 			pr_info("read strings\n");
+@@ -423,6 +427,7 @@ static ssize_t ffs_ep0_write(struct file *file, const char __user *buf,
+ 			ffs->state = FFS_ACTIVE;
+ 			mutex_unlock(&ffs->mutex);
+ 
++			MARBLE_USB(ME_STRINGS, ffs->dev_name, 0, _RET_IP_);
+ 			ret = ffs_ready(ffs);
+ 			if (ret < 0) {
+ 				ffs->state = FFS_CLOSING;
+@@ -652,6 +657,7 @@ static int ffs_ep0_open(struct inode *inode, struct file *file)
+ 
+ 	file->private_data = ffs;
+ 	ffs_data_opened(ffs);
++	MARBLE_USB(ME_OPEN, ffs->dev_name, 0, _RET_IP_);
+ 
+ 	return stream_open(inode, file);
+ }
+@@ -660,6 +666,7 @@ static int ffs_ep0_release(struct inode *inode, struct file *file)
+ {
+ 	struct ffs_data *ffs = file->private_data;
+ 
++	MARBLE_USB(ME_CLOSE, ffs->dev_name, 0, _RET_IP_);
+ 	ffs_data_closed(ffs);
+ 
+ 	return 0;
+@@ -743,6 +750,7 @@ static void ffs_epfile_io_complete(struct usb_ep *_ep, struct usb_request *req)
+ {
+ 	struct ffs_io_data *io_data = req->context;
+ 
++	marble_ffs_done(req, 0);
+ 	if (req->status)
+ 		io_data->status = req->status;
+ 	else
+@@ -861,6 +869,8 @@ static void ffs_user_copy_worker(struct work_struct *work)
+ 	bool kiocb_has_eventfd = io_data->kiocb->ki_flags & IOCB_EVENTFD;
+ 
+ 	if (io_data->read && ret > 0) {
++		if (ret <= io_data->req->length)
++			marble_ffs_received(io_data->kiocb, io_data->buf, ret);
+ 		kthread_use_mm(io_data->mm);
+ 		ret = ffs_copy_to_iter(io_data->buf, ret, &io_data->data);
+ 		kthread_unuse_mm(io_data->mm);
+@@ -885,6 +895,7 @@ static void ffs_epfile_async_io_complete(struct usb_ep *_ep,
+ 	struct ffs_io_data *io_data = req->context;
+ 	struct ffs_data *ffs = io_data->ffs;
+ 
++	marble_ffs_done(req, 0);
+ 	io_data->status = req->status ? req->status : req->actual;
+ 
+ 	INIT_WORK(&io_data->work, ffs_user_copy_worker);
+@@ -1000,6 +1011,7 @@ static ssize_t ffs_epfile_io(struct file *file, struct ffs_io_data *io_data)
+ 	struct ffs_ep *ep;
+ 	char *data = NULL;
+ 	ssize_t ret, data_len = -EINVAL;
++	u32 probe = 0;
+ 	int halt;
+ 	bool is_rw_proxy = epfile->is_rw_proxy;
+ 
+@@ -1066,7 +1078,21 @@ static ssize_t ffs_epfile_io(struct file *file, struct ffs_io_data *io_data)
+ 		io_data->use_sg = gadget->sg_supported && data_len > PAGE_SIZE;
+ 		spin_unlock_irq(&epfile->ffs->eps_lock);
+ 
+-		data = ffs_alloc_buffer(io_data, data_len);
++		/*
++		 * Allow a recovery mount to isolate multi-page SG transfers.
++		 * Do not force large allocations or change the free path if
++		 * the contiguous allocation fails.
++		 */
++		data = NULL;
++		if (io_data->use_sg && epfile->ffs->prefer_linear &&
++		    data_len <= SZ_64K) {
++			data = kmalloc(data_len, GFP_KERNEL | __GFP_NORETRY |
++				       __GFP_NOWARN);
++			if (data)
++				io_data->use_sg = false;
++		}
++		if (!data)
++			data = ffs_alloc_buffer(io_data, data_len);
+ 		if (!data) {
+ 			ret = -ENOMEM;
+ 			goto error_mutex;
+@@ -1076,6 +1102,8 @@ static ssize_t ffs_epfile_io(struct file *file, struct ffs_io_data *io_data)
+ 			ret = -EFAULT;
+ 			goto error_mutex;
+ 		}
++		if (!io_data->read)
++			probe = marble_ffs_check(data, data_len);
+ 	}
+ 
+ 	spin_lock_irq(&epfile->ffs->eps_lock);
+@@ -1123,9 +1151,12 @@ static ssize_t ffs_epfile_io(struct file *file, struct ffs_io_data *io_data)
+ 		req->context  = io_data;
+ 		req->complete = ffs_epfile_io_complete;
+ 
++		marble_ffs_submit(ep->ep, req, NULL, epfile->ffs->dev_name, probe);
+ 		ret = usb_ep_queue(ep->ep, req, GFP_ATOMIC);
+-		if (ret < 0)
++		if (ret < 0) {
++			marble_ffs_done(req, ret);
+ 			goto error_lock;
++		}
+ 
+ 		spin_unlock_irq(&epfile->ffs->eps_lock);
+ 
+@@ -1178,8 +1209,11 @@ static ssize_t ffs_epfile_io(struct file *file, struct ffs_io_data *io_data)
+ 		req->context  = io_data;
+ 		req->complete = ffs_epfile_async_io_complete;
+ 
++		marble_ffs_submit(ep->ep, req, io_data->kiocb, epfile->ffs->dev_name,
++				  probe);
+ 		ret = usb_ep_queue(ep->ep, req, GFP_ATOMIC);
+ 		if (ret) {
++			marble_ffs_done(req, ret);
+ 			io_data->req = NULL;
+ 			usb_ep_free_request(ep->ep, req);
+ 			goto error_lock;
+@@ -1946,6 +1980,7 @@ struct ffs_sb_fill_data {
+ 	umode_t root_mode;
+ 	const char *dev_name;
+ 	bool no_disconnect;
++	bool prefer_linear;
+ 	struct ffs_data *ffs_data;
+ };
+ 
+@@ -1983,6 +2018,7 @@ static int ffs_sb_fill(struct super_block *sb, struct fs_context *fc)
+ 
+ enum {
+ 	Opt_no_disconnect,
++	OPT_PREFER_LINEAR,
+ 	Opt_rmode,
+ 	Opt_fmode,
+ 	Opt_mode,
+@@ -1992,6 +2028,7 @@ enum {
+ 
+ static const struct fs_parameter_spec ffs_fs_fs_parameters[] = {
+ 	fsparam_bool	("no_disconnect",	Opt_no_disconnect),
++	fsparam_bool	("prefer_linear",	OPT_PREFER_LINEAR),
+ 	fsparam_u32	("rmode",		Opt_rmode),
+ 	fsparam_u32	("fmode",		Opt_fmode),
+ 	fsparam_u32	("mode",		Opt_mode),
+@@ -2011,6 +2048,9 @@ static int ffs_fs_parse_param(struct fs_context *fc, struct fs_parameter *param)
+ 		return opt;
+ 
+ 	switch (opt) {
++	case OPT_PREFER_LINEAR:
++		data->prefer_linear = result.boolean;
++		break;
+ 	case Opt_no_disconnect:
+ 		data->no_disconnect = result.boolean;
+ 		break;
+@@ -2063,6 +2103,7 @@ static int ffs_fs_get_tree(struct fs_context *fc)
+ 		return -ENOMEM;
+ 	ffs->file_perms = ctx->perms;
+ 	ffs->no_disconnect = ctx->no_disconnect;
++	ffs->prefer_linear = ctx->prefer_linear;
+ 
+ 	ffs->dev_name = kstrdup(fc->source, GFP_KERNEL);
+ 	if (!ffs->dev_name) {
+@@ -3791,10 +3832,14 @@ static int ffs_func_bind(struct usb_configuration *c,
+ 	struct ffs_function *func = ffs_func_from_usb(f);
+ 	int ret;
+ 
+-	if (IS_ERR(ffs_opts))
++	if (IS_ERR(ffs_opts)) {
++		MARBLE_USB(ME_BIND, f->fi ? config_item_name(&f->fi->group.cg_item) : NULL,
++			   PTR_ERR(ffs_opts), _RET_IP_);
+ 		return PTR_ERR(ffs_opts);
++	}
+ 
+ 	ret = _ffs_func_bind(c, f);
++	MARBLE_USB(ME_BIND, func->ffs ? func->ffs->dev_name : NULL, ret, _RET_IP_);
+ 	if (ret && !--ffs_opts->refcnt)
+ 		functionfs_unbind(func->ffs);
+ 
+@@ -4147,6 +4192,7 @@ static void ffs_func_unbind(struct usb_configuration *c,
+ 	unsigned count = ffs->eps_count;
+ 	unsigned long flags;
+ 
++	MARBLE_USB(ME_UNBIND, ffs->dev_name, 0, _RET_IP_);
+ 	if (ffs->func == func) {
+ 		ffs_func_eps_disable(func);
+ 		ffs->func = NULL;
+diff --git a/drivers/usb/gadget/function/f_fs_ipc_log.c b/drivers/usb/gadget/function/f_fs_ipc_log.c
+index d31dee9570e546d412590ca6b9e3a41907b71a22..0d8ea022d9eb15ead018fe4ca8eac1e6e4b0f336 100644
+--- a/drivers/usb/gadget/function/f_fs_ipc_log.c
++++ b/drivers/usb/gadget/function/f_fs_ipc_log.c
+@@ -888,3 +888,5 @@ static void __exit kretprobe_exit(void)
+ module_init(kretprobe_init)
+ module_exit(kretprobe_exit)
+ MODULE_LICENSE("GPL");
++
++MODULE_DESCRIPTION("f fs ipc log for Qualcomm Waipio");
+diff --git a/drivers/usb/gadget/function/f_gsi.c b/drivers/usb/gadget/function/f_gsi.c
+index e82dfb3ce68e71fccaee187ecbedb532e3e71c81..e2314c33a1442455db5f881a1f2b670f745a2257 100644
+--- a/drivers/usb/gadget/function/f_gsi.c
++++ b/drivers/usb/gadget/function/f_gsi.c
+@@ -178,7 +178,7 @@ static int gsi_wakeup_host(struct f_gsi *gsi)
+ 
+ static void gsi_rw_timer_func(struct timer_list *t)
+ {
+-	struct f_gsi *gsi = from_timer(gsi, t, gsi_rw_timer);
++	struct f_gsi *gsi = timer_container_of(gsi, t, gsi_rw_timer);
+ 
+ 	if (!atomic_read(&gsi->connected)) {
+ 		log_event_dbg("%s: gsi not connected.. bail-out\n", __func__);
+@@ -260,7 +260,7 @@ static ssize_t usb_gsi_rw_write(struct file *file,
+ 			  msecs_to_jiffies(gsi->gsi_rw_timer_interval));
+ 		log_event_dbg("%s: timer initialized\n", __func__);
+ 	} else {
+-		del_timer_sync(&gsi->gsi_rw_timer);
++		timer_delete_sync(&gsi->gsi_rw_timer);
+ 		log_event_dbg("%s: timer deleted\n", __func__);
+ 	}
+ 
+@@ -1767,7 +1767,7 @@ static int gsi_function_ctrl_port_init(struct f_gsi *gsi)
+ 	if (!ctrl_dev_create)
+ 		return 0;
+ 
+-	minor = ida_simple_get(&gsi_ida, 0, MAX_CDEV_INSTANCES, GFP_KERNEL);
++	minor = ida_alloc_max(&gsi_ida, MAX_CDEV_INSTANCES - 1, GFP_KERNEL);
+ 	if (minor < 0) {
+ 		pr_err("%s: No more minor numbers left! rc:%d\n", __func__,
+ 				minor);
+@@ -1796,7 +1796,7 @@ static int gsi_function_ctrl_port_init(struct f_gsi *gsi)
+ err_create_dev:
+ 	cdev_del(&gsi->c_port.cdev);
+ err_cdev_add:
+-	ida_simple_remove(&gsi_ida, minor);
++	ida_free(&gsi_ida, minor);
+ 	return ret;
+ }
+ 
+@@ -3556,7 +3556,7 @@ static void gsi_inst_clean(struct gsi_opts *opts)
+ 		device_destroy(gsi_class, cdev->dev);
+ 		cdev_del(cdev);
+ 		cdev->dev = 0;
+-		ida_simple_remove(&gsi_ida, minor);
++		ida_free(&gsi_ida, minor);
+ 	}
+ 
+ 	kfree(opts->gsi);
+diff --git a/drivers/usb/gadget/function/u_fs.h b/drivers/usb/gadget/function/u_fs.h
+index 44829cf42466a740da37e3dfa8e53ebddc4e0cda..38880df23a9ec4d8c0961d5bf3d99bc6fae3b763 100644
+--- a/drivers/usb/gadget/function/u_fs.h
++++ b/drivers/usb/gadget/function/u_fs.h
+@@ -282,6 +282,7 @@ struct ffs_data {
+ 	struct eventfd_ctx *ffs_eventfd;
+ 	struct workqueue_struct *io_completion_wq;
+ 	bool no_disconnect;
++	bool prefer_linear;
+ 	struct work_struct reset_work;
+ 
+ 	/*
+diff --git a/drivers/usb/gadget/marble_usb_diag.c b/drivers/usb/gadget/marble_usb_diag.c
+new file mode 100644
+index 0000000000000000000000000000000000000000..dd418a360c35bae581fcf7da488408ba40f88692
+--- /dev/null
++++ b/drivers/usb/gadget/marble_usb_diag.c
+@@ -0,0 +1,302 @@
++// SPDX-License-Identifier: GPL-2.0-only
++#include <linux/usb/composite.h>
++#include <linux/kmsg_dump.h>
++#include <linux/of.h>
++#include <linux/workqueue.h>
++#include "marble_usb_diag.h"
++
++#ifdef MARBLE_ACM_TRACE
++#include "function/u_serial.h"
++/*
++ * The ACM instance reserves a gserial line. Only its bulk IN endpoint
++ * is enabled. No OUT requests, tty consumer, console callback or shell.
++ */
++#define TX_SIZE 16384
++#define RECORD_SIZE (128 * 1024)
++
++static DEFINE_MUTEX(owner_lock);
++char *marble_udc_name;
++static bool yielded, registered;
++static struct usb_function_instance *instance;
++static struct usb_function *acm;
++static struct usb_ep *in_ep;
++static struct usb_request *tx;
++static char *record;
++static struct kmsg_dump_iter cursor;
++static size_t pos, used;
++static atomic_t epoch = ATOMIC_INIT(0);
++static unsigned int session;
++static DEFINE_SPINLOCK(endpoint_lock);
++static bool online;
++static bool busy;
++
++void marble_acm_online(bool ready)
++{
++	unsigned long flags;
++
++	spin_lock_irqsave(&endpoint_lock, flags);
++	WRITE_ONCE(online, ready);
++	spin_unlock_irqrestore(&endpoint_lock, flags);
++}
++static int result;
++
++bool marble_owns_acm(struct usb_function *f)
++{
++	return f == READ_ONCE(acm);
++}
++
++/* Odd epochs have DTR high. Reset on the next rising edge. */
++void marble_acm_dtr(bool on)
++{
++	int old;
++
++	do {
++		old = atomic_read(&epoch);
++		if (!!(old & 1) == on)
++			return;
++	} while (atomic_cmpxchg(&epoch, old, old + 1) != old);
++}
++
++static void marble_complete(struct usb_ep *ep, struct usb_request *req)
++{
++	result = req->status ?: (req->actual == req->length ? 0 : -EIO);
++	smp_store_release(&busy, false);
++}
++
++static void marble_replay(void)
++{
++	kmsg_dump_rewind(&cursor);
++	cursor.cur_seq = 0;
++	pos = 0;
++	used = 0;
++	tx->length = 0;
++}
++
++/* Advance only into retained bytes. Retry the same batch on backpressure. */
++static void marble_fill(void)
++{
++	unsigned int i;
++	size_t len;
++
++	for (i = 0; i < 64 && tx->length < TX_SIZE; i++) {
++		if (pos == used) {
++			u64 seq = cursor.cur_seq;
++
++			pos = used = 0;
++			if (!kmsg_dump_get_line(&cursor, true, record + 80,
++						RECORD_SIZE - 80, &used))
++				break;
++			pos = 80;
++			used += 80;
++			if (cursor.cur_seq > seq + 1) {
++				char gap[80];
++
++				len = scnprintf(gap, sizeof(gap), "[marble] lost %llu records\n",
++						cursor.cur_seq - seq - 1);
++				pos -= len;
++				memcpy(record + pos, gap, len);
++			}
++		}
++		len = min_t(size_t, used - pos, TX_SIZE - tx->length);
++		memcpy(tx->buf + tx->length, record + pos, len);
++		pos += len;
++		tx->length += len;
++	}
++}
++
++static void marble_tx_work(struct work_struct *work);
++static DECLARE_DELAYED_WORK(pump, marble_tx_work);
++
++static void marble_tx_work(struct work_struct *work)
++{
++	unsigned int now = atomic_read(&epoch);
++	unsigned int delay = 25;
++	unsigned long flags;
++
++	if (!(now & 1) || !READ_ONCE(online))
++		goto out;
++	if (smp_load_acquire(&busy)) {
++		delay = 5;
++		goto out;
++	}
++	if (now != session) {
++		session = now;
++		marble_replay();
++	} else if (!result) {
++		tx->length = 0;
++	}
++	if (!tx->length)
++		marble_fill();
++	if (!tx->length || now != atomic_read(&epoch))
++		goto out;
++	spin_lock_irqsave(&endpoint_lock, flags);
++	if (!online || now != atomic_read(&epoch)) {
++		spin_unlock_irqrestore(&endpoint_lock, flags);
++		goto out;
++	}
++	tx->zero = 1;
++	WRITE_ONCE(busy, true);
++	if (usb_ep_queue(in_ep, tx, GFP_ATOMIC)) {
++		result = -EAGAIN;
++		WRITE_ONCE(busy, false);
++	} else {
++		delay = 1;
++	}
++	spin_unlock_irqrestore(&endpoint_lock, flags);
++out:
++	schedule_delayed_work(&pump, msecs_to_jiffies(delay));
++}
++
++/* The composite core also uses the first language table on unbind. */
++static struct usb_string strings_dev[] = {
++	[USB_GADGET_MANUFACTURER_IDX].s = "Marble",
++	[USB_GADGET_PRODUCT_IDX].s = "Marble boot log",
++	[USB_GADGET_SERIAL_IDX].s = "0525A4A70001",
++	{ }
++};
++
++static struct usb_gadget_strings stringtab_dev = {
++	.language = 0x0409,
++	.strings = strings_dev,
++};
++
++static struct usb_gadget_strings *dev_strings[] = {
++	&stringtab_dev,
++	NULL,
++};
++
++static struct usb_device_descriptor device_desc = {
++	.bLength = sizeof(device_desc),
++	.bDescriptorType = USB_DT_DEVICE,
++	.bDeviceClass = USB_CLASS_COMM,
++	.idVendor = cpu_to_le16(0x0525),
++	.idProduct = cpu_to_le16(0xa4a7),
++	.bNumConfigurations = 1,
++};
++
++static struct usb_configuration config = {
++	.label = "Marble boot log",
++	.bConfigurationValue = 1,
++	.bmAttributes = USB_CONFIG_ATT_ONE,
++	.MaxPower = 100,
++};
++
++static int marble_add(struct usb_configuration *c)
++{
++	struct gserial *port;
++	int ret;
++
++	ret = usb_add_function(c, acm);
++	if (ret)
++		return ret;
++	port = container_of(acm, struct gserial, func);
++	in_ep = port->in;
++	tx = usb_ep_alloc_request(in_ep, GFP_KERNEL);
++	if (!tx)
++		return -ENOMEM;
++	tx->buf = kmalloc(TX_SIZE, GFP_KERNEL);
++	record = kvzalloc(RECORD_SIZE, GFP_KERNEL);
++	if (!tx->buf || !record)
++		return -ENOMEM;
++	tx->complete = marble_complete;
++	return 0;
++}
++
++static int marble_unbind(struct usb_composite_dev *cdev)
++{
++	/* The core disables endpoints and completes pending requests first. */
++	cancel_delayed_work_sync(&pump);
++	marble_acm_dtr(false);
++	if (tx) {
++		kfree(tx->buf);
++		usb_ep_free_request(in_ep, tx);
++		tx = NULL;
++	}
++	kvfree(record);
++	record = NULL;
++	usb_put_function(acm);
++	WRITE_ONCE(acm, NULL);
++	usb_put_function_instance(instance);
++	return 0;
++}
++
++static int marble_bind(struct usb_composite_dev *cdev)
++{
++	struct usb_function *f;
++	int ret;
++
++	ret = usb_string_ids_tab(cdev, strings_dev);
++	if (ret < 0)
++		return ret;
++	device_desc.iManufacturer = strings_dev[USB_GADGET_MANUFACTURER_IDX].id;
++	device_desc.iProduct = strings_dev[USB_GADGET_PRODUCT_IDX].id;
++	device_desc.iSerialNumber = strings_dev[USB_GADGET_SERIAL_IDX].id;
++
++	instance = usb_get_function_instance("acm");
++	if (IS_ERR(instance))
++		return PTR_ERR(instance);
++	f = usb_get_function(instance);
++	if (IS_ERR(f)) {
++		usb_put_function_instance(instance);
++		return PTR_ERR(f);
++	}
++	WRITE_ONCE(acm, f);
++	ret = usb_add_config(cdev, &config, marble_add);
++	if (ret)
++		goto fail;
++	busy = false;
++	session = 0;
++	schedule_delayed_work(&pump, msecs_to_jiffies(50));
++	return 0;
++fail:
++	marble_unbind(cdev);
++	return ret;
++}
++
++struct usb_composite_driver marble_driver = {
++	.name = "marble-kmsg",
++	.dev = &device_desc,
++	.strings = dev_strings,
++	.max_speed = USB_SPEED_HIGH,
++	.bind = marble_bind,
++	.unbind = marble_unbind,
++};
++
++void marble_usb_handover(const char *name)
++{
++	if (strcmp(name, MARBLE_UDC) && strcmp(name, MARBLE_DWC3))
++		return;
++	mutex_lock(&owner_lock);
++	yielded = true;
++	if (registered) {
++		usb_composite_unregister(&marble_driver);
++		registered = false;
++	}
++	mutex_unlock(&owner_lock);
++}
++
++static void marble_try_bind(struct work_struct *work);
++static DECLARE_DELAYED_WORK(bind_work, marble_try_bind);
++
++static void marble_try_bind(struct work_struct *work)
++{
++	mutex_lock(&owner_lock);
++	if (yielded || registered)
++		goto out;
++	marble_udc_name = marble_idle_udc();
++	if (marble_udc_name)
++		registered = !usb_composite_probe(&marble_driver);
++	if (!registered && !yielded)
++		schedule_delayed_work(&bind_work, msecs_to_jiffies(500));
++out:
++	mutex_unlock(&owner_lock);
++}
++
++static int __init marble_usb_init(void)
++{
++	if (of_machine_is_compatible("qcom,ukee"))
++		schedule_delayed_work(&bind_work, msecs_to_jiffies(4000));
++	return 0;
++}
++late_initcall_sync(marble_usb_init);
++#endif
+diff --git a/drivers/usb/gadget/marble_usb_diag.h b/drivers/usb/gadget/marble_usb_diag.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..137d4204034ed68212928c3d5f4ce80960e28f2f
+--- /dev/null
++++ b/drivers/usb/gadget/marble_usb_diag.h
+@@ -0,0 +1,18 @@
++/* SPDX-License-Identifier: GPL-2.0-only */
++#ifndef MARBLE_USB_DIAG_H
++#define MARBLE_USB_DIAG_H
++#if defined(CONFIG_MARBLE_BOOT_TRACE) && defined(CONFIG_USB_CONFIGFS_ACM) && \
++	defined(CONFIG_USB_F_ACM) && defined(CONFIG_USB_LIBCOMPOSITE)
++#define MARBLE_ACM_TRACE
++#define MARBLE_UDC "a600000.usb"
++struct usb_function;
++extern struct usb_composite_driver marble_driver;
++bool marble_owns_acm(struct usb_function *f);
++void marble_acm_online(bool ready);
++void marble_acm_dtr(bool on);
++#define MARBLE_DWC3 "a600000.dwc3"
++extern char *marble_udc_name;
++char *marble_idle_udc(void);
++void marble_usb_handover(const char *name);
++#endif
++#endif
+diff --git a/drivers/usb/gadget/udc/core.c b/drivers/usb/gadget/udc/core.c
+index ab1bcc5512b2c79a540951ca175b533358170f1d..dfc28889cd1c047ccb8cec4aefd00e08ed3d827c 100644
+--- a/drivers/usb/gadget/udc/core.c
++++ b/drivers/usb/gadget/udc/core.c
+@@ -8,6 +8,7 @@
+ 
+ #define pr_fmt(fmt)	"UDC core: " fmt
+ 
++#include <linux/marble_early.h>
+ #include <linux/kernel.h>
+ #include <linux/module.h>
+ #include <linux/device.h>
+@@ -814,6 +815,7 @@ int usb_gadget_disconnect(struct usb_gadget *gadget)
+ 	mutex_lock(&gadget->udc->connect_lock);
+ 	ret = usb_gadget_disconnect_locked(gadget);
+ 	mutex_unlock(&gadget->udc->connect_lock);
++	MARBLE_USB(ME_DROP, "disconnect", ret, _RET_IP_);
+ 
+ 	return ret;
+ }
+@@ -1135,6 +1137,7 @@ void usb_gadget_set_state(struct usb_gadget *gadget,
+ 	if (!gadget->teardown)
+ 		schedule_work(&gadget->work);
+ 	spin_unlock_irqrestore(&gadget->state_lock, flags);
++	MARBLE_USB(ME_STATE, NULL, state, _RET_IP_);
+ 	trace_usb_gadget_set_state(gadget, 0);
+ }
+ EXPORT_SYMBOL_GPL(usb_gadget_set_state);
+@@ -1545,6 +1548,31 @@ char *usb_get_gadget_udc_name(void)
+ }
+ EXPORT_SYMBOL_GPL(usb_get_gadget_udc_name);
+ 
++#include "../marble_usb_diag.h"
++
++#ifdef MARBLE_ACM_TRACE
++/* Match the same device name used by gadget_match_driver(). */
++char *marble_idle_udc(void)
++{
++	struct usb_udc *udc;
++	char *found = NULL;
++
++	mutex_lock(&udc_lock);
++	list_for_each_entry(udc, &udc_list, list) {
++		if (udc->driver)
++			continue;
++		if (!strcmp(dev_name(&udc->dev), MARBLE_UDC))
++			found = MARBLE_UDC;
++		else if (!strcmp(dev_name(&udc->dev), MARBLE_DWC3))
++			found = MARBLE_DWC3;
++		if (found)
++			break;
++	}
++	mutex_unlock(&udc_lock);
++	return found;
++}
++#endif
++
+ /**
+  * usb_add_gadget_udc - adds a new gadget to the udc class driver list
+  * @parent: the parent device to this udc. Usually the controller
+@@ -1654,6 +1682,7 @@ static int gadget_bind_driver(struct device *dev)
+ 	usb_gadget_udc_set_speed(udc, driver->max_speed);
+ 
+ 	ret = driver->bind(udc->gadget, driver);
++	MARBLE_USB(ME_DRIVER, driver->function, ret, _RET_IP_);
+ 	if (ret)
+ 		goto err_bind;
+ 
+@@ -1716,6 +1745,7 @@ static void gadget_unbind_driver(struct device *dev)
+ 	mutex_unlock(&udc->connect_lock);
+ 
+ 	udc->driver->unbind(gadget);
++	MARBLE_USB(ME_DRIVER, "unbound", 0, _RET_IP_);
+ 
+ 	mutex_lock(&udc->connect_lock);
+ 	usb_gadget_udc_stop_locked(udc);
+diff --git a/drivers/usb/host/xhci-hub.c b/drivers/usb/host/xhci-hub.c
+index 5e1442e91743daf8532d43207b89a0fd78932c62..3cde67edaa5a38db0a55c59b739f7329e035a731 100644
+--- a/drivers/usb/host/xhci-hub.c
++++ b/drivers/usb/host/xhci-hub.c
+@@ -9,6 +9,7 @@
+  */
+ 
+ 
++#include <linux/usb/marble_io.h>
+ #include <linux/slab.h>
+ #include <linux/unaligned.h>
+ #include <linux/bitfield.h>
+@@ -1270,6 +1271,8 @@ int xhci_hub_control(struct usb_hcd *hcd, u16 typeReq, u16 wValue,
+ 			break;
+ 		}
+ 		trace_xhci_get_port_status(port, temp);
++		if (hcd->speed < HCD_USB3 && !wIndex)
++			marble_host_event(MH_PORT, temp);
+ 		status = xhci_get_port_status(hcd, bus_state, wIndex, temp,
+ 					      &flags);
+ 		if (status == 0xffffffff)
+@@ -1499,10 +1502,14 @@ int xhci_hub_control(struct usb_hcd *hcd, u16 typeReq, u16 wValue,
+ 			xhci_set_port_power(xhci, port, true, &flags);
+ 			break;
+ 		case USB_PORT_FEAT_RESET:
++			if (hcd->speed < HCD_USB3 && portnum1 == 1)
++				marble_host_event(MH_RESET, temp);
+ 			temp = (temp | PORT_RESET);
+ 			writel(temp, port->addr);
+ 
+ 			temp = readl(port->addr);
++			if (hcd->speed < HCD_USB3 && portnum1 == 1)
++				marble_host_event(MH_PORT, temp);
+ 			xhci_dbg(xhci, "set port reset, actual port %d-%d status  = 0x%x\n",
+ 				 hcd->self.busnum, portnum1, temp);
+ 			break;
+@@ -1689,6 +1696,8 @@ int xhci_hub_status_data(struct usb_hcd *hcd, char *buf)
+ 			break;
+ 		}
+ 		trace_xhci_hub_status_data(ports[i], temp);
++		if (hcd->speed < HCD_USB3 && !i)
++			marble_host_event(MH_PORT, temp);
+ 
+ 		if ((temp & mask) != 0 ||
+ 			(bus_state->port_c_suspend & 1 << i) ||
+diff --git a/drivers/usb/host/xhci-plat.c b/drivers/usb/host/xhci-plat.c
+index d575e99d69a23ef2dc83631a9ff092c36263fdaa..6082e4130f71f21f9514fe64f658e2ba370bbd2e 100644
+--- a/drivers/usb/host/xhci-plat.c
++++ b/drivers/usb/host/xhci-plat.c
+@@ -641,12 +641,57 @@ static const struct acpi_device_id usb_xhci_acpi_match[] = {
+ MODULE_DEVICE_TABLE(acpi, usb_xhci_acpi_match);
+ #endif
+ 
++#ifdef CONFIG_MARBLE_BOOT_TRACE
++/* Marble has one port per root hub. Never acknowledge change bits. */
++static u32 marble_portsc(struct xhci_hub *hub)
++{
++	if (!hub->num_ports || !hub->ports || !hub->ports[0] || !hub->ports[0]->addr)
++		return U32_MAX;
++
++	return readl(hub->ports[0]->addr);
++}
++
++static ssize_t marble_ports_show(struct device *dev, struct device_attribute *attr, char *buf)
++{
++	struct usb_hcd *hcd = dev_get_drvdata(dev);
++	struct xhci_hcd *xhci;
++	unsigned long flags;
++	u32 hs = U32_MAX, ss = U32_MAX;
++
++	if (!hcd || pm_runtime_get_if_in_use(dev) <= 0)
++		return -EAGAIN;
++
++	xhci = hcd_to_xhci(hcd);
++	if (spin_trylock_irqsave(&xhci->lock, flags)) {
++		if (HCD_HW_ACCESSIBLE(hcd) &&
++		    !(xhci->xhc_state & (XHCI_STATE_DYING | XHCI_STATE_REMOVING))) {
++			hs = marble_portsc(&xhci->usb2_rhub);
++			ss = marble_portsc(&xhci->usb3_rhub);
++		}
++		spin_unlock_irqrestore(&xhci->lock, flags);
++	}
++	pm_runtime_put(dev);
++
++	return sysfs_emit(buf, "%08x %08x\n", hs, ss);
++}
++static DEVICE_ATTR_ADMIN_RO(marble_ports);
++
++static struct attribute *marble_xhci_attrs[] = {
++	&dev_attr_marble_ports.attr,
++	NULL
++};
++ATTRIBUTE_GROUPS(marble_xhci);
++#endif
++
+ static struct platform_driver usb_generic_xhci_driver = {
+ 	.probe	= xhci_generic_plat_probe,
+ 	.remove = xhci_plat_remove,
+ 	.shutdown = usb_hcd_platform_shutdown,
+ 	.driver	= {
+ 		.name = "xhci-hcd",
++#ifdef CONFIG_MARBLE_BOOT_TRACE
++		.dev_groups = marble_xhci_groups,
++#endif
+ 		.pm = &xhci_plat_pm_ops,
+ 		.of_match_table = of_match_ptr(usb_xhci_of_match),
+ 		.acpi_match_table = ACPI_PTR(usb_xhci_acpi_match),
+diff --git a/drivers/usb/phy/Kconfig b/drivers/usb/phy/Kconfig
+index b7acf3966cd7bcf1a05e9738d6a1bca669997329..4c55680cb1ca63e28406e843adc81289f0724a82 100644
+--- a/drivers/usb/phy/Kconfig
++++ b/drivers/usb/phy/Kconfig
+@@ -161,3 +161,46 @@ config USB_ULPI_VIEWPORT
+ 	  controllers with a viewport register (e.g. Chipidea/ARC controllers).
+ 
+ endmenu
++
++config USB_MSM_EUSB2_PHY
++	tristate "MSM EUSB2 PHY Driver"
++	depends on ARCH_QCOM || COMPILE_TEST
++	select USB_PHY
++	help
++	  Enable this to support the USB EUSB2 PHY on MSM chips. This driver
++	  supports reset and initialization sequence, and also perform required
++	  set of operations with used repeater for USB HS/FS/LS functionality.
++
++	  To compile this driver as a module, choose M here.
++
++config MSM_HSUSB_PHY
++	tristate "MSM HSUSB PHY Driver"
++	depends on ARCH_QCOM || COMPILE_TEST
++	select USB_PHY
++	help
++	  Enable this to support the HSUSB PHY on MSM chips. This driver supports
++	  the high-speed PHY which is usually paired with either the ChipIdea or
++	  Synopsys DWC3 USB IPs on MSM SOCs. This driver expects to configure the
++	  PHY with a dedicated register I/O memory region.
++
++config USB_MSM_SSPHY_QMP
++	tristate "MSM SSUSB QMP PHY Driver"
++	depends on ARCH_QCOM || COMPILE_TEST
++	select USB_PHY
++	help
++	  Enable this to support the SuperSpeed USB transceiver on MSM chips.
++	  This driver supports the PHY which uses the QSCRATCH-based register
++	  set for its control sequences, normally paired with newer DWC3-based
++	  SuperSpeed controllers.
++
++config USB_QCOM_EMU_PHY
++	tristate "Qualcomm Technologies, Inc. emulation USB PHY driver"
++	depends on ARCH_QCOM || COMPILE_TEST
++	select USB_PHY
++	help
++	  Enable this to support the USB transceiver used on
++	  Qualcomm Technologies, Inc. emulation platforms. It simply performs
++	  PHY initialization given a basic register write sequence.
++
++	  To compile this driver as a module, choose M here: the
++	  module will be called phy-qcom-emu.
+diff --git a/drivers/usb/phy/Makefile b/drivers/usb/phy/Makefile
+index ceae46c5341dd4168bfe1067bf2a8ac6ad7d0cce..650a29c70d4cf4b6d2159ec51d01d808fae1ae0e 100644
+--- a/drivers/usb/phy/Makefile
++++ b/drivers/usb/phy/Makefile
+@@ -22,3 +22,11 @@ obj-$(CONFIG_USB_MXS_PHY)		+= phy-mxs-usb.o
+ obj-$(CONFIG_USB_ULPI)			+= phy-ulpi.o
+ obj-$(CONFIG_USB_ULPI_VIEWPORT)		+= phy-ulpi-viewport.o
+ obj-$(CONFIG_KEYSTONE_USB_PHY)		+= phy-keystone.o
++
++obj-$(CONFIG_USB_MSM_EUSB2_PHY)		+= phy-msm-snps-eusb2.o
++
++obj-$(CONFIG_MSM_HSUSB_PHY)             += phy-msm-snps-hs.o
++
++obj-$(CONFIG_USB_MSM_SSPHY_QMP)		+= phy-msm-ssusb-qmp.o
++
++obj-$(CONFIG_USB_QCOM_EMU_PHY)		+= phy-qcom-emu.o
+diff --git a/drivers/usb/phy/phy-msm-snps-eusb2.c b/drivers/usb/phy/phy-msm-snps-eusb2.c
+index f3f24cf84989f12c29a0e6dd21e6fee78479291d..df37a5a66f55c63dd8680feec60aeef35a0c95fe 100644
+--- a/drivers/usb/phy/phy-msm-snps-eusb2.c
++++ b/drivers/usb/phy/phy-msm-snps-eusb2.c
+@@ -5,6 +5,7 @@
+ 
+ #define pr_fmt(fmt)	"eusb2_phy: %s: " fmt, __func__
+ 
++#include <linux/usb/marble_io.h>
+ #include <linux/clk.h>
+ #include <linux/debugfs.h>
+ #include <linux/delay.h>
+@@ -689,7 +690,7 @@ static void msm_eusb2_ref_clk_init(struct usb_phy *uphy)
+ 			PHY_CFG_PLL_REF_DIV, PLL_REF_DIV_VAL);
+ }
+ 
+-static int msm_eusb2_repeater_reset_and_init(struct msm_eusb2_phy *phy)
++static int msm_eusb2_setup_repeater(struct msm_eusb2_phy *phy)
+ {
+ 	int ret;
+ 
+@@ -697,12 +698,16 @@ static int msm_eusb2_repeater_reset_and_init(struct msm_eusb2_phy *phy)
+ 		phy->ur->flags = phy->phy.flags;
+ 
+ 	ret = usb_repeater_powerup(phy->ur);
+-	if (ret)
++	if (ret) {
+ 		dev_err(phy->phy.dev, "repeater powerup failed.\n");
++		return ret;
++	}
+ 
+ 	ret = usb_repeater_reset(phy->ur, true);
+-	if (ret)
++	if (ret) {
+ 		dev_err(phy->phy.dev, "repeater reset failed.\n");
++		return ret;
++	}
+ 
+ 	ret = usb_repeater_init(phy->ur, phy->phy.flags);
+ 	if (ret)
+@@ -711,9 +716,18 @@ static int msm_eusb2_repeater_reset_and_init(struct msm_eusb2_phy *phy)
+ 	return ret;
+ }
+ 
+-static int msm_eusb2_phy_init(struct usb_phy *uphy)
++static int msm_eusb2_repeater_reset_and_init(struct msm_eusb2_phy *phy)
++{
++	int ret = msm_eusb2_setup_repeater(phy);
++
++	marble_host_event(MH_REPEATER, ret);
++	return ret;
++}
++
++static int msm_eusb2_setup(struct usb_phy *uphy)
+ {
+ 	struct msm_eusb2_phy *phy = container_of(uphy, struct msm_eusb2_phy, phy);
++	bool powered = phy->power_enabled;
+ 	int ret;
+ 
+ 	dev_err(uphy->dev, "msm_eusb2_phy phy_flags:%x\n", phy->phy.flags);
+@@ -735,8 +749,14 @@ static int msm_eusb2_phy_init(struct usb_phy *uphy)
+ 
+ 	/* Bring eUSB2 repeater out of reset and initialized before eUSB2 PHY */
+ 	ret = msm_eusb2_repeater_reset_and_init(phy);
+-	if (ret)
++	if (ret) {
++		if (!powered) {
++			usb_repeater_reset(phy->ur, false);
++			usb_repeater_powerdown(phy->ur);
++			msm_eusb2_phy_power(phy, false);
++		}
+ 		return ret;
++	}
+ 
+ 	msm_eusb2_phy_clocks(phy, true);
+ 
+@@ -815,6 +835,16 @@ static int msm_eusb2_phy_init(struct usb_phy *uphy)
+ 	return 0;
+ }
+ 
++static int msm_eusb2_phy_init(struct usb_phy *uphy)
++{
++	int ret;
++
++	marble_host_event(MH_FLAGS, uphy->flags);
++	ret = msm_eusb2_setup(uphy);
++	marble_host_event(MH_PHY, ret);
++	return ret;
++}
++
+ static int msm_eusb2_phy_set_suspend(struct usb_phy *uphy, int suspend)
+ {
+ 	struct msm_eusb2_phy *phy = container_of(uphy, struct msm_eusb2_phy, phy);
+@@ -1151,12 +1181,12 @@ err_ret:
+ 	return ret;
+ }
+ 
+-static int msm_eusb2_phy_remove(struct platform_device *pdev)
++static void msm_eusb2_phy_remove(struct platform_device *pdev)
+ {
+ 	struct msm_eusb2_phy *phy = platform_get_drvdata(pdev);
+ 
+ 	if (!phy)
+-		return 0;
++		return;
+ 
+ 	flush_work(&phy->vbus_draw_work);
+ 	if (phy->usb_psy)
+@@ -1168,7 +1198,6 @@ static int msm_eusb2_phy_remove(struct platform_device *pdev)
+ 	clk_disable_unprepare(phy->ref_clk_src);
+ 	msm_eusb2_phy_clocks(phy, false);
+ 	msm_eusb2_phy_power(phy, false);
+-	return 0;
+ }
+ 
+ static const struct of_device_id msm_usb_id_table[] = {
+diff --git a/drivers/usb/phy/phy-msm-snps-hs.c b/drivers/usb/phy/phy-msm-snps-hs.c
+index 4af78084cf271a246d523de9e0a5a1b27cb81694..bdef7c7e522182c69ad7d173284eac9047637e5f 100644
+--- a/drivers/usb/phy/phy-msm-snps-hs.c
++++ b/drivers/usb/phy/phy-msm-snps-hs.c
+@@ -1015,12 +1015,12 @@ err_ret:
+ 	return ret;
+ }
+ 
+-static int msm_hsphy_remove(struct platform_device *pdev)
++static void msm_hsphy_remove(struct platform_device *pdev)
+ {
+ 	struct msm_hsphy *phy = platform_get_drvdata(pdev);
+ 
+ 	if (!phy)
+-		return 0;
++		return;
+ 
+ 	if (phy->usb_psy)
+ 		power_supply_put(phy->usb_psy);
+@@ -1032,7 +1032,6 @@ static int msm_hsphy_remove(struct platform_device *pdev)
+ 
+ 	msm_hsphy_enable_clocks(phy, false);
+ 	msm_hsphy_enable_power(phy, false);
+-	return 0;
+ }
+ 
+ static const struct hs_phy_priv_data priv_data_lemans = {
+diff --git a/drivers/usb/phy/phy-msm-ssusb-qmp.c b/drivers/usb/phy/phy-msm-ssusb-qmp.c
+index fca6d9d26e0dfb8b4ff8d4743aaf87ffe9847f4c..9d40d7fd296c7de8b7471319473139e5d430bf90 100644
+--- a/drivers/usb/phy/phy-msm-ssusb-qmp.c
++++ b/drivers/usb/phy/phy-msm-ssusb-qmp.c
+@@ -1236,17 +1236,16 @@ err:
+ 	return ret;
+ }
+ 
+-static int msm_ssphy_qmp_remove(struct platform_device *pdev)
++static void msm_ssphy_qmp_remove(struct platform_device *pdev)
+ {
+ 	struct msm_ssphy_qmp *phy = platform_get_drvdata(pdev);
+ 
+ 	if (!phy)
+-		return 0;
++		return;
+ 
+ 	usb_remove_phy(&phy->phy);
+ 	msm_ssphy_qmp_enable_clks(phy, false);
+ 	msm_ssusb_qmp_ldo_enable(phy, 0);
+-	return 0;
+ }
+ 
+ static struct platform_driver msm_ssphy_qmp_driver = {
+diff --git a/drivers/usb/phy/phy-qcom-emu.c b/drivers/usb/phy/phy-qcom-emu.c
+index 2128815b6987aeef5e0a727cb1aafcc7277b33d1..89e702aacc60d9d5fb77bbbabba12da2eb109e6f 100644
+--- a/drivers/usb/phy/phy-qcom-emu.c
++++ b/drivers/usb/phy/phy-qcom-emu.c
+@@ -157,13 +157,11 @@ static int qcusb_emu_phy_probe(struct platform_device *pdev)
+ 	return 0;
+ }
+ 
+-static int qcusb_emu_phy_remove(struct platform_device *pdev)
++static void qcusb_emu_phy_remove(struct platform_device *pdev)
+ {
+ 	struct qcusb_emu_phy *qcphy = platform_get_drvdata(pdev);
+ 
+ 	usb_remove_phy(&qcphy->phy);
+-
+-	return 0;
+ }
+ 
+ static const struct of_device_id emu_phy_dt_ids[] = {
+diff --git a/drivers/usb/redriver/Kconfig b/drivers/usb/redriver/Kconfig
+index 7832439317742a2c8b08220c9650e97e86722be1..fb5693dd0bfa282f8ef8cb79e680b943e09d4aa4 100644
+--- a/drivers/usb/redriver/Kconfig
++++ b/drivers/usb/redriver/Kconfig
+@@ -1,9 +1,8 @@
+ # SPDX-License-Identifier: GPL-2.0-only
+ 
+-menu "USB3 linear redriver"
+-
+ config USB_REDRIVER
+ 	tristate "USB super speed (plus) redriver support"
++	depends on ARCH_QCOM
+ 	help
+ 	  USB super speed (plus) redriver chip used to improve
+ 	  USB signal which have long path(USB connector <-->
+@@ -20,5 +19,3 @@ config USB_REDRIVER_NB7VPQ904M
+ 	  it enhance USB super (plus) signal on mobile platform.
+ 	  it have i2c program interface.
+ 	  Say Y/M here if you want to support it.
+-
+-endmenu
+diff --git a/drivers/usb/redriver/Makefile b/drivers/usb/redriver/Makefile
+index 32f42cbc4c8b0c603314d32b61cd856a43d281e0..2e235b98c02347238e8a3dd37457f3b72f0c798b 100644
+--- a/drivers/usb/redriver/Makefile
++++ b/drivers/usb/redriver/Makefile
+@@ -1,4 +1,4 @@
+ # SPDX-License-Identifier: GPL-2.0-only
++obj-$(CONFIG_USB_REDRIVER) += redriver.o
+ 
+-obj-$(CONFIG_USB_REDRIVER)	+= redriver.o
+ obj-$(CONFIG_USB_REDRIVER_NB7VPQ904M)	+= nb7vpq904m.o
+diff --git a/drivers/usb/repeater/Kconfig b/drivers/usb/repeater/Kconfig
+index 681ae4ef819fd828b7be5390254523220679f503..06ed8bce67621b56b2e3d4512c913fd070a336ee 100644
+--- a/drivers/usb/repeater/Kconfig
++++ b/drivers/usb/repeater/Kconfig
+@@ -1,28 +1,14 @@
+ # SPDX-License-Identifier: GPL-2.0-only
+-#
+-# USB eUSB2 repeater driver configuration
+-#
+-menu "USB eUSB2 repeater drivers"
+ 
+ config USB_REPEATER
+ 	tristate "usb repeater framework"
++	depends on ARCH_QCOM
+ 	help
+ 	  Enable this to allow eUSB2 PHY driver and connected repeater driver
+ 	  to bind with together, and provide eUS2 PHY driver ways to perform
+ 	  set of operations with repeater for USB2 functionality using eUSB2
+ 	  PHY and eUSB2 repeater.
+ 
+-config QTI_PMIC_EUSB2_REPEATER
+-	tristate "QTI PMIC eUSB2 repeater driver"
+-	depends on USB_REPEATER && SPMI
+-	select REGMAP_SPMI
+-	help
+-	  Enable this to support the USB EUSB2 REPEATER on PMIC chips. This driver
+-	  provides support to reset, initialiated, power up and configure eUSB2
+-	  repeater for USB HS/FS/LS functionality where eUSB2 repeater is used.
+-
+-	  To compile this driver as a module, choose M here.
+-
+ config I2C_EUSB2_REPEATER
+ 	tristate "eUSB2 i2c repeater driver"
+ 	depends on ARCH_QCOM
+@@ -34,5 +20,3 @@ config I2C_EUSB2_REPEATER
+ 	  for USB HS/FS/LS functionality where eUSB2 repeater is used.
+ 
+ 	  To compile this driver as a module, choose M here.
+-
+-endmenu
+diff --git a/drivers/usb/repeater/Makefile b/drivers/usb/repeater/Makefile
+index 81392c31d4c478cf679527fa2bb345c69332df58..88ef5d3962768a2abf20053aaac877878ed1fea4 100644
+--- a/drivers/usb/repeater/Makefile
++++ b/drivers/usb/repeater/Makefile
+@@ -1,7 +1,4 @@
+ # SPDX-License-Identifier: GPL-2.0-only
+-#
+-# Makefile for USB eUSB2 drivers
+-#
+-obj-$(CONFIG_USB_REPEATER)		+= repeater.o
+-obj-$(CONFIG_QTI_PMIC_EUSB2_REPEATER)	+= repeater-qti-pmic-eusb2.o
++obj-$(CONFIG_USB_REPEATER) += repeater.o
++
+ obj-$(CONFIG_I2C_EUSB2_REPEATER)	+= repeater-i2c-eusb2.o
+diff --git a/drivers/usb/repeater/repeater-i2c-eusb2.c b/drivers/usb/repeater/repeater-i2c-eusb2.c
+index c1f289e985d2293b3a40e193d568b17172a62224..bb7013d586db60b468bc6ff2d7604d47a0cc94ee 100644
+--- a/drivers/usb/repeater/repeater-i2c-eusb2.c
++++ b/drivers/usb/repeater/repeater-i2c-eusb2.c
+@@ -125,15 +125,19 @@ static int eusb2_i2c_write_reg(struct eusb2_repeater *er, u8 reg, u32 val)
+ 	return 0;
+ }
+ 
+-static void eusb2_repeater_update_seq(struct eusb2_repeater *er, u32 *seq, u8 cnt)
++static int eusb2_repeater_update_seq(struct eusb2_repeater *er, u32 *seq, u8 cnt)
+ {
+-	int i;
++	int i, ret;
+ 
+ 	dev_dbg(er->ur.dev, "param override seq count:%d\n", cnt);
+-	for (i = 0; i < cnt; i = i+2) {
+-		dev_dbg(er->ur.dev, "write 0x%02x to 0x%02x\n", seq[i], seq[i+1]);
+-		eusb2_i2c_write_reg(er, seq[i+1], seq[i]);
++	for (i = 0; i < cnt; i += 2) {
++		dev_dbg(er->ur.dev, "write 0x%02x to 0x%02x\n", seq[i], seq[i + 1]);
++		ret = eusb2_i2c_write_reg(er, seq[i + 1], seq[i]);
++		if (ret)
++			return ret;
+ 	}
++
++	return 0;
+ }
+ 
+ static int eusb2_repeater_power(struct eusb2_repeater *er, bool on)
+@@ -177,16 +181,23 @@ static int eusb2_repeater_init(struct usb_repeater *ur, unsigned int flags)
+ 			container_of(ur, struct eusb2_repeater, ur);
+ 	const struct i2c_repeater_chip *chip = er->chip;
+ 	u8 reg_val;
++	int ret;
+ 
+ 	switch (chip->repeater_type) {
+ 	case TI_REPEATER:
+-		eusb2_i2c_read_reg(er, REV_ID, &reg_val);
++		ret = eusb2_i2c_read_reg(er, REV_ID, &reg_val);
++		if (ret)
++			return ret;
++
+ 		/* If the repeater revision is B1 disable auto-resume WA */
+ 		if (reg_val == 0x03)
+ 			ur->flags |= UR_AUTO_RESUME_SUPPORTED;
+ 		break;
+ 	case NXP_REPEATER:
+-		eusb2_i2c_read_reg(er, REVISION_ID, &reg_val);
++		ret = eusb2_i2c_read_reg(er, REVISION_ID, &reg_val);
++		if (ret)
++			return ret;
++
+ 		break;
+ 	default:
+ 		dev_err(er->ur.dev, "Invalid repeater\n");
+@@ -195,21 +206,15 @@ static int eusb2_repeater_init(struct usb_repeater *ur, unsigned int flags)
+ 
+ 	dev_dbg(er->ur.dev, "eUSB2 repeater version = 0x%x ur->flags:0x%x\n", reg_val, ur->flags);
+ 
+-	/* override init sequence using devicetree based values */
+-	if (er->param_override_seq_cnt) {
+-		if (flags & PHY_HOST_MODE) {
+-			/*it's host, then write host eye params*/
+-			eusb2_repeater_update_seq(er, er->param_override_seq_host,
+-					er->param_override_seq_cnt_host);
+-			dev_info(er->ur.dev, "eUSB2 repeater init host \n");
+-		} else {
+-			eusb2_repeater_update_seq(er, er->param_override_seq,
+-					er->param_override_seq_cnt);
+-			dev_info(er->ur.dev, "eUSB2 repeater init device!\n");
+-		}
+-	}
++	if (!er->param_override_seq_cnt)
++		return 0;
+ 
+-	return 0;
++	if (flags & PHY_HOST_MODE)
++		return eusb2_repeater_update_seq(er, er->param_override_seq_host,
++						 er->param_override_seq_cnt_host);
++
++	return eusb2_repeater_update_seq(er, er->param_override_seq,
++					 er->param_override_seq_cnt);
+ }
+ 
+ static int eusb2_repeater_reset(struct usb_repeater *ur, bool bring_out_of_reset)
+diff --git a/drivers/usb/typec/ucsi/Kconfig b/drivers/usb/typec/ucsi/Kconfig
+index 87dd992a4b9e9a30c64d47d49deaaaf7b422e687..585ef2d834eeb0c794faa9838145599996fe4dd9 100644
+--- a/drivers/usb/typec/ucsi/Kconfig
++++ b/drivers/usb/typec/ucsi/Kconfig
+@@ -105,3 +105,15 @@ config UCSI_HUAWEI_GAOKUN
+ 	  called ucsi_huawei_gaokun.
+ 
+ endif
++
++config UCSI_QTI_GLINK
++	tristate "UCSI Interface Driver for QTI PMIC"
++	depends on QTI_PMIC_GLINK && TYPEC_UCSI
++	help
++	  This driver enables UCSI support on Qualcomm Technologies, Inc.
++	  platforms that expose UCSI interface to communicate with PPM which is
++	  charger firmware running on the remote subsystem (e.g. DSP) over PMIC
++	  Glink.
++
++	  To compile the driver as a module, choose M here: the module will be
++	  called ucsi_qti_glink.
+diff --git a/drivers/usb/typec/ucsi/Makefile b/drivers/usb/typec/ucsi/Makefile
+index c7e38bf01350de2e464e87815edbfe1b61116a2b..d91521ac6c9a432cdc3fa75df98b2a37e45b5862 100644
+--- a/drivers/usb/typec/ucsi/Makefile
++++ b/drivers/usb/typec/ucsi/Makefile
+@@ -28,3 +28,4 @@ obj-$(CONFIG_UCSI_PMIC_GLINK)		+= ucsi_glink.o
+ obj-$(CONFIG_CROS_EC_UCSI)		+= cros_ec_ucsi.o
+ obj-$(CONFIG_UCSI_LENOVO_YOGA_C630)	+= ucsi_yoga_c630.o
+ obj-$(CONFIG_UCSI_HUAWEI_GAOKUN)	+= ucsi_huawei_gaokun.o
++obj-$(CONFIG_UCSI_QTI_GLINK) += ucsi_qti_glink.o
+diff --git a/drivers/usb/typec/ucsi/ucsi_qti_glink.c b/drivers/usb/typec/ucsi/ucsi_qti_glink.c
+index 263e1f9b1afa432217ba878b87432247ccbf7809..0aa21543de47f02d6559edb3bcab12a7a161e699 100644
+--- a/drivers/usb/typec/ucsi/ucsi_qti_glink.c
++++ b/drivers/usb/typec/ucsi/ucsi_qti_glink.c
+@@ -6,6 +6,7 @@
+ 
+ #define pr_fmt(fmt)	"UCSI: %s: " fmt, __func__
+ 
++#include <linux/unaligned.h>
+ #include <clocksource/arm_arch_timer.h>
+ #include <linux/debugfs.h>
+ #include <linux/device.h>
+@@ -334,7 +335,7 @@ static int ucsi_qti_glink_write(struct ucsi_dev *udev, unsigned int offset,
+ 			(u8 *)val, val_len);
+ 
+ 	if (atomic_read(&udev->state) == PMIC_GLINK_STATE_DOWN)
+-		return 0;
++		return -ENOTCONN;
+ 
+ 	ucsi_buf.hdr.owner = MSG_OWNER_UC;
+ 	ucsi_buf.hdr.type = MSG_TYPE_REQ_RESP;
+@@ -444,13 +445,13 @@ static void ucsi_qti_notify_work(struct work_struct *work)
+ }
+ 
+ static void ucsi_qti_notify(struct ucsi_dev *udev, unsigned int offset,
+-			    struct ucsi_connector_status *status, size_t len)
++			    const u8 *status, size_t len)
+ {
+ 	u8 conn_partner_type;
+ 	bool cmd_requested;
+ 	struct constat_info_entry *entry;
+ 
+-	if (len != sizeof(*status))
++	if (len < sizeof(u32))
+ 		return;
+ 
+ 	mutex_lock(&udev->notify_lock);
+@@ -463,7 +464,7 @@ static void ucsi_qti_notify(struct ucsi_dev *udev, unsigned int offset,
+ 			return;
+ 
+ 		INIT_LIST_HEAD(&entry->node);
+-		conn_partner_type = UCSI_CONSTAT_PARTNER_TYPE(status->flags);
++		conn_partner_type = get_unaligned_le32(status) >> 29;
+ 
+ 		switch (conn_partner_type) {
+ 		case UCSI_CONSTAT_PARTNER_TYPE_AUDIO:
+@@ -497,7 +498,7 @@ static int ucsi_qti_read(struct ucsi *ucsi, unsigned int offset,
+ 		return -EINVAL;
+ 
+ 	if (atomic_read(&udev->state) == PMIC_GLINK_STATE_DOWN)
+-		return 0;
++		return -ENOTCONN;
+ 
+ 	ucsi_buf.hdr.owner = MSG_OWNER_UC;
+ 	ucsi_buf.hdr.type = MSG_TYPE_REQ_RESP;
+@@ -540,10 +541,53 @@ out:
+ 	return rc;
+ }
+ 
++static int qti_read_version(struct ucsi *ucsi, u16 *version)
++{
++	return ucsi_qti_read(ucsi, UCSI_VERSION, version, sizeof(*version));
++}
++
++static int qti_read_cci(struct ucsi *ucsi, u32 *cci)
++{
++	return ucsi_qti_read(ucsi, UCSI_CCI, cci, sizeof(*cci));
++}
++
++static int qti_read_message(struct ucsi *ucsi, void *data, size_t size)
++{
++	return ucsi_qti_read(ucsi, UCSI_MESSAGE_IN, data, size);
++}
++
++static int qti_async_control(struct ucsi *ucsi, u64 command)
++{
++	__le64 cmd = cpu_to_le64(command);
++
++	return ucsi_qti_async_write(ucsi, UCSI_CONTROL, &cmd, sizeof(cmd));
++}
++
++static int qti_sync_control(struct ucsi *ucsi, u64 command, u32 *cci,
++			    void *data, size_t size)
++{
++	__le64 cmd = cpu_to_le64(command);
++	int ret;
++
++	/* The QTI transport waits for both GLINK and PPM completions. */
++	ret = ucsi_qti_sync_write(ucsi, UCSI_CONTROL, &cmd, sizeof(cmd));
++	if (ret || !cci)
++		return ret;
++
++	ret = qti_read_cci(ucsi, cci);
++	if (ret || !data || !(*cci & UCSI_CCI_COMMAND_COMPLETE))
++		return ret;
++
++	return qti_read_message(ucsi, data, min_t(size_t, size, UCSI_CCI_LENGTH(*cci)));
++}
++
+ static const struct ucsi_operations ucsi_qti_ops = {
+-	.read = ucsi_qti_read,
+-	.sync_write = ucsi_qti_sync_write,
+-	.async_write = ucsi_qti_async_write
++	.read_version = qti_read_version,
++	.read_cci = qti_read_cci,
++	.poll_cci = qti_read_cci,
++	.read_message_in = qti_read_message,
++	.sync_control = qti_sync_control,
++	.async_control = qti_async_control,
+ };
+ 
+ static int ucsi_setup(struct ucsi_dev *udev)
+@@ -699,7 +743,7 @@ static int ucsi_probe(struct platform_device *pdev)
+ 	return rc;
+ }
+ 
+-static int ucsi_remove(struct platform_device *pdev)
++static void ucsi_remove(struct platform_device *pdev)
+ {
+ 	struct device *dev = &pdev->dev;
+ 	struct ucsi_dev *udev = dev_get_drvdata(dev);
+@@ -721,8 +765,6 @@ static int ucsi_remove(struct platform_device *pdev)
+ 
+ 	ipc_log_context_destroy(ucsi_ipc_log);
+ 	ucsi_ipc_log = NULL;
+-
+-	return rc;
+ }
+ 
+ static const struct of_device_id ucsi_match_table[] = {

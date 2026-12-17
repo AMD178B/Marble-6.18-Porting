@@ -1,0 +1,1594 @@
+diff --git a/AndroidProducts.mk b/AndroidProducts.mk
+index 55b13f915458e0d6109cb4b67a3ec201473c3340..adf474bf567cda6958c845302d553ce93366a044 100644
+--- a/AndroidProducts.mk
++++ b/AndroidProducts.mk
+@@ -1,6 +1,4 @@
+ # Copyright (C) 2026 The Android Open Source Project
+ # SPDX-License-Identifier: Apache-2.0
+ 
+-PRODUCT_MAKEFILES := \
+-    $(LOCAL_DIR)/twrp_taro.mk \
+-    $(LOCAL_DIR)/twrp_taro_wifi.mk
++PRODUCT_MAKEFILES := $(LOCAL_DIR)/twrp_marble.mk
+diff --git a/BoardConfig.mk b/BoardConfig.mk
+index 2d268477de83857eef374c100f5c6298d0487ed8..34376ddb2c1118d3d254490eba45758b789a28b1 100644
+--- a/BoardConfig.mk
++++ b/BoardConfig.mk
+@@ -29,16 +29,21 @@ QCOM_BOARD_PLATFORMS += $(PRODUCT_PLATFORM)
+ TARGET_NO_BOOTLOADER := true
+ TARGET_USES_REMOTEPROC := true
+ 
+-# Recovery is a ramdisk-only A/B recovery image. The running kernel comes from
+-# vendor_boot, so the prebuilt is used for build metadata/VINTF validation but
+-# is not embedded in recovery.img.
++# Marble v4 recovery is ramdisk-only. Boot supplies the kernel, vendor_boot
++# supplies the complete indexed DTB pack and dtbo is a separate partition.
+ BOARD_BOOT_HEADER_VERSION := 4
+ BOARD_KERNEL_PAGESIZE := 4096
+-BOARD_MKBOOTIMG_ARGS += --header_version $(BOARD_BOOT_HEADER_VERSION)
+-BOARD_MKBOOTIMG_ARGS += --pagesize $(BOARD_KERNEL_PAGESIZE)
++BOARD_MKBOOTIMG_ARGS := --header_version $(BOARD_BOOT_HEADER_VERSION) --pagesize $(BOARD_KERNEL_PAGESIZE)
++BOARD_KERNEL_CMDLINE :=
++BOARD_BOOTCONFIG := androidboot.hardware=qcom androidboot.memcg=1 androidboot.usbcontroller=a600000.dwc3
+ BOARD_RAMDISK_USE_LZ4 := true
+ BOARD_EXCLUDE_KERNEL_FROM_RECOVERY_IMAGE := true
+-TARGET_PREBUILT_KERNEL := $(DEVICE_PATH)/prebuilt/kernel-melt
++TARGET_PREBUILT_KERNEL := $(DEVICE_PATH)/prebuilt/Image
++BOARD_INCLUDE_DTB_IN_BOOTIMG := true
++BOARD_PREBUILT_DTBIMAGE_DIR := $(DEVICE_PATH)/prebuilt/dtb
++BOARD_PREBUILT_DTBOIMAGE := $(DEVICE_PATH)/prebuilt/dtbo.img
++BOARD_VENDOR_BOOTIMAGE_PARTITION_SIZE := 100663296
++BOARD_DTBOIMG_PARTITION_SIZE := 25165824
+ 
+ # Partitions
+ BOARD_FLASH_BLOCK_SIZE := 262144
+@@ -139,11 +144,8 @@ TW_SUPPORT_INPUT_AIDL_HAPTICS := true
+ 
+ # Device services / modules
+ TW_EXCLUDE_DEFAULT_USB_INIT := true
+-# A union across the family: the loader logs "unavailable modules are optional
+-# for this device" and carries on, so listing another device's touch driver
+-# costs nothing here.
+-TW_LOAD_VENDOR_MODULES := "adsp_loader_dlkm.ko goodix_core.ko fts_touch_spi.ko focaltech_fts.ko synaptics_dsx.ko nt36xxx-i2c.ko nt36xxx-spi.ko xiaomi_touch.ko"
+-TW_LOAD_VENDOR_MODULES_EXCLUDE_GKI := true
++# Recovery owns a signed module set under /vendor/lib/modules. The vendor
++# partition can contain a different kernel ABI. Do not invoke a second loader.
+ TW_USE_SERIALNO_PROPERTY_FOR_DEVICE_ID := true
+ TW_OVERRIDE_SYSTEM_PROPS := \
+     "ro.build.fingerprint=ro.vendor.build.fingerprint;ro.build.version.incremental"
+@@ -187,26 +189,4 @@ RECOVERY_LIBRARY_SOURCE_FILES += \
+     $(TARGET_OUT_SHARED_LIBRARIES)/libprocinfo.so
+ 
+ TW_DEVICE_VERSION := taro-by-qiqi
+-ifeq ($(TARGET_PRODUCT),twrp_taro_wifi)
+-# Gates the WLAN GUI and network helpers. twrp_taro_wifi.mk installs the two
+-# supplicant binaries from TWRP's own external/wpa_supplicant_8 fork.
+-TW_INCLUDE_WIFI := true
+-TARGET_RECOVERY_DEVICE_MODULES += \
+-    android.hardware.wifi@1.0 \
+-    dhcpdbg \
+-    libnl \
+-    libssl \
+-    taro_wifi_halctl
+-RECOVERY_BINARY_SOURCE_FILES += \
+-    $(TARGET_OUT_EXECUTABLES)/dhcpdbg \
+-    $(TARGET_OUT_EXECUTABLES)/taro_wifi_halctl
+-RECOVERY_LIBRARY_SOURCE_FILES += \
+-    $(TARGET_OUT_SHARED_LIBRARIES)/android.hardware.wifi@1.0.so \
+-    $(TARGET_OUT_VENDOR_SHARED_LIBRARIES)/android.hardware.security.keymint-V1-ndk.so \
+-    $(TARGET_OUT_VENDOR_SHARED_LIBRARIES)/android.system.keystore2-V1-ndk.so \
+-    $(TARGET_OUT_VENDOR_SHARED_LIBRARIES)/libkeystore-engine-wifi-hidl.so \
+-    $(TARGET_OUT_SHARED_LIBRARIES)/libnl.so \
+-    $(TARGET_OUT_SHARED_LIBRARIES)/libssl.so
+-endif
+-
+ TW_DRM_TWO_STAGE_MODESET := true
+diff --git a/device.mk b/device.mk
+index 630a27f1862573f024d6ca5a1c0231f644841ec2..9638453eb8ead28db4408f4ccdbe347d8a297e94 100644
+--- a/device.mk
++++ b/device.mk
+@@ -30,6 +30,7 @@ AB_OTA_PARTITIONS += \
+ PRODUCT_USE_DYNAMIC_PARTITIONS := true
+ 
+ # Recovery runtime
++PRODUCT_PACKAGES += modprobe.recovery
+ PRODUCT_PACKAGES += \
+     android.hardware.boot@1.2-service \
+     taro_health \
+@@ -73,7 +74,3 @@ PRODUCT_EXTRA_RECOVERY_KEYS += \
+ PRODUCT_SYSTEM_PROPERTIES += \
+     persist.sys.fuse.passthrough.enable=true \
+     twrp.drm.fast_mode=true
+-
+-ifeq ($(TARGET_PRODUCT),twrp_taro_wifi)
+-$(call inherit-product, $(DEVICE_PATH)/wifi/wifi.mk)
+-endif
+diff --git a/recovery/root/init.recovery.marble.rc b/recovery/root/init.recovery.marble.rc
+new file mode 100644
+index 0000000000000000000000000000000000000000..6d205a7113d6c1772a574286d2c0de06a1693392
+--- /dev/null
++++ b/recovery/root/init.recovery.marble.rc
+@@ -0,0 +1,8 @@
++# SPDX-License-Identifier: Apache-2.0
++# This synchronous action precedes init/fs and recovery UI class startup.
++# FunctionFS and libcomposite are already built into the 4K kernel.
++on early-init
++    # Modules can request firmware before the fs actions run.
++    write /sys/module/firmware_class/parameters/path /vendor/firmware,/firmware/image
++    setprop sys.marble.modules.ready 0
++    exec u:r:recovery:s0 root root -- /system/bin/sh /system/bin/beforemodules.sh
+diff --git a/recovery/root/init.recovery.qcom.rc b/recovery/root/init.recovery.qcom.rc
+index af37fa3f1cad81a6b553932990ad6378d138e0d0..e252a31f4630d0aaaa7b3f5a4259c32a59d0ed53 100644
+--- a/recovery/root/init.recovery.qcom.rc
++++ b/recovery/root/init.recovery.qcom.rc
+@@ -25,6 +25,8 @@
+ # ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ #
+ 
++import /init.recovery.marble.rc
++
+ on early-init
+     # TWRP mounts the vendor image over the ramdisk's own /vendor all through
+     # startup, so libqtikeymint.so resolves to either copy. The vendor image's
+@@ -34,16 +36,7 @@ on early-init
+     mkdir /vendor_lib64 0755 root root
+     mount none /vendor/lib64 /vendor_lib64 bind
+ 
+-on early-fs
+-    write /proc/sys/walt/sched_lib_name "recovery,magiskboot,Updater,updater,update_engine_sideload"
+-    write /proc/sys/walt/sched_lib_mask_force 255
+-
+ on init
+-    # TWRP skips a requested module whose name is already in /proc/modules. The
+-    # vendor_boot touch driver loads on a kernel it was not built for and binds
+-    # nothing, so unload it here, before recovery loads the vendor_dlkm copy.
+-    exec u:r:recovery:s0 root root -- /system/bin/sh /system/bin/beforemodules.sh
+-
+     # Names the running device and sets ro.twrp.device_version, which TWRP
+     # reads once at startup. The USB product string in init.recovery.usb.rc
+     # expands ro.product.model at "on fs".
+@@ -64,14 +57,15 @@ on init
+     mount ext4 /dev/block/bootdevice/by-name/persist /persist noatime nosuid nodev barrier=1
+     mount none /persist /mnt/vendor/persist bind
+ 
++on fs && property:sys.marble.modules.ready=1
++    wait /dev/qseecom 5
++    chmod 0660 /dev/qseecom
++    chown system drmrpc /dev/qseecom
+     start vendor.qseecomd
++    setprop twrp.modules.loaded true
+ 
+ on fs
+     write /proc/sys/kernel/firmware_config/force_sysfs_fallback 1
+-    chmod 0660 /dev/qseecom
+-    chown system drmrpc /dev/qseecom
+-    chmod 0664 /dev/ion
+-    chown system system /dev/ion
+ 
+ # These Recovery properties are not exported to vendor init triggers.
+ on property:twrp.device.runtime.ready=true && property:twrp.modules.loaded=true && property:twrp.haptics.kind=xiaomi
+@@ -87,13 +81,9 @@ on property:twrp.modules.loaded=true && property:twrp.touch.thp=true
+ on property:twrp.modules.loaded=true
+     # Mount firmware before starting the ADSP battery path.
+     mkdir /firmware 0755 root root
+-    mount vfat /dev/block/bootdevice/by-name/modem${ro.boot.slot_suffix} /firmware ro
+-    # Load ADSP firmware for PMIC
+-    wait /sys/kernel/boot_adsp/boot
+-    write /sys/kernel/boot_adsp/boot 1
+-    # The PMIC battery node appeared 3.3 seconds later on the tested kernel.
+-    # Waiting here blocks init itself, including keystore control requests, so
+-    # move that wait into a one-shot helper service.
++    # The helper verifies the slot, logs mount errors and starts ADSP.
++    # Keep init responsive while waiting for the loader and PMIC.
++    write /proc/sys/kernel/firmware_config/force_sysfs_fallback 1
+     start twrp-wait-for-battery
+ 
+ on property:twrp.battery.ready=true
+diff --git a/recovery/root/init.recovery.usb.rc b/recovery/root/init.recovery.usb.rc
+index 6954f05e75a5564052cb92c7c2dc1a71880520fc..e2d50e3c0a6f6fda1a88c4be7d498268456643f4 100644
+--- a/recovery/root/init.recovery.usb.rc
++++ b/recovery/root/init.recovery.usb.rc
+@@ -45,9 +45,7 @@ on fs
+     mkdir /config/usb_gadget/g1/functions/ffs.adb
+     mkdir /config/usb_gadget/g1/functions/ffs.fastboot
+     mkdir /config/usb_gadget/g1/configs/b.1 0770
+-    mkdir /config/usb_gadget/g2/configs/b.1 0770
+     mkdir /config/usb_gadget/g1/configs/b.1/strings/0x409 0770
+-    mkdir /config/usb_gadget/g2/configs/b.1/strings/0x409 0770
+     write /config/usb_gadget/g1/configs/b.1/MaxPower 900
+     write /config/usb_gadget/g1/os_desc/b_vendor_code 0x1
+     write /config/usb_gadget/g1/os_desc/qw_sign "MSFT100"
+@@ -56,24 +54,26 @@ on fs
+     mkdir /dev/usb-ffs/mtp 0770 shell system
+     mkdir /dev/usb-ffs/adb 0770 shell system
+     mkdir /dev/usb-ffs/fastboot 0770 shell system
+-    mount functionfs mtp /dev/usb-ffs/mtp uid=1024,gid=1024,rmode=0770,fmode=0660,no_disconnect=1
+-    mount functionfs adb /dev/usb-ffs/adb uid=2000,gid=1000,rmode=0770,fmode=0660,no_disconnect=1
+-    mount functionfs fastboot /dev/usb-ffs/fastboot uid=1000,gid=1000,rmode=0770,fmode=0660,no_disconnect=1
++    mount functionfs mtp /dev/usb-ffs/mtp uid=1024,gid=1024,rmode=0770,fmode=0660,no_disconnect=1,prefer_linear=1
++    mount functionfs adb /dev/usb-ffs/adb uid=2000,gid=1000,rmode=0770,fmode=0660,no_disconnect=1,prefer_linear=1
++    mount functionfs fastboot /dev/usb-ffs/fastboot uid=1000,gid=1000,rmode=0770,fmode=0660,no_disconnect=1,prefer_linear=1
+     setprop sys.usb.mtp.device_type 3
+     setprop sys.usb.mtp.batchcancel 1
+     setprop sys.usb.configfs 1
+ 
+-on property:ro.boot.usbcontroller=*
++on property:ro.boot.usbcontroller=* && property:sys.marble.modules.ready=1
+     setprop sys.usb.controller ${ro.boot.usbcontroller}
+-    wait /sys/bus/platform/devices/${ro.boot.usb.dwc3_msm:-a600000.ssusb}/mode
+-    write /sys/bus/platform/devices/${ro.boot.usb.dwc3_msm:-a600000.ssusb}/mode idle
+-    wait /sys/class/udc/${ro.boot.usbcontroller} 0
+-    write /sys/bus/platform/devices/${ro.boot.usb.dwc3_msm:-a600000.ssusb}/mode peripheral
+-    wait /sys/class/udc/${ro.boot.usbcontroller} 1
++    # UCSI owns the role. Do not bounce an attached host through idle.
++
++# Mirror requests before the gadget actions. The UDC hooks record outcomes.
++on property:sys.usb.config=*
++    write /sys/module/marble_early/parameters/usb_config ${sys.usb.config}
+ 
+ on property:sys.usb.config=none && property:sys.usb.configfs=1
++    stop marble-usb-bind
+     write /config/usb_gadget/g1/UDC "none"
+     stop adbd
++    stop fastbootd
+     setprop sys.usb.ffs.ready 0
+     setprop sys.usb.ffs.mtp.ready 0
+     write /config/usb_gadget/g1/bDeviceClass 0
+@@ -87,59 +87,64 @@ on property:sys.usb.config=none && property:sys.usb.configfs=1
+ on property:init.svc.adbd=stopped
+     setprop sys.usb.ffs.ready 0
+ 
+-on property:sys.usb.config=adb && property:sys.usb.configfs=1
+-    start adbd
+-
+-on property:sys.usb.config=mtp,adb && property:sys.usb.configfs=1
+-    start adbd
+-
+-on property:sys.usb.ffs.ready=1 && property:sys.usb.config=adb && property:sys.usb.configfs=1
++on property:sys.usb.config=adb && property:sys.usb.configfs=1 && property:sys.marble.modules.ready=1
+     write /config/usb_gadget/g1/configs/b.1/strings/0x409/configuration "adb"
+     write /config/usb_gadget/g1/idVendor 0x18D1
+     write /config/usb_gadget/g1/idProduct 0x4EE7
+     symlink /config/usb_gadget/g1/functions/ffs.adb /config/usb_gadget/g1/configs/b.1/f1
+-    write /config/usb_gadget/g1/UDC ${sys.usb.controller}
+-    setprop sys.usb.state ${sys.usb.config}
++    start adbd
+ 
+-on property:sys.usb.ffs.ready=1 && property:sys.usb.config=sideload && property:sys.usb.configfs=1
++on property:sys.usb.config=fastboot && property:sys.usb.configfs=1 && property:sys.marble.modules.ready=1
++    write /config/usb_gadget/g1/configs/b.1/strings/0x409/configuration "fastboot"
++    write /config/usb_gadget/g1/idVendor 0x18D1
++    write /config/usb_gadget/g1/idProduct 0xD00D
++    symlink /config/usb_gadget/g1/functions/ffs.fastboot /config/usb_gadget/g1/configs/b.1/f1
++    start fastbootd
++
++on property:sys.usb.config=mtp,adb && property:sys.usb.configfs=1 && property:sys.marble.modules.ready=1
++    write /config/usb_gadget/g1/configs/b.1/strings/0x409/configuration "mtp_adb"
++    write /config/usb_gadget/g1/idVendor 0x2717
++    write /config/usb_gadget/g1/idProduct 0xFF48
++    symlink /config/usb_gadget/g1/functions/ffs.mtp /config/usb_gadget/g1/configs/b.1/f1
++    symlink /config/usb_gadget/g1/functions/ffs.adb /config/usb_gadget/g1/configs/b.1/f2
++    start adbd
++
++on property:sys.usb.ffs.ready=1 && property:sys.usb.config=adb && property:sys.usb.configfs=1 && property:sys.marble.modules.ready=1
++    start marble-usb-bind
++
++on property:sys.usb.ffs.ready=1 && property:sys.usb.config=sideload && property:sys.usb.configfs=1 && property:sys.marble.modules.ready=1
+     write /config/usb_gadget/g1/configs/b.1/strings/0x409/configuration "adb"
+     write /config/usb_gadget/g1/idVendor 0x18D1
+     write /config/usb_gadget/g1/idProduct 0x4EE7
+     symlink /config/usb_gadget/g1/functions/ffs.adb /config/usb_gadget/g1/configs/b.1/f1
+-    write /config/usb_gadget/g1/UDC ${sys.usb.controller}
+-    setprop sys.usb.state ${sys.usb.config}
++    start marble-usb-bind
+ 
+-on property:sys.usb.config=mtp && property:sys.usb.configfs=1
++on property:sys.usb.config=mtp && property:sys.usb.configfs=1 && property:sys.marble.modules.ready=1
+     write /config/usb_gadget/g1/configs/b.1/strings/0x409/configuration "mtp"
+-    rm /config/usb_gadget/g1/configs/b.1/f1
+-    rm /config/usb_gadget/g1/configs/b.1/f2
+     write /config/usb_gadget/g1/idVendor 0x2717
+     write /config/usb_gadget/g1/idProduct 0xFF40
+     symlink /config/usb_gadget/g1/functions/ffs.mtp /config/usb_gadget/g1/configs/b.1/f1
+-    write /config/usb_gadget/g1/UDC ${sys.usb.controller}
+-    setprop sys.usb.state ${sys.usb.config}
++    start marble-usb-bind
+ 
+-on property:sys.usb.ffs.ready=1 && property:sys.usb.config=mtp,adb && property:sys.usb.configfs=1
+-    write /config/usb_gadget/g1/configs/b.1/strings/0x409/configuration "mtp_adb"
+-    rm /config/usb_gadget/g1/configs/b.1/f1
+-    rm /config/usb_gadget/g1/configs/b.1/f2
+-    write /config/usb_gadget/g1/idVendor 0x2717
+-    write /config/usb_gadget/g1/idProduct 0xFF48
+-    symlink /config/usb_gadget/g1/functions/ffs.mtp /config/usb_gadget/g1/configs/b.1/f1
+-    symlink /config/usb_gadget/g1/functions/ffs.adb /config/usb_gadget/g1/configs/b.1/f2
+-    write /config/usb_gadget/g1/UDC ${sys.usb.controller}
+-    setprop sys.usb.state ${sys.usb.config}
++on property:sys.usb.ffs.ready=1 && property:sys.usb.config=mtp,adb && property:sys.usb.configfs=1 && property:sys.marble.modules.ready=1
++    start marble-usb-bind
+ 
+-on property:sys.usb.ffs.ready=1 && property:sys.usb.config=fastboot && property:sys.usb.configfs=1
+-    write /config/usb_gadget/g1/configs/b.1/strings/0x409/configuration "fastboot"
+-    rm /config/usb_gadget/g1/configs/b.1/f1
+-    rm /config/usb_gadget/g1/configs/b.1/f2
+-    write /config/usb_gadget/g1/idVendor 0x18D1
+-    write /config/usb_gadget/g1/idProduct 0xD00D
+-    symlink /config/usb_gadget/g1/functions/ffs.fastboot /config/usb_gadget/g1/configs/b.1/f1
+-    write /config/usb_gadget/g1/UDC ${sys.usb.controller}
+-    setprop sys.usb.state ${sys.usb.config}
++on property:sys.usb.ffs.ready=1 && property:sys.usb.config=fastboot && property:sys.usb.configfs=1 && property:sys.marble.modules.ready=1
++    start marble-usb-bind
++
++service marble-usb-bind /system/bin/sh /system/bin/marble-usb-bind.sh
++    class core
++    user root
++    disabled
++    oneshot
++    seclabel u:r:recovery:s0
++
++on boot
++    start marble-usb-snapshot
+ 
+-#on property:ro.boot.usbcontroller=*
+-#    setprop sys.usb.controller ${ro.boot.usbcontroller}
+-###    write /sys/class/udc/${ro.boot.usbcontroller}/device/../mode peripheral
++service marble-usb-snapshot /system/bin/sh /system/bin/marble-usb-snapshot.sh
++    class core
++    user root
++    disabled
++    oneshot
++    seclabel u:r:recovery:s0
+diff --git a/recovery/root/system/bin/beforemodules.sh b/recovery/root/system/bin/beforemodules.sh
+index f3bd364bf816f55bf841f668a54197ee5220d373..21c8de5a6c418a00a9124b1468bab8f68aed5c55 100755
+--- a/recovery/root/system/bin/beforemodules.sh
++++ b/recovery/root/system/bin/beforemodules.sh
+@@ -1,41 +1,35 @@
+ #!/system/bin/sh
++# SPDX-License-Identifier: Apache-2.0
++# Load from the recovery ramdisk only. A matching vendor_boot may already
++# have loaded part of the closure. Never unload an active driver.
++dir=/vendor/lib/modules
++release=6.18.39-4k-diag-v3.25-gaf6604ee0652-dirty
+ 
+-# Drop a touch driver that registered but never bound to anything, so TWRP can
+-# load the vendor_dlkm copy that matches the running kernel. init runs this
+-# from init.recovery.qcom.rc before the recovery service starts. Ask the module
+-# whether it holds a device rather than probing one fixed path: the panel is a
+-# platform device on some members of this family and an SPI device on others,
+-# and a module can register a driver on both buses.
+-
+-LOGF=/tmp/recovery.log
+-# Every touch driver the family ships. The kernel turns a hyphen in a module
+-# file name into an underscore, so these are the /proc/modules spellings.
+-TOUCH_MODULES="goodix_core fts_touch_spi focaltech_fts \
+-               synaptics_dsx nt36xxx_i2c nt36xxx_spi"
+-
+-module_has_device() {
+-    for driver in /sys/module/"$1"/drivers/*; do
+-        [ -d "${driver}" ] || continue
+-        for entry in "${driver}"/*; do
+-            [ -e "${entry}" ] || continue
+-            case "${entry##*/}" in
+-                bind|unbind|uevent|module|new_id|remove_id) continue ;;
+-            esac
+-            return 0
+-        done
+-    done
+-    return 1
++fail() {
++    echo "<3>marble-recovery: module setup failed at $1" > /dev/kmsg
++    setprop sys.marble.modules.error "$1"
++    exit 1
+ }
+ 
+-for module in ${TOUCH_MODULES}; do
+-    grep -q "^${module} " /proc/modules || continue
+-    module_has_device "${module}" && continue
+-    if rmmod "${module}"; then
+-        echo "I:modules_fix: unloaded unbound ${module}" >> "${LOGF}"
+-    else
+-        echo "E:modules_fix: failed to unload unbound ${module}" >> "${LOGF}"
+-        exit 1
++read -r running < /proc/sys/kernel/osrelease || fail osrelease
++[ "$running" = "$release" ] || fail kernel-release
++[ -x /system/bin/modprobe ] || fail modprobe
++[ -r "$dir/modules.load.recovery" ] || fail list
++count=0
++while IFS= read -r file; do
++    case "$file" in
++        */*|.*) fail list-entry ;;
++        *.ko) ;;
++        *) fail list-entry ;;
++    esac
++    [ -f "$dir/$file" ] || fail "$file"
++    name=${file%.ko}
++    name=${name//-/_}
++    if [ ! -d "/sys/module/$name" ]; then
++        /system/bin/modprobe -d "$dir" "$name" </dev/null || fail "$file"
++        [ -d "/sys/module/$name" ] || fail "$file"
+     fi
+-done
+-
+-exit 0
++    count=$((count + 1))
++done < "$dir/modules.load.recovery"
++[ "$count" -eq 154 ] || fail count
++setprop sys.marble.modules.ready 1 || fail ready
+diff --git a/recovery/root/system/bin/marble-usb-bind.sh b/recovery/root/system/bin/marble-usb-bind.sh
+new file mode 100755
+index 0000000000000000000000000000000000000000..9ce192f4ab19e90ecc00cfb63b117bb8ebe07ebe
+--- /dev/null
++++ b/recovery/root/system/bin/marble-usb-bind.sh
+@@ -0,0 +1,56 @@
++#!/system/bin/sh
++# SPDX-License-Identifier: Apache-2.0
++# Run outside init's action queue. The MTP process can publish descriptors
++# after adbd reports ready. A deactivated no_disconnect mount loses its eps.
++mode=$(getprop sys.usb.config)
++g=/config/usb_gadget/g1
++c=$g/configs/b.1
++case "$mode" in
++    adb|sideload) functions=adb ;;
++    mtp) functions=mtp ;;
++    fastboot) functions=fastboot ;;
++    mtp,adb) functions="mtp adb" ;;
++    *) exit 2 ;;
++esac
++
++fail() {
++    echo "<3>marble-usb: $mode failed at $1" > /dev/kmsg
++    exit 1
++}
++
++ready() {
++    [ "$mode" = mtp ] || [ "$(getprop sys.usb.ffs.ready)" = 1 ] || return 1
++    udc=$(getprop sys.usb.controller)
++    [ -n "$udc" ] && [ -d "/sys/class/udc/$udc" ] || return 1
++    index=0
++    for fn in $functions; do
++        index=$((index + 1))
++        [ "$(readlink -f "$c/f$index")" = "$g/functions/ffs.$fn" ] || return 1
++        read -r desc < "$g/functions/ffs.$fn/ready" || return 1
++        [ "$desc" = 1 ] && [ -e "/dev/usb-ffs/$fn/ep1" ] &&
++            [ -e "/dev/usb-ffs/$fn/ep2" ] || return 1
++    done
++}
++
++attempt=0
++while [ "$attempt" -lt 150 ]; do
++    [ "$(getprop sys.usb.config)" = "$mode" ] || exit 0
++    if ready; then
++        read -r bound < "$g/UDC" || fail read
++        [ "$(getprop sys.usb.config)" = "$mode" ] || exit 0
++        if [ -z "$bound" ]; then
++            printf '%s\n' "$udc" > "$g/UDC" || fail bind
++            read -r bound < "$g/UDC" || fail readback
++        fi
++        [ "$bound" = "$udc" ] || fail controller
++        [ "$(getprop sys.usb.config)" = "$mode" ] || exit 0
++        ready || fail endpoints
++        [ "$(getprop sys.usb.config)" = "$mode" ] || exit 0
++        setprop sys.usb.state "$mode" || fail state
++        echo "<6>marble-usb: $mode bound $bound after $attempt waits" > /dev/kmsg
++        exit 0
++    fi
++    attempt=$((attempt + 1))
++    sleep 0.1
++done
++fail readiness
+diff --git a/recovery/root/system/bin/marble-usb-snapshot.sh b/recovery/root/system/bin/marble-usb-snapshot.sh
+new file mode 100755
+index 0000000000000000000000000000000000000000..f00d6d5a79c479e82f9e887ca1e1fc6101f180d9
+--- /dev/null
++++ b/recovery/root/system/bin/marble-usb-snapshot.sh
+@@ -0,0 +1,33 @@
++#!/system/bin/sh
++# SPDX-License-Identifier: Apache-2.0
++# Keep a short, bounded record even if the host stops accepting shell data.
++umask 077
++dir=/tmp/marble-usb
++mkdir "$dir" || exit 1
++seqno=0
++slot=0
++last=
++while [ "$seqno" -lt 120 ]; do
++    seqno=$((seqno + 1))
++    sleep 3
++    {
++        cat /proc/uptime
++        getprop sys.usb.config
++        getprop sys.usb.state
++        for path in /sys/class/typec/port0/data_role /sys/class/typec/port0/power_role \
++                /sys/bus/platform/devices/a600000.ssusb/mode /sys/class/udc/*/state \
++                /sys/class/remoteproc/*/state /sys/class/power_supply/usb/online; do
++            [ -r "$path" ] || continue
++            printf '%s ' "$path"
++            cat "$path"
++        done
++        cat /proc/marble_usb
++    } > "$dir/current.new" || continue
++    mv "$dir/current.new" "$dir/current" || exit 1
++    next=$(grep '^seq=' "$dir/current") || continue
++    [ "$last" != "$next" ] || continue
++    tail -c 262144 /proc/marble_usb_trace > "$dir/trace.new" || continue
++    mv "$dir/trace.new" "$dir/trace.$slot" || exit 1
++    last=$next
++    slot=$(((slot + 1) % 3))
++done
+diff --git a/recovery/root/system/bin/waitforbattery.sh b/recovery/root/system/bin/waitforbattery.sh
+index 34d094c29ab87dfbf8fffb7c88274582bb225862..114f09902f3f0fb2353bad07f4379b64d01b3226 100755
+--- a/recovery/root/system/bin/waitforbattery.sh
++++ b/recovery/root/system/bin/waitforbattery.sh
+@@ -3,25 +3,98 @@
+ # Do not block Android init while the PMIC power-supply node is being created.
+ # Health is useful to the UI but is not part of metadata or FBE decryption.
+ 
+-battery_path=/sys/class/power_supply/battery
+-attempt=0
+-max_attempts=100
++log_usb() {
++    echo "<6>marble-pmic: $*" > /dev/kmsg
++    echo "I:marble-pmic: $*" >> /tmp/recovery.log
++}
++
++# Use the same label for early ADSP startup and later TWRP mounts.
++# A failed init mount used to look like missing firmware to this script.
++mounted_here=0
++firmware_ready() {
++    slot=$(getprop ro.boot.slot_suffix)
++    case "$slot" in
++        _a|_b) ;;
++        *) log_usb "invalid modem slot"; return 1 ;;
++    esac
++    block=/dev/block/bootdevice/by-name/modem$slot
++    tries=0
++    while [ ! -b "$block" ] && [ "$tries" -lt 20 ]; do
++        sleep 0.1
++        tries=$((tries + 1))
++    done
++    if [ ! -b "$block" ]; then
++        log_usb "no modem block for $slot"
++        return 1
++    fi
++    if ! grep -q ' /firmware ' /proc/mounts; then
++        opts=ro,nodev,nosuid,noexec,context=u:object_r:marble_modem_fw:s0
++        if error=$(mount -t vfat -o "$opts" "$block" /firmware 2>&1); then
++            mounted_here=1
++        else
++            log_usb "modem mount failed: $error"
++            return 1
++        fi
++    fi
++    while read -r dev target fs options rest; do
++        [ "$target" = /firmware ] || continue
++        [ "$fs" = vfat ] && [ "${options%%,*}" = ro ] &&
++            [ "$(readlink -f "$dev")" = "$(readlink -f "$block")" ] || break
++        log_usb "modem $slot ro $(ls -Zd /firmware)"
++        return 0
++    done < /proc/mounts
++    log_usb "unexpected firmware mount"
++    return 1
++}
+ 
+-while [ ! -e "${battery_path}" ] && [ "${attempt}" -lt "${max_attempts}" ]; do
++boot=/sys/kernel/boot_adsp/boot
++port=/sys/class/typec/port0
++mode=/sys/bus/platform/devices/a600000.ssusb/mode
++battery=/sys/class/power_supply/battery
++usb=/sys/class/power_supply/usb
++attempt=0
++while [ ! -w "$boot" ] && [ "$attempt" -lt 30 ]; do
+     sleep 0.1
+     attempt=$((attempt + 1))
+ done
+ 
+-if [ -e "${battery_path}" ]; then
+-    echo "I:battery_wait: ready after ${attempt} attempts" >> /tmp/recovery.log
++if ! firmware_ready; then
++    log_usb "ADSP skipped: firmware unavailable"
++elif [ ! -s /firmware/image/adsp2.mdt ]; then
++    log_usb "missing /firmware/image/adsp2.mdt"
++elif [ ! -w "$boot" ]; then
++    log_usb "ADSP loader unavailable"
++elif printf '1\n' > "$boot"; then
++    log_usb "requested ADSP boot"
+ else
+-    echo "E:battery_wait: timed out after ${max_attempts} attempts" >> /tmp/recovery.log
++    log_usb "ADSP boot request failed"
++fi
++
++attempt=0
++while [ "$attempt" -lt 100 ]; do
++    [ -e "$battery" ] && [ -e "$usb" ] && [ -d "$port" ] && break
++    sleep 0.1
++    attempt=$((attempt + 1))
++done
++for node in "$battery" "$usb" "$port"; do
++    [ -e "$node" ] || log_usb "missing $node"
++done
++# Without a Type-C provider, retain the old device-only rescue path.
++# Never override an observed host role or turn on VBUS from recovery.
++if [ ! -d "$port" ] && [ -r "$mode" ] && read -r role < "$mode" &&
++        [ "$role" = none ] && [ ! -d "$port" ]; then
++    printf 'peripheral\n' > "$mode" || log_usb "device fallback failed"
++fi
++if [ -r "$mode" ] && read -r role < "$mode"; then
++    log_usb "role=$role waits=$attempt"
+ fi
+ 
+ # Start the services even after a timeout so devices without this exact sysfs
+ # path retain the health implementation's own fallback behavior.
+ setprop twrp.battery.ready true
+ 
++[ "$mounted_here" = 1 ] || exit 0
++
+ # The kernel may still hold an ADSP firmware file for a short time after the
+ # battery node appears. Retry in the background so /firmware does not remain
+ # mounted for the whole recovery session when the first unmount returns busy.
+diff --git a/recovery/root/system/etc/twrp.flags b/recovery/root/system/etc/twrp.flags
+index de3ce9642b61cc0eda978edb0dde9feb327127db..db920fc27c7cbc8817c621976f9aa5f7b6f5d800 100644
+--- a/recovery/root/system/etc/twrp.flags
++++ b/recovery/root/system/etc/twrp.flags
+@@ -17,7 +17,7 @@
+ /vbmeta_system  emmc    /dev/block/bootdevice/by-name/vbmeta_system                         flags=slotselect;display="VBMeta System";backup;flashimg
+ 
+ # Persistent Firmware & Properties
+-/firmware       vfat    /dev/block/bootdevice/by-name/modem                                 flags=slotselect;display="Firmware";mounttodecrypt;fsflags="ro,shortname=lower,uid=1000,gid=1000,dmask=227,fmask=337,context=u:object_r:firmware_file:s0"
++/firmware       vfat    /dev/block/bootdevice/by-name/modem                                 flags=slotselect;display="Firmware";mounttodecrypt;fsflags="ro,shortname=lower,uid=1000,gid=1000,dmask=227,fmask=337,nodev,nosuid,noexec,context=u:object_r:marble_modem_fw:s0"
+ /persist        ext4    /dev/block/bootdevice/by-name/persist                               flags=display="Persist"
+ /persist_image  emmc    /dev/block/bootdevice/by-name/persist                               flags=display="Persist";backup;flashimg
+ 
+diff --git a/recovery/root/vendor/etc/init/android.hardware.security.keymint-service-qti.rc b/recovery/root/vendor/etc/init/android.hardware.security.keymint-service-qti.rc
+index 4504f42f0c68e8c5a8b8f688cc5974fb7748b2ed..89c312b17dfb7372ef47f33b2f8428ac68819d4a 100644
+--- a/recovery/root/vendor/etc/init/android.hardware.security.keymint-service-qti.rc
++++ b/recovery/root/vendor/etc/init/android.hardware.security.keymint-service-qti.rc
+@@ -3,7 +3,7 @@
+ # Confidential and Proprietary - Qualcomm Technologies, Inc.
+ 
+ # KeyMint needs both the HIDL manager and QSEE listener registration.
+-on property:hwservicemanager.ready=true && property:vendor.sys.listeners.registered=true
++on property:hwservicemanager.ready=true && property:vendor.sys.listeners.registered=true && property:sys.marble.modules.ready=1
+     start keymint-qti
+ 
+ service keymint-qti /system/bin/android.hardware.security.keymint-service-qti
+diff --git a/recovery/root/vendor/etc/init/taro-security.rc b/recovery/root/vendor/etc/init/taro-security.rc
+index 83ec07bcd8bd1ec5e6f644418c97043025a33240..a90afcc317b7f92da575359cf7c52a293d9d86e8 100644
+--- a/recovery/root/vendor/etc/init/taro-security.rc
++++ b/recovery/root/vendor/etc/init/taro-security.rc
+@@ -1,7 +1,7 @@
+ # Legacy HIDL services remain necessary for Android 15 userdata. Wait for both
+ # the QSEE listeners and hwservicemanager so the services can register once
+ # instead of entering an early-boot crash loop.
+-on property:hwservicemanager.ready=true && property:vendor.sys.listeners.registered=true
++on property:hwservicemanager.ready=true && property:vendor.sys.listeners.registered=true && property:sys.marble.modules.ready=1
+     start gatekeeper-1-0
+     start vendor.keymaster-4-1
+ 
+diff --git a/recovery/root/vendor/lib/modules/modules.load b/recovery/root/vendor/lib/modules/modules.load
+new file mode 100644
+index 0000000000000000000000000000000000000000..5a66fa52e0c2c84d474b4864b9669c135b95fbb8
+--- /dev/null
++++ b/recovery/root/vendor/lib/modules/modules.load
+@@ -0,0 +1,154 @@
++pwrseq-core.ko
++iommu-logger.ko
++rfkill.ko
++cmd-db.ko
++cpu_hotplug.ko
++cqhci.ko
++debug-regulator.ko
++debug_symbol.ko
++deferred-free-helper.ko
++drm_display_helper.ko
++phy-generic.ko
++phy-msm-ssusb-qmp.ko
++redriver.ko
++repeater.ko
++qti-regmap-debugfs.ko
++proxy-consumer.ko
++gh_arm_drv.ko
++gh_ctrl.ko
++gh_dbl.ko
++gh_msgq.ko
++panel_event_notifier.ko
++snd_event_dlkm.ko
++hwid.ko
++icc-debug.ko
++smem.ko
++libarc4.ko
++llcc-qcom.ko
++mem-hooks.ko
++msm_dma_iommu_mapping.ko
++msm_ext_display.ko
++spmi-pmic-arb.ko
++qcom-ipcc.ko
++mtd.ko
++nvmem_qcom-spmi-sdam.ko
++qmi_helpers.ko
++phy-qcom-ufs.ko
++qcom-pdc.ko
++pinctrl-spmi-gpio.ko
++pm8941-pwrkey.ko
++qcom_aoss.ko
++qcom_glink.ko
++qcom_cpucp.ko
++qcom-cpufreq-hw.ko
++qcom_hwspinlock.ko
++qcom_ipc_lite.ko
++qcom_llcc_pmu.ko
++qcom_pil_info.ko
++reboot-mode.ko
++qcom-reboot-reason.ko
++qcom-rng.ko
++qcom_tzmem.ko
++qcom-spmi-pmic.ko
++qcom_tsens.ko
++qnoc-qos.ko
++qrtr.ko
++qti-fixed-regulator.ko
++rtc-pm8xxx.ko
++sg.ko
++sync_fence.ko
++cfg80211.ko
++qcom_rpmh.ko
++qcom-amoled-regulator.ko
++qcom_pm8008-regulator.ko
++stub-regulator.ko
++qcom-i2c-pmic.ko
++gdsc-regulator.ko
++gh_rm_drv.ko
++qcom_smd.ko
++socinfo.ko
++mtdoops.ko
++qcom_pdr_msg.ko
++qcom_sysmon.ko
++phy-qcom-ufs-qmp-v4-cape.ko
++qcom_glink_smem.ko
++qcom-pmu-lib.ko
++qcom-pon.ko
++synx-driver.ko
++mac80211.ko
++clk-rpmh.ko
++dcvs_fp.ko
++icc-bcm-voter.ko
++rpmh-regulator.ko
++clk-qcom.ko
++gh_mem_notifier.ko
++minidump.ko
++qcom-scm.ko
++pdr_interface.ko
++qcom_common.ko
++qcom-dcvs.ko
++icc-rpmh.ko
++clk-dummy.ko
++dispcc-waipio.ko
++msm-mmrm.ko
++qcom_ipc_logging.ko
++eud.ko
++mdt_loader.ko
++memory_dump_v2.ko
++phy-msm-snps-hs.ko
++pinctrl-msm.ko
++qcom-dload-mode.ko
++qcom_iommu_util.ko
++qcom_wdt_core.ko
++secure_buffer.ko
++q6_pdr_dlkm.ko
++smp2p.ko
++qrtr-smd.ko
++qcom_pd_mapper.ko
++qcom_q6v5.ko
++qnoc-waipio.ko
++gcc-waipio.ko
++bcl_pmic5.ko
++f_fs_ipc_log.ko
++msm_geni_serial.ko
++msm_gpi.ko
++msm_qmp.ko
++qti_pmic_glink.ko
++sps_drv.ko
++pinctrl-waipio.ko
++arm_smmu.ko
++gh_virt_wdt.ko
++gunyah_loader.ko
++mem_buf_dev.ko
++qcom_q6v5_pas.ko
++tmecom-intf.ko
++altmode-glink.ko
++ucsi_qti_glink.ko
++qce50_dlkm.ko
++i2c-msm-geni.ko
++spi-msm-geni.ko
++gh_irq_lend.ko
++mem_buf.ko
++qcom_dma_heaps.ko
++q6_notifier_dlkm.ko
++qcom_ice.ko
++fsa4480-i2c.ko
++qcedev-mod_dlkm.ko
++repeater-i2c-eusb2.ko
++qseecom_dlkm.ko
++gpr_dlkm.ko
++ufs-qcom.ko
++phy-msm-snps-eusb2.ko
++smcinvoke_dlkm.ko
++spf_core_dlkm.ko
++dwc3-msm.ko
++hdcp_qseecom_dlkm.ko
++adsp_loader_dlkm.ko
++msm_drm.ko
++xiaomi_touch.ko
++qts.ko
++goodix_ts.ko
++goodix_tee.ko
++qti_battery_charger_main.ko
++qpnp-pbs.ko
++qcom-hv-haptics.ko
+diff --git a/recovery/root/vendor/lib/modules/modules.load.recovery b/recovery/root/vendor/lib/modules/modules.load.recovery
+new file mode 100644
+index 0000000000000000000000000000000000000000..5a66fa52e0c2c84d474b4864b9669c135b95fbb8
+--- /dev/null
++++ b/recovery/root/vendor/lib/modules/modules.load.recovery
+@@ -0,0 +1,154 @@
++pwrseq-core.ko
++iommu-logger.ko
++rfkill.ko
++cmd-db.ko
++cpu_hotplug.ko
++cqhci.ko
++debug-regulator.ko
++debug_symbol.ko
++deferred-free-helper.ko
++drm_display_helper.ko
++phy-generic.ko
++phy-msm-ssusb-qmp.ko
++redriver.ko
++repeater.ko
++qti-regmap-debugfs.ko
++proxy-consumer.ko
++gh_arm_drv.ko
++gh_ctrl.ko
++gh_dbl.ko
++gh_msgq.ko
++panel_event_notifier.ko
++snd_event_dlkm.ko
++hwid.ko
++icc-debug.ko
++smem.ko
++libarc4.ko
++llcc-qcom.ko
++mem-hooks.ko
++msm_dma_iommu_mapping.ko
++msm_ext_display.ko
++spmi-pmic-arb.ko
++qcom-ipcc.ko
++mtd.ko
++nvmem_qcom-spmi-sdam.ko
++qmi_helpers.ko
++phy-qcom-ufs.ko
++qcom-pdc.ko
++pinctrl-spmi-gpio.ko
++pm8941-pwrkey.ko
++qcom_aoss.ko
++qcom_glink.ko
++qcom_cpucp.ko
++qcom-cpufreq-hw.ko
++qcom_hwspinlock.ko
++qcom_ipc_lite.ko
++qcom_llcc_pmu.ko
++qcom_pil_info.ko
++reboot-mode.ko
++qcom-reboot-reason.ko
++qcom-rng.ko
++qcom_tzmem.ko
++qcom-spmi-pmic.ko
++qcom_tsens.ko
++qnoc-qos.ko
++qrtr.ko
++qti-fixed-regulator.ko
++rtc-pm8xxx.ko
++sg.ko
++sync_fence.ko
++cfg80211.ko
++qcom_rpmh.ko
++qcom-amoled-regulator.ko
++qcom_pm8008-regulator.ko
++stub-regulator.ko
++qcom-i2c-pmic.ko
++gdsc-regulator.ko
++gh_rm_drv.ko
++qcom_smd.ko
++socinfo.ko
++mtdoops.ko
++qcom_pdr_msg.ko
++qcom_sysmon.ko
++phy-qcom-ufs-qmp-v4-cape.ko
++qcom_glink_smem.ko
++qcom-pmu-lib.ko
++qcom-pon.ko
++synx-driver.ko
++mac80211.ko
++clk-rpmh.ko
++dcvs_fp.ko
++icc-bcm-voter.ko
++rpmh-regulator.ko
++clk-qcom.ko
++gh_mem_notifier.ko
++minidump.ko
++qcom-scm.ko
++pdr_interface.ko
++qcom_common.ko
++qcom-dcvs.ko
++icc-rpmh.ko
++clk-dummy.ko
++dispcc-waipio.ko
++msm-mmrm.ko
++qcom_ipc_logging.ko
++eud.ko
++mdt_loader.ko
++memory_dump_v2.ko
++phy-msm-snps-hs.ko
++pinctrl-msm.ko
++qcom-dload-mode.ko
++qcom_iommu_util.ko
++qcom_wdt_core.ko
++secure_buffer.ko
++q6_pdr_dlkm.ko
++smp2p.ko
++qrtr-smd.ko
++qcom_pd_mapper.ko
++qcom_q6v5.ko
++qnoc-waipio.ko
++gcc-waipio.ko
++bcl_pmic5.ko
++f_fs_ipc_log.ko
++msm_geni_serial.ko
++msm_gpi.ko
++msm_qmp.ko
++qti_pmic_glink.ko
++sps_drv.ko
++pinctrl-waipio.ko
++arm_smmu.ko
++gh_virt_wdt.ko
++gunyah_loader.ko
++mem_buf_dev.ko
++qcom_q6v5_pas.ko
++tmecom-intf.ko
++altmode-glink.ko
++ucsi_qti_glink.ko
++qce50_dlkm.ko
++i2c-msm-geni.ko
++spi-msm-geni.ko
++gh_irq_lend.ko
++mem_buf.ko
++qcom_dma_heaps.ko
++q6_notifier_dlkm.ko
++qcom_ice.ko
++fsa4480-i2c.ko
++qcedev-mod_dlkm.ko
++repeater-i2c-eusb2.ko
++qseecom_dlkm.ko
++gpr_dlkm.ko
++ufs-qcom.ko
++phy-msm-snps-eusb2.ko
++smcinvoke_dlkm.ko
++spf_core_dlkm.ko
++dwc3-msm.ko
++hdcp_qseecom_dlkm.ko
++adsp_loader_dlkm.ko
++msm_drm.ko
++xiaomi_touch.ko
++qts.ko
++goodix_ts.ko
++goodix_tee.ko
++qti_battery_charger_main.ko
++qpnp-pbs.ko
++qcom-hv-haptics.ko
+diff --git a/scripts/apply-patches.sh b/scripts/apply-patches.sh
+index e7366930ac27c2c3c8ff205e9979cb51e057b7cb..6292cf22b8c26b56a4e0552f7d6bb7e16a71811a 100755
+--- a/scripts/apply-patches.sh
++++ b/scripts/apply-patches.sh
+@@ -6,12 +6,12 @@ set -euo pipefail
+ script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+ tree_root="$(cd "${script_dir}/.." && pwd)"
+ twrp_source="${1:-${TWRP_SOURCE:-$(pwd)}}"
+-twrp_product="${2:-${TWRP_PRODUCT:-twrp_taro}}"
++twrp_product="${2:-${TWRP_PRODUCT:-twrp_marble}}"
+ recovery_repo="${twrp_source}/bootable/recovery"
+ 
+ 
+ case "${twrp_product}" in
+-    twrp_taro|twrp_taro_wifi)
++    twrp_marble)
+         ;;
+     *)
+         echo "Unsupported TWRP product: ${twrp_product}" >&2
+@@ -44,18 +44,3 @@ for marker in "${recovery_markers[@]}"; do
+         exit 1
+     fi
+ done
+-
+-# The Wi-Fi product's supplicant binaries are defined only in TWRP's
+-# external/wpa_supplicant_8 fork. With the AOSP project checked out instead,
+-# ALLOW_MISSING_DEPENDENCIES would drop them and build a Wi-Fi-less image
+-# without complaining.
+-if [[ "${twrp_product}" == "twrp_taro_wifi" ]]; then
+-    wpa_bp="${twrp_source}/external/wpa_supplicant_8/wpa_supplicant/Android.bp"
+-    if ! grep -q 'name: "wpa_cli_recovery"' "${wpa_bp}" 2>/dev/null; then
+-        echo "external/wpa_supplicant_8 is not TWRP's fork" >&2
+-        echo "  (${wpa_bp} defines no wpa_cli_recovery)" >&2
+-        echo "repo sync refuses to switch it in place; see the README for the" >&2
+-        echo "paths to delete before syncing that project again." >&2
+-        exit 1
+-    fi
+-fi
+diff --git a/scripts/build.sh b/scripts/build.sh
+index c1f762f0bb4185d39ab5ba895cc9f7dac73b7d18..eaec6ba321fff98e3116ed157c864772c2a2b639 100755
+--- a/scripts/build.sh
++++ b/scripts/build.sh
+@@ -6,10 +6,10 @@ set -euo pipefail
+ script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+ tree_root="$(cd "${script_dir}/.." && pwd)"
+ twrp_source="${TWRP_SOURCE:-$(pwd)}"
+-twrp_product="${TWRP_PRODUCT:-twrp_taro}"
++twrp_product="${TWRP_PRODUCT:-twrp_marble}"
+ 
+ case "${twrp_product}" in
+-    twrp_taro|twrp_taro_wifi)
++    twrp_marble)
+         ;;
+     *)
+         echo "Unsupported TWRP product: ${twrp_product}" >&2
+@@ -40,11 +40,8 @@ if [[ "${tree_root}" != "${target_tree}" ]]; then
+         "${tree_root}/" "${target_tree}/"
+ fi
+ 
+-if [[ "${twrp_product}" == "twrp_taro_wifi" ]]; then
+-    if [[ -z "${OUT_DIR:-}" ]]; then
+-        export OUT_DIR="out-taro-wifi"
+-    fi
+-fi
++# Avoid inheriting modules from an earlier taro recovery build.
++export OUT_DIR="${OUT_DIR:-out-marble-618}"
+ 
+ bash "${target_tree}/scripts/apply-patches.sh" "${twrp_source}" "${twrp_product}"
+ 
+@@ -142,5 +139,6 @@ image="${OUT_DIR:-${twrp_source}/out}/target/product/taro/recovery.img"
+     exit 1
+ }
+ 
++bash "${target_tree}/scripts/check-recovery-root.sh" "${product_out}/recovery/root"
+ echo "Built: ${image}"
+ sha256sum "${image}"
+diff --git a/scripts/check-marble-modules.py b/scripts/check-marble-modules.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..bd43f98c9d4061855cdb3a453d7f31c2c8a3ae20
+--- /dev/null
++++ b/scripts/check-marble-modules.py
+@@ -0,0 +1,199 @@
++#!/usr/bin/env python3
++"""Offline checker for the pinned arm64 PREL32 Image and its recovery modules."""
++import csv
++import hashlib
++import gzip
++from pathlib import Path
++import re
++import struct
++import subprocess as sp
++import sys
++import tempfile
++
++root = Path(__file__).resolve().parents[1]
++image = (root / "prebuilt/Image").read_bytes()
++release = "6.18.39-4k-diag-v3.25-gaf6604ee0652-dirty"
++moddir = root / "recovery/root/vendor/lib/modules"
++magic = b"~Module signature appended~\n"
++
++
++def check(test, reason):
++    if not test:
++        sys.exit(str(reason))
++
++
++def run(*args, **opts):
++    return sp.check_output(args, **opts).decode().strip()
++
++
++def image_exports():
++    # This build sorts PREL32 triples lexically. A matching u32 CRC vector
++    # immediately follows. Refuse a different layout, even for the same uname.
++    check(hashlib.sha256(image).hexdigest() ==
++          "22024a1cc0b24eee9b7aae0cb5e132889012c82dc178ebbb66fcda9902d85934", "Image changed")
++    check(image[56:60] == b"ARMd" and (image[24] & 7) == 2, "not LE ARM64 4K")
++    check(("Linux version " + release + " ").encode() in image, "wrong release")
++    start, end = 0x1b0e460, 0x1b43518
++    exports = {}
++    last = ""
++    for i, offset in enumerate(range(start, end, 12)):
++        value, name, _ = struct.unpack_from("<iii", image, offset)
++        pos = offset + 4 + name
++        label = image[pos:image.index(0, pos, pos+512)].decode("ascii")
++        check(label > last and re.fullmatch(r"[\w.$]+", label), label)
++        last = label
++        crc, = struct.unpack_from("<I", image, end + i*4)
++        exports[label] = (crc, offset + value)
++    check(exports["module_layout"][0] == 0x94b1d637, "CRC layout")
++    return exports
++
++
++def verify_signature(path, cert):
++    data = path.read_bytes()
++    end = len(data) - len(magic) - 12
++    check(data.endswith(magic) and data[end+2] == 2, path)
++    size, = struct.unpack_from(">I", data, end+8)
++    check(0 < size < end, path)
++    with tempfile.TemporaryFile() as sig:
++        sig.write(data[end-size:end])
++        sig.seek(0)
++        fd = sig.fileno()
++        result = sp.run(["openssl", "cms", "-verify", "-binary", "-inform", "DER",
++                         "-in", f"/proc/self/fd/{fd}", "-content", "/dev/stdin",
++                         "-certfile", cert, "-nointern", "-noverify", "-out", "/dev/null"],
++                        input=data[:end-size], pass_fds=(fd,), capture_output=True)
++        check(result.returncode == 0, (path, result.stderr))
++    return hashlib.sha256(data).hexdigest()
++
++
++def versions(option, path):
++    if option == "--show-exports" and "__ksymtab" not in run("readelf", "-WS", path):
++        return {}
++    return {sym: int(crc, 16) for crc, sym in
++            (line.split() for line in run("modprobe", option, path).splitlines())}
++
++
++def extend_graph(graph):
++    """Retain the 147 original rows, then add recovery-only dependencies."""
++    def row(name, hard, platform):
++        return dict(module=name, hard=hard, soft="", platform=platform)
++
++    providers = [
++        row("smp2p", "smem", "qcom_ipcc"),
++        row("qrtr_smd", "qrtr", "qcom_glink_smem"),
++        row("qcom_pd_mapper", "qmi_helpers qcom_pdr_msg", "qrtr_smd qcom_common"),
++    ]
++    consumers = [
++        row("qti_battery_charger_main", "qti_pmic_glink panel_event_notifier",
++            "msm_drm qcom_pd_mapper adsp_loader_dlkm"),
++        row("qpnp_pbs", "", "qcom_spmi_pmic spmi_pmic_arb"),
++        row("qcom_hv_haptics", "qti_battery_charger_main qcom_common qpnp_pbs",
++            "nvmem_qcom_spmi_sdam"),
++    ]
++    check(len(graph) == 147, "wrong reference graph")
++    pos = [item["module"] for item in graph].index("qcom_q6v5")
++    graph[pos:pos] = providers
++    graph.extend(consumers)
++    edges = {
++        "qcom_q6v5": "smp2p",
++        "qcom_q6v5_pas": "qcom_pd_mapper qcom_pdc clk_rpmh rpmh_regulator qnoc_waipio",
++        "qti_pmic_glink": "qcom_pd_mapper qrtr_smd",
++    }
++    for item in graph:
++        item["platform"] += " " + edges.get(item["module"], "")
++    return {item["module"] for item in providers + consumers}
++
++
++def main():
++    audit = Path(sys.argv[1]).resolve()
++    source = audit / "inputs"
++    stage = audit / "depmod/lib/modules" / release
++    stage.mkdir(parents=True, exist_ok=True)
++    check(len(list(root.rglob("*.ko"))) == 154, "stray or missing module")
++    for path in moddir.glob("*.ko"):
++        (stage/path.name).write_bytes(path.read_bytes())
++    cert = run("openssl", "x509", "-in", source/"kernel-public.crt", "-noout", "-fingerprint", "-sha256")
++    print(cert)
++    check(sp.check_output(["openssl", "x509", "-in", source/"kernel-public.crt",
++                           "-outform", "DER"]) in image, "signer not embedded in Image")
++    config = gzip.decompress(image.split(b"IKCFG_ST", 1)[1].split(b"IKCFG_ED", 1)[0]).decode().splitlines()
++    for entry in ("CONFIG_ARM64_4K_PAGES=y", "CONFIG_USB_LIBCOMPOSITE=y", "CONFIG_USB_F_FS=y",
++                  "CONFIG_USB_CONFIGFS_F_FS=y", "CONFIG_BLK_INLINE_ENCRYPTION=y",
++                  "CONFIG_QCOM_INLINE_CRYPTO_ENGINE=m", "CONFIG_DM_DEFAULT_KEY=y"):
++        check(entry in config, entry)
++    check("CONFIG_KSU=y" not in config and "CONFIG_KSU=m" not in config, "not rootless")
++    graph = list(csv.DictReader((source/"order.tsv").read_text().splitlines(), delimiter="\t"))
++    reference = {r["module"]: r for r in csv.DictReader(
++        (source/"modules.tsv").read_text().splitlines(), delimiter="\t")}
++    names = {p.stem.replace("-", "_"): p for p in stage.glob("*.ko")}
++    expected = set(reference)
++    check("pwrseq-core.ko" in expected, "missing supplemental power sequencer")
++    check("of:N*T*Cqcom,ukee-llcc" in run("modinfo", "-F", "alias",
++          stage/"llcc-qcom.ko").splitlines(), "missing Ukee LLCC match")
++    check(len(names) == len(expected) == 154 and {p.name for p in names.values()} == expected,
++          "unexpected module inventory")
++    ref_order = [(source/f).read_text().split() for f in ["modules.load.recovery", "dsp-init.load"]]
++    additions = extend_graph(graph)
++    check("of:N*T*Cqcom,waipio-modem-pas" in
++          run("modinfo", "-F", "alias", names["qcom_q6v5_pas"]).splitlines(),
++          "missing Waipio modem entry")
++    check([len(v) for v in ref_order] == [141, 6] and
++          {s.removesuffix(".ko").replace("-", "_") for group in ref_order for s in group}
++          == set(names) - {"pwrseq_core"} - additions, "Skyward closure mismatch")
++    seen = {"pwrseq_core": names["pwrseq_core"]}
++    for r in graph:
++        check(r["module"] not in seen, "duplicate module in graph")
++        deps = set(" ".join(r[c] for c in ["hard", "soft", "platform"]).split())
++        check(deps <= seen.keys(), (r["module"], deps - seen.keys()))
++        seen[r["module"]] = names[r["module"]]
++    check(seen == names, "incomplete order")
++    exports = image_exports()
++    indexed = {s.split()[1]: int(s.split()[0], 16)
++               for s in (source/"vmlinux.symvers").read_text().splitlines()}
++    check(indexed == {n: crc for n, (crc, _) in exports.items()}, "Image/symvers mismatch")
++    providers = {n: (crc, "Image") for n, (crc, _) in exports.items()}
++    order = []
++    listing = ["module\timports\tsha256"]
++    imports = ["module\tsymbol\tcrc\tprovider"]
++    for name, path in seen.items():
++        digest = verify_signature(path, source/"kernel-public.crt")
++        check(digest == reference[path.name]["sha256"], path)
++        check(run("modinfo", "-F", "name", path) == name, name)
++        check(run("modinfo", "-F", "vermagic", path) == reference["msm_drm.ko"]["vermagic"]
++              and reference["msm_drm.ko"]["vermagic"].split()[0] == release, name)
++        for dep in run("modinfo", "-F", "depends", path).split(","):
++            check(not dep or names[dep.replace("-", "_")].name in order, (name, dep))
++        uses = versions("--show-modversions", path)
++        check(uses.get("module_layout") == exports["module_layout"][0], path)
++        for sym, crc in uses.items():
++            check(sym in providers and providers[sym][0] == crc, (name, sym, crc, providers.get(sym)))
++            imports.append(f"{path.name}\t{sym}\t0x{crc:08x}\t{providers[sym][1]}")
++        for sym, crc in versions("--show-exports", path).items():
++            check(sym not in providers, (name, sym))
++            providers[sym] = (crc, path.name)
++        listing.append(f"{path.name}\t{len(uses)}\t{digest}")
++        order.append(path.name)
++    for out, rows in [("verified.tsv", listing), ("imports.tsv", imports)]:
++        (audit/out).write_text("\n".join(rows)+"\n")
++    (stage/"modules.order").write_text("\n".join(order)+"\n")
++    for f in ["modules.builtin", "modules.builtin.modinfo"]:
++        (stage/f).touch()
++    for tag, args in [("F", ["-e", "-F", source/"System.map"]),
++                      ("E", ["-e", "-E", source/"vmlinux.symvers"]), ("index", [])]:
++        result = sp.run(["depmod", "-b", audit/"depmod", "-a", *args, release],
++                        stdout=sp.PIPE, stderr=sp.STDOUT)
++        (audit/f"depmod-{tag}.log").write_bytes(result.stdout)
++        print("depmod", tag, result.returncode, "diagnostic bytes", len(result.stdout))
++        check(result.returncode == 0 and not result.stdout, result.stdout[:400])
++    files = {f: (stage/f).read_text() for f in ["modules.dep", "modules.alias", "modules.softdep"]}
++    check(len(files["modules.dep"].splitlines()) == len(names), "depmod count")
++    files["modules.dep"] = re.sub(r"(?<!\S)([^\s:]+\.ko)(?=[:\s])", r"/vendor/lib/modules/\1",
++                                  files["modules.dep"])
++    files["modules.load"] = files["modules.load.recovery"] = (stage/"modules.order").read_text()
++    check(all((moddir/f).read_text() == text for f, text in files.items()), "stale indexes")
++    print(release, "kernel exports", len(exports), "modules", len(names), "CRC imports",
++          len(imports)-1, "verified with pinned certificate", len(listing)-1)
++
++
++if __name__ == "__main__":
++    main()
+diff --git a/scripts/check-recovery-root.sh b/scripts/check-recovery-root.sh
+new file mode 100755
+index 0000000000000000000000000000000000000000..341043b06faf624bad0f7100b6bd69e41f5d6a43
+--- /dev/null
++++ b/scripts/check-recovery-root.sh
+@@ -0,0 +1,31 @@
++#!/usr/bin/env bash
++# SPDX-License-Identifier: Apache-2.0
++# Check the actual recovery staging tree, including files supplied by AOSP.
++set -euo pipefail
++tree=$(cd "$(dirname "$0")/.." && pwd)
++root=${1:?pass recovery/root from the build output}
++test -x "$root/system/bin/modprobe"
++test -x "$root/system/bin/sh"
++test -x "$root/system/bin/recovery"
++test -x "$root/system/bin/fastbootd"
++test -x "$root/system/bin/adbd"
++test -s "$root/vendor/lib64/vendor.display.config@2.0.so"
++cmp "$tree/recovery/root/init.recovery.usb.rc" "$root/init.recovery.usb.rc"
++cmp "$tree/recovery/root/init.recovery.qcom.rc" "$root/init.recovery.qcom.rc"
++for function in adb fastboot mtp; do
++    grep -Fq "mount functionfs $function " "$root/init.recovery.usb.rc"
++done
++test -s "$root/init.recovery.marble.rc"
++cmp "$tree/recovery/root/system/bin/beforemodules.sh" "$root/system/bin/beforemodules.sh"
++cmp "$tree/recovery/root/init.recovery.marble.rc" "$root/init.recovery.marble.rc"
++grep -Fqx 'import /init.recovery.marble.rc' "$root/init.recovery.qcom.rc"
++test "$(find "$root" -type f -name '*.ko' | wc -l)" -eq 154
++diff -qr "$tree/recovery/root/vendor/lib/modules" "$root/vendor/lib/modules"
++for f in recovery.fstab twrp.flags; do
++    grep -E '/data[[:space:]].*fileencryption=[^,]*wrappedkey_v0,metadata_encryption=aes-256-xts:wrappedkey_v0,keydirectory=/metadata/vold/metadata_encryption' \
++        "$root/system/etc/$f" >/dev/null
++done
++for f in qseecomd android.hardware.gatekeeper@1.0-service-qti \
++         android.hardware.keymaster@4.1-service-qti android.hardware.security.keymint-service-qti; do
++    test -x "$root/system/bin/$f"
++done
+diff --git a/scripts/marble-firmware-policy.py b/scripts/marble-firmware-policy.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..b83e6b489f439ef8e5e50b21490856345de8757d
+--- /dev/null
++++ b/scripts/marble-firmware-policy.py
+@@ -0,0 +1,84 @@
++#!/usr/bin/env python3
++# SPDX-License-Identifier: Apache-2.0
++"""Rebuild only the pinned YARP policy for a read-only modem mount."""
++from collections import Counter
++import ctypes as c
++from hashlib import sha256
++import os
++import re
++import sys
++import tempfile
++
++ORIGINAL = '2b28c2f6a7a5e12c137d47415bc1d992da59dcd2a2521af59a33aef1feaba089'
++SYSTEM = '(class system (ipc_info syslog_read syslog_mod syslog_console module_request module_load))'
++UPDATED = SYSTEM[:-2] + ' firmware_load))'
++RULES = (
++    '(type marble_modem_fw)',
++    '(allow marble_modem_fw self (filesystem (associate)))',
++    '(roletype object_r marble_modem_fw)',
++    '(allow kernel marble_modem_fw (dir (getattr search)))',
++    '(allow kernel marble_modem_fw (file (read getattr open)))',
++    '(allow kernel marble_modem_fw (system (firmware_load)))',
++)
++lib = c.CDLL('libsepol.so.2')
++libc = c.CDLL(None)
++libc.fdopen.restype = c.c_void_p
++
++
++def check(rc):
++    if rc:
++        raise RuntimeError(f'libsepol returned {rc}')
++
++
++def export_cil(image):
++    db = c.c_void_p()
++    check(lib.sepol_policydb_create(c.byref(db)))
++    check(lib.sepol_policydb_from_image(None, image, c.c_size_t(len(image)), db))
++    with tempfile.TemporaryFile() as stream:
++        handle = c.c_void_p(libc.fdopen(os.dup(stream.fileno()), b'wb'))
++        if not handle:
++            raise OSError('fdopen')
++        try:
++            check(lib.sepol_kernel_policydb_to_cil(handle, db))
++        finally:
++            check(libc.fclose(handle))
++            lib.sepol_policydb_free(db)
++        stream.seek(0)
++        return stream.read().decode()
++
++
++def compile_cil(data):
++    cil, db, out = c.c_void_p(), c.c_void_p(), c.c_void_p()
++    size = c.c_size_t()
++    lib.cil_db_init(c.byref(cil))
++    lib.cil_set_policy_version(cil, 30)
++    lib.cil_set_mls(cil, 1)
++    check(lib.cil_add_file(cil, b'recovery.cil', data, c.c_size_t(len(data))))
++    check(lib.cil_compile(cil))
++    check(lib.cil_build_policydb(cil, c.byref(db)))
++    check(lib.sepol_policydb_to_image(None, db, c.byref(out), c.byref(size)))
++    image = c.string_at(out, size.value)
++    libc.free(out)
++    lib.sepol_policydb_free(db)
++    lib.cil_db_destroy(c.byref(cil))
++    return image
++
++
++def main():
++    src = sys.stdin.buffer.read()
++    if sha256(src).hexdigest() != ORIGINAL:
++        raise ValueError('unexpected YARP policy')
++    cil = export_cil(src)
++    attrs = re.findall(r'^\(typeattribute (\S+)\)$', cil, re.M)
++    if len(attrs) != 197 or cil.count(SYSTEM) != 1 or '(handleunknown deny)' not in cil:
++        raise ValueError('unexpected policy layout')
++    expected = cil.replace(SYSTEM, UPDATED) + '\n' + '\n'.join(RULES) + '\n'
++    keep = '(expandtypeattribute (' + ' '.join(attrs) + ') false)\n'
++    result = compile_cil((expected + keep).encode())
++    if Counter(filter(None, export_cil(result).splitlines())) != Counter(filter(None, expected.splitlines())):
++        raise ValueError('unexpected recovery policy delta')
++    sys.stdout.buffer.write(result)
++
++
++if __name__ == '__main__':
++    main()
+diff --git a/scripts/repack-marble.py b/scripts/repack-marble.py
+new file mode 100755
+index 0000000000000000000000000000000000000000..3fe40e0f0d589e09322f4ce0768f4781812df0bb
+--- /dev/null
++++ b/scripts/repack-marble.py
+@@ -0,0 +1,153 @@
++#!/usr/bin/env python3
++"""Offline repack of the pinned YARP 4.0.0 taro ramdisk. No device access."""
++import hashlib
++from pathlib import Path
++import stat
++import struct
++import subprocess as sp
++import sys
++import tempfile
++
++ROOT = Path(__file__).resolve().parents[1]
++SIZE = 104857600
++DONOR = "5af2485e67ac04310b1f285571509b1adc8af082524cfe9652747a4ac17c0724"
++MODULES = "vendor/lib/modules"
++INIT = "system/etc/init/hw/init.rc"
++
++
++def check(ok, what):
++    if not ok:
++        raise ValueError(what)
++
++
++def sha(data):
++    return hashlib.sha256(data).hexdigest()
++
++
++def unpack(img):
++    check(len(img) == SIZE and img[:8] == b"ANDROID!", "bad recovery")
++    kernel, size, _, hdr = struct.unpack_from("<4I", img, 8)
++    check(kernel == 0 and hdr == 1584 and img[40:44] == b"\4\0\0\0"
++          and not any(img[44:4096]), "require v4 ramdisk only")
++    data = sp.check_output(["lz4", "-dc"], input=img[4096:4096+size])
++    entries = {}
++    pos = 0
++    while True:
++        h = data[pos:pos+110]
++        check(h.startswith(b"070701"), ("bad newc", pos))
++        meta = [int(h[i:i+8], 16) for i in range(6, 110, 8)]
++        pos += 110
++        name = data[pos:pos+meta[11]-1].decode()
++        pos = (pos+meta[11]+3) & ~3
++        body = data[pos:pos+meta[6]]
++        pos = (pos+meta[6]+3) & ~3
++        if name == "TRAILER!!!":
++            check(not any(data[pos:]), "extra archive")
++            return entries
++        check(name not in entries and not name.startswith("/") and
++              ".." not in Path(name).parts and name == str(Path(name)), name)
++        check(not stat.S_ISREG(meta[1]) or meta[4] == 1, "unexpected hardlink")
++        entries[name] = meta, body
++
++
++def pack(entries):
++    out = bytearray()
++    for ino, (name, (meta, data)) in enumerate(entries.items(), 1):
++        n = name.encode()+b"\0"
++        v = meta.copy()
++        v[0], v[6], v[11] = ino, len(data), len(n)
++        out.extend(b"070701"+"".join("%08x" % i for i in v).encode()+n)
++        out.extend(bytes(-len(out) % 4))
++        out.extend(data)
++        out.extend(bytes(-len(out) % 4))
++    out.extend(bytes(-len(out) % 512))
++    return sp.check_output(["lz4", "-l", "-12", "-c"], input=out)
++
++
++def combine(original):
++    items = {n: v for n, v in original.items()
++             if not n.startswith(MODULES+"/") and
++             n != "system/etc/init/taro-recovery-wifi.rc"}
++    # Disable the donor's generic USB tail. Retain pstore and the daemon
++    # definitions. Device rc owns all FunctionFS mounts and UDC changes.
++    meta, src = items[INIT]
++    base, marker, tail = src.partition(b"\non fs && property:sys.usb.configfs=1\n")
++    check(marker and b"mount pstore pstore /sys/fs/pstore" in tail
++          and b"\nservice " not in tail, "unexpected init layout")
++    base = base.replace(b"on property:service.adb.root=1\n    restart adbd",
++                        b"on property:service.adb.root=1 && property:sys.marble.modules.ready=1\n    restart adbd")
++    items[INIT] = meta, base+b"\non fs\n    mount pstore pstore /sys/fs/pstore\n"
++    # The donor embeds TW_LOAD_VENDOR_MODULES as a fixed-size .rodata
++    # string. Request only drivers already loaded by early-init. Keep the
++    # trailing string, offsets, instruction bytes and ELF layout unchanged.
++    meta, elf = items["system/bin/recovery"]
++    old = (b"adsp_loader_dlkm.ko goodix_core.ko fts_touch_spi.ko focaltech_fts.ko "
++           b"synaptics_dsx.ko nt36xxx-i2c.ko nt36xxx-spi.ko xiaomi_touch.ko")
++    new = (b"adsp_loader_dlkm.ko panel_event_notifier.ko phy-msm-snps-eusb2.ko "
++           b"goodix_tee.ko dwc3-msm.ko msm_drm.ko goodix_ts.ko xiaomi_touch.ko")
++    order = (ROOT/"recovery/root"/MODULES/"modules.load.recovery").read_bytes()
++    check(len(old) == len(new) and elf.count(old+b"\0") == 1 and
++          set(new.split()) <= set(order.split()), "vendor fallback list")
++    items["system/bin/recovery"] = meta, elf.replace(old, new)
++    tree = ROOT/"recovery/root"
++    for path in sorted(tree.rglob("*")):
++        name = str(path.relative_to(tree))
++        check(not path.is_symlink(), name)
++        if path.is_dir() and name in items:
++            check(stat.S_ISDIR(items[name][0][1]), name)
++            continue
++        d = path.is_dir()
++        mode = 0o40755 if d else (0o100755 if name.startswith(("system/bin/", "vendor/bin/")) else 0o100644)
++        m = [0, mode, 0, 0, 2 if d else 1]+[0]*8
++        if name in items:
++            m = items[name][0].copy()
++            check(stat.S_ISREG(m[1]), name)
++            m[1] |= (mode & 0o111)
++        items[name] = m, b"" if d else path.read_bytes()
++    # Keep the donor's Android policy except for the modem firmware type.
++    meta, policy = items["sepolicy"]
++    helper = ROOT / "scripts/marble-firmware-policy.py"
++    policy = sp.check_output([sys.executable, "-B", helper], input=policy)
++    items["sepolicy"] = meta, policy
++    return dict(sorted(items.items()))
++
++
++def main():
++    donor, out, tool = map(Path, sys.argv[1:])
++    out.mkdir(parents=True, exist_ok=False)
++    img = out/"recovery.img"
++    key = out/"recovery-public.pem"
++    src = donor.read_bytes()
++    check(sha(src) == DONOR, "wrong donor")
++    sp.run(["sha256sum", "-c", "--quiet", "MARBLE-SHA256SUMS"], cwd=ROOT, check=True)
++    entries = combine(unpack(src))
++    trailer = [0]*13
++    trailer[4] = 1
++    payload = pack({**entries, "TRAILER!!!": (trailer, b"")})
++    header = bytearray(src[:4096])
++    # Match the local v4 recovery's empty OS/patch and cmdline fields.
++    struct.pack_into("<II", header, 12, len(payload), 0)
++    img.write_bytes(header+payload+bytes(-len(payload) % 4096))
++    avb = [sys.executable, str(tool)]
++    with tempfile.TemporaryDirectory() as tmp:
++        private = Path(tmp)/"ephemeral.pem"
++        sp.run(["openssl", "genrsa", "-out", private, "4096"], check=True)
++        sp.run(["openssl", "pkey", "-in", private, "-pubout", "-out", key], check=True)
++        sp.run(avb+["add_hash_footer", "--partition_name", "recovery",
++                    "--image", img, "--partition_size", str(SIZE),
++                    "--algorithm", "SHA256_RSA4096", "--key", private,
++                    "--rollback_index", "1"], check=True)
++    sp.run(avb+["verify_image", "--image", img, "--key", key], check=True)
++    got = unpack(img.read_bytes())
++    check(got.keys() == entries.keys(), "ramdisk paths")
++    for n, (meta, blob) in entries.items():
++        m, data = got[n]
++        check(data == blob and meta[1:6] == m[1:6] and meta[7:11] == m[7:11], n)
++    with (out/"ramdisk.tsv").open("w") as fp:
++        for n, (m, data) in got.items():
++            print(n, oct(m[1]), m[2], m[3], len(data), sha(data), sep="\t", file=fp)
++    print("newc entries", len(got), "ramdisk bytes", len(payload), "sha256", sha(img.read_bytes()))
++
++
++if __name__ == "__main__":
++    main()
+diff --git a/twrp_marble.mk b/twrp_marble.mk
+new file mode 100644
+index 0000000000000000000000000000000000000000..d37acee128755102e20f518dbdbbcf1381ad4bfa
+--- /dev/null
++++ b/twrp_marble.mk
+@@ -0,0 +1,7 @@
++# SPDX-License-Identifier: Apache-2.0
++# Keep PRODUCT_DEVICE=taro to resolve device/xiaomi/taro and its Android.mk.
++$(call inherit-product, device/xiaomi/taro/twrp_taro.mk)
++
++PRODUCT_NAME := twrp_marble
++PRODUCT_RELEASE_NAME := marble
++PRODUCT_MODEL := marble
+diff --git a/twrp_taro.mk b/twrp_taro.mk
+index db0926da67b80b49fea65b75e00b9eea80c457dc..cfe33d5dd6e1b3b85ba62c04016b918887b2918a 100644
+--- a/twrp_taro.mk
++++ b/twrp_taro.mk
+@@ -5,9 +5,7 @@ DEVICE_PATH := device/xiaomi/taro
+ 
+ $(call inherit-product, $(DEVICE_PATH)/device.mk)
+ 
+-# One image serves the whole taro family, so the product is named after the
+-# platform. variant-script.sh replaces the brand and model at startup with whatever
+-# ro.boot.hardware.sku says the running device is.
++# Shared device identity. variant-script.sh selects the regional model at boot.
+ PRODUCT_RELEASE_NAME := taro
+ PRODUCT_DEVICE := taro
+ PRODUCT_NAME := twrp_taro
+diff --git a/wifi/wifi.mk b/wifi/wifi.mk
+index 3ccc55c05ce9604731dee88149a8dc25ae1315b9..4bf7d8227e144515680b9c9fba52f0ab2a783b03 100644
+--- a/wifi/wifi.mk
++++ b/wifi/wifi.mk
+@@ -15,8 +15,6 @@ PRODUCT_COPY_FILES += \
+     $(DEVICE_PATH)/wifi/prebuilt/vendor/etc/vintf/manifest/android.hardware.wifi@1.0-service.xml:recovery/root/vendor/etc/vintf/manifest/android.hardware.wifi@1.0-service.xml \
+     $(DEVICE_PATH)/wifi/prebuilt/vendor/etc/wifi/qca6490/WCNSS_qcom_cfg.ini:recovery/root/vendor/etc/wifi/qca6490/WCNSS_qcom_cfg.ini \
+     $(DEVICE_PATH)/wifi/prebuilt/vendor/etc/wifi/vendor_cmd.xml:recovery/root/vendor/etc/wifi/vendor_cmd.xml \
+-    $(DEVICE_PATH)/wifi/prebuilt/vendor/lib/modules/cfg80211.ko:recovery/root/vendor/lib/modules/cfg80211.ko \
+-    $(DEVICE_PATH)/wifi/prebuilt/vendor/lib/modules/qca_cld3_qca6490.ko:recovery/root/vendor/lib/modules/qca_cld3_qca6490.ko \
+     $(DEVICE_PATH)/wifi/prebuilt/vendor/lib64/android.hardware.wifi@1.0.so:recovery/root/vendor/lib64/android.hardware.wifi@1.0.so \
+     $(DEVICE_PATH)/wifi/prebuilt/vendor/lib64/android.hardware.wifi@1.1.so:recovery/root/vendor/lib64/android.hardware.wifi@1.1.so \
+     $(DEVICE_PATH)/wifi/prebuilt/vendor/lib64/android.hardware.wifi@1.2.so:recovery/root/vendor/lib64/android.hardware.wifi@1.2.so \

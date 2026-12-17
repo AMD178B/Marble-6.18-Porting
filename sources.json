@@ -1,0 +1,26 @@
+{
+  "donor": [
+    "https://github.com/tgiraud2007/android_kernel_xiaomi_sm8450-6.6.git",
+    "828187e31c110a2b29df6927cf7e07aaaf287242"
+  ],
+  "common": [
+    "https://android.googlesource.com/kernel/common",
+    "58e1a36bc54cdd07a88ad6196c92340ba2797a9f",
+    "85320daba83ec9f646084b37fcfdea2d9b5b6ef3"
+  ],
+  "modules": [
+    "https://github.com/tgiraud2007/android_kernel_xiaomi_sm8450-modules-6.6.git",
+    "65014260f19ab34922f2a3a2069a90fc0191bf95",
+    "c250aa607bac5b07ad3bcc7e3fab60785d266455"
+  ],
+  "devicetrees": [
+    "https://github.com/tgiraud2007/android_kernel_xiaomi_sm8450-devicetrees-6.6.git",
+    "5d1f51925eacddb7425daa2b87f2724ae6abb473",
+    "6fe469359bdd357cf051dc9da15c9258be1db4db"
+  ],
+  "yarp": [
+    "https://github.com/lingqiqi5211/twrp_device_xiaomi_taro.git",
+    "7460c0f4b8c0d319d8d89a7c2ecfe1f1ad38d876",
+    "788793782c7fab2eac02744a30eed7541220240f"
+  ]
+}

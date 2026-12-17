@@ -1,0 +1,152 @@
+diff --git a/net/qrtr/Kconfig b/net/qrtr/Kconfig
+index b4020b84760f315b98898d01c37c3399e63a41f4..d6d8e1163a3a223a44ad7496a07a1f43129c27ac 100644
+--- a/net/qrtr/Kconfig
++++ b/net/qrtr/Kconfig
+@@ -36,3 +36,11 @@ config QRTR_MHI
+ 	  transport used for communicating to external modems.
+ 
+ endif # QRTR
++
++config QRTR_GUNYAH
++	tristate "Gunyah IPC Router channels"
++	help
++	  Say Y here to support a fifo based ipcrouter channel with gunyah
++	  hypervisor signaling. The gunyah transport layer enables IPC
++	  Router communication between two virtual machines. The transport
++	  uses dynamically shared memory and gunyah doorbells.
+diff --git a/net/qrtr/Makefile b/net/qrtr/Makefile
+index 8e0605f88a73d9bf82105d01ce02298f1eb417fa..232e3b863f099c2cbebd24b9c3929446689b7cf4 100644
+--- a/net/qrtr/Makefile
++++ b/net/qrtr/Makefile
+@@ -8,3 +8,7 @@ obj-$(CONFIG_QRTR_TUN) += qrtr-tun.o
+ qrtr-tun-y	:= tun.o
+ obj-$(CONFIG_QRTR_MHI) += qrtr-mhi.o
+ qrtr-mhi-y	:= mhi.o
++
++obj-$(CONFIG_QRTR_GUNYAH) += qrtr-gunyah.o
++
++qrtr-gunyah-y := gunyah.o
+diff --git a/net/qrtr/af_qrtr.c b/net/qrtr/af_qrtr.c
+index 2c009793f1931de06d53a54481c35c59dd2e8a1b..c07a881a2b73e39f39f2fe0f1d5a52b9644739f9 100644
+--- a/net/qrtr/af_qrtr.c
++++ b/net/qrtr/af_qrtr.c
+@@ -1321,3 +1321,36 @@ module_exit(qrtr_proto_fini);
+ MODULE_DESCRIPTION("Qualcomm IPC-router driver");
+ MODULE_LICENSE("GPL v2");
+ MODULE_ALIAS_NETPROTO(PF_QIPCRTR);
++
++int qrtr_peek_pkt_size(const void *data)
++{
++	const struct qrtr_hdr_v1 *v1;
++	const struct qrtr_hdr_v2 *v2;
++	unsigned int hdrlen;
++	unsigned int size;
++	unsigned int ver;
++
++	/* Version field in v1 is little endian, so this works for both cases */
++	ver = *(const u8 *)data;
++
++	switch (ver) {
++	case QRTR_PROTO_VER_1:
++		v1 = data;
++		hdrlen = sizeof(*v1);
++		size = le32_to_cpu(v1->size);
++		break;
++	case QRTR_PROTO_VER_2:
++		v2 = data;
++		hdrlen = sizeof(*v2) + v2->optlen;
++		size = le32_to_cpu(v2->size);
++		break;
++	default:
++		pr_err("qrtr: Invalid version %d\n", ver);
++		return -EINVAL;
++	}
++
++	if (size > INT_MAX - hdrlen - 3)
++		return -EMSGSIZE;
++	return ALIGN(size, 4) + hdrlen;
++}
++EXPORT_SYMBOL_GPL(qrtr_peek_pkt_size);
+diff --git a/net/qrtr/gunyah.c b/net/qrtr/gunyah.c
+index 2cc06287d2b39d99565139f9db414ac356230553..38d51981d55368e4ec2db15e75c957e7783874ea 100644
+--- a/net/qrtr/gunyah.c
++++ b/net/qrtr/gunyah.c
+@@ -388,7 +388,7 @@ static void qrtr_gunyah_read_new(struct qrtr_gunyah_dev *qdev)
+ 	size_t hdr_len = sizeof(hdr);
+ 
+ 	gunyah_rx_peak(&qdev->rx_pipe, &hdr, 0, hdr_len);
+-	pkt_len = qrtr_peek_pkt_size((void *)&hdr);
++	pkt_len = qrtr_peek_pkt_size(&hdr);
+ 	if ((int)pkt_len < 0 || pkt_len > MAX_PKT_SZ) {
+ 		/* Corrupted packet, reset the pipe and discard existing data */
+ 		rx_avail = gunyah_rx_avail(&qdev->rx_pipe);
+@@ -557,7 +557,7 @@ static int qrtr_gunyah_vm_cb(struct notifier_block *nb, unsigned long cmd, void
+ 		if (qdev->registered)
+ 			break;
+ 		qrtr_gunyah_fifo_init(qdev);
+-		if (qrtr_endpoint_register(&qdev->ep, QRTR_EP_NET_ID_AUTO, false, NULL)) {
++		if (qrtr_endpoint_register(&qdev->ep, QRTR_EP_NID_AUTO)) {
+ 			dev_err(qdev->dev, "endpoint register failed\n");
+ 			break;
+ 		}
+@@ -787,8 +787,7 @@ static int qrtr_gunyah_probe(struct platform_device *pdev)
+ 
+ 	qdev->ep.xmit = qrtr_gunyah_send;
+ 	if (!qdev->master) {
+-		ret = qrtr_endpoint_register(&qdev->ep, QRTR_EP_NET_ID_AUTO,
+-					     false, NULL);
++		ret = qrtr_endpoint_register(&qdev->ep, QRTR_EP_NID_AUTO);
+ 		if (ret)
+ 			goto register_fail;
+ 	}
+@@ -814,7 +813,7 @@ register_fail:
+ 	return ret;
+ }
+ 
+-static int qrtr_gunyah_remove(struct platform_device *pdev)
++static void qrtr_gunyah_remove(struct platform_device *pdev)
+ {
+ 	struct qrtr_gunyah_dev *qdev = dev_get_drvdata(&pdev->dev);
+ 	struct device_node *np;
+@@ -826,25 +825,23 @@ static int qrtr_gunyah_remove(struct platform_device *pdev)
+ 	gh_dbl_rx_unregister(qdev->rx_dbl);
+ 
+ 	if (!qdev->master)
+-		return 0;
++		return;
+ 	gh_unregister_vm_notifier(&qdev->vm_nb);
+ 
+ 	if (ghd_rm_get_vmid(qdev->peer_name, &peer_vmid))
+-		return 0;
++		return;
+ 	if (ghd_rm_get_vmid(GH_PRIMARY_VM, &self_vmid))
+-		return 0;
++		return;
+ 	qrtr_gunyah_unshare_mem(qdev, self_vmid, peer_vmid);
+ 
+ 	np = of_parse_phandle(qdev->dev->of_node, "shared-buffer", 0);
+ 	if (np) {
+ 		of_node_put(np);
+-		return 0;
++		return;
+ 	}
+ 
+ 	dma_free_attrs(qdev->dev, qdev->size, qdev->base, qdev->res.start,
+ 		       DMA_ATTR_FORCE_CONTIGUOUS);
+-
+-	return 0;
+ }
+ 
+ static const struct of_device_id qrtr_gunyah_match_table[] = {
+diff --git a/net/qrtr/qrtr.h b/net/qrtr/qrtr.h
+index 3f2d28696062a56201f8774ee50fd1c3daa50708..258e9bbb82bcf3d2b56475b2a453ce9dbbeb76a4 100644
+--- a/net/qrtr/qrtr.h
++++ b/net/qrtr/qrtr.h
+@@ -23,6 +23,7 @@ struct qrtr_endpoint {
+ 	struct qrtr_node *node;
+ };
+ 
++int qrtr_peek_pkt_size(const void *data);
+ int qrtr_endpoint_register(struct qrtr_endpoint *ep, unsigned int nid);
+ 
+ void qrtr_endpoint_unregister(struct qrtr_endpoint *ep);

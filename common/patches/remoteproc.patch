@@ -1,0 +1,683 @@
+diff --git a/drivers/remoteproc/Kconfig b/drivers/remoteproc/Kconfig
+index 48a0d3a69ed08057716f1e7ea950899f60bbe0cf..cc034789adbaad133f5c289c73177a2ef6a2b8e0 100644
+--- a/drivers/remoteproc/Kconfig
++++ b/drivers/remoteproc/Kconfig
+@@ -170,6 +170,7 @@ config QCOM_RPROC_COMMON
+ 
+ config QCOM_Q6V5_COMMON
+ 	tristate
++	select QCOM_RPROC_COMMON
+ 	depends on ARCH_QCOM
+ 	depends on QCOM_SMEM
+ 
+@@ -381,3 +382,21 @@ config XLNX_R5_REMOTEPROC
+ endif # REMOTEPROC
+ 
+ endmenu
++
++config QCOM_SPSS
++	tristate "QTI Secure Subsystem Peripheral loading support"
++	depends on OF && ARCH_QCOM
++	depends on QCOM_SMEM
++	depends on RPMSG_QCOM_SMD || (COMPILE_TEST && RPMSG_QCOM_SMD=n)
++	depends on RPMSG_QCOM_GLINK_SMEM || RPMSG_QCOM_GLINK_SMEM=n
++	depends on QCOM_SYSMON || QCOM_SYSMON=n
++	select MFD_SYSCON
++	select QCOM_MDT_LOADER
++	select QCOM_Q6V5_COMMON
++	select QCOM_RPROC_COMMON
++	select QCOM_SCM
++	help
++	  Say y here to support the TrustZone based Peripheral Image
++	  Loader for the Qualcomm Technologies, Inc. Secure Subsystem
++	  remote processor. This also supports remote processors that
++	  are booted before kernel comes up.
+diff --git a/drivers/remoteproc/Makefile b/drivers/remoteproc/Makefile
+index 1c7598b8475d6057a3e044b41e3515103b7aa9f1..aba329887a45b6d232ec1c8385257119f305eb0b 100644
+--- a/drivers/remoteproc/Makefile
++++ b/drivers/remoteproc/Makefile
+@@ -40,3 +40,5 @@ obj-$(CONFIG_TI_K3_DSP_REMOTEPROC)	+= ti_k3_dsp_remoteproc.o ti_k3_common.o
+ obj-$(CONFIG_TI_K3_M4_REMOTEPROC)	+= ti_k3_m4_remoteproc.o ti_k3_common.o
+ obj-$(CONFIG_TI_K3_R5_REMOTEPROC)	+= ti_k3_r5_remoteproc.o ti_k3_common.o
+ obj-$(CONFIG_XLNX_R5_REMOTEPROC)	+= xlnx_r5_remoteproc.o
++
++obj-$(CONFIG_QCOM_SPSS)                 += qcom_spss.o
+diff --git a/drivers/remoteproc/qcom_common.c b/drivers/remoteproc/qcom_common.c
+index 8c8688f99f0abfe02f1c649e4d580986000d2b07..207840d2deceb0c2207a0bb12457f53d2f8c6113 100644
+--- a/drivers/remoteproc/qcom_common.c
++++ b/drivers/remoteproc/qcom_common.c
+@@ -23,6 +23,11 @@
+ #include "remoteproc_internal.h"
+ #include "qcom_common.h"
+ 
++#define CREATE_TRACE_POINTS
++#include <trace/events/rproc_qcom.h>
++
++EXPORT_TRACEPOINT_SYMBOL_GPL(rproc_qcom_event);
++
+ #define to_glink_subdev(d) container_of(d, struct qcom_rproc_glink, subdev)
+ #define to_smd_subdev(d) container_of(d, struct qcom_rproc_subdev, subdev)
+ #define to_ssr_subdev(d) container_of(d, struct qcom_rproc_ssr, subdev)
+@@ -84,6 +89,8 @@ struct minidump_global_toc {
+ };
+ 
+ struct qcom_ssr_subsystem {
++	struct srcu_notifier_head early_notifiers;
++	struct rproc *owner;
+ 	const char *name;
+ 	struct srcu_notifier_head notifier_list;
+ 	struct list_head list;
+@@ -379,6 +386,7 @@ static struct qcom_ssr_subsystem *qcom_ssr_get_subsys(const char *name)
+ 	srcu_init_notifier_head(&info->notifier_list);
+ 
+ 	/* Add to global notification list */
++	srcu_init_notifier_head(&info->early_notifiers);
+ 	list_add_tail(&info->list, &qcom_ssr_subsystem_list);
+ 
+ out:
+@@ -386,6 +394,41 @@ out:
+ 	return info;
+ }
+ 
++void *qcom_register_early_ssr_notifier(const char *name, struct notifier_block *nb)
++{
++	struct qcom_ssr_subsystem *info = qcom_ssr_get_subsys(name);
++	int ret;
++
++	if (IS_ERR(info))
++		return info;
++	ret = srcu_notifier_chain_register(&info->early_notifiers, nb);
++	if (ret)
++		return ERR_PTR(ret);
++	return &info->early_notifiers;
++}
++EXPORT_SYMBOL_GPL(qcom_register_early_ssr_notifier);
++
++/* The per-name notifier heads persist across PAS unbind and rebind.
++ * Run clients from the threaded crash IRQ, outside the registry lock.
++ */
++void qcom_notify_early_ssr_clients(struct rproc *rproc)
++{
++	struct qcom_ssr_subsystem *info;
++	struct srcu_notifier_head *chain = NULL;
++
++	mutex_lock(&qcom_ssr_subsys_lock);
++	list_for_each_entry(info, &qcom_ssr_subsystem_list, list) {
++		if (info->owner == rproc) {
++			chain = &info->early_notifiers;
++			break;
++		}
++	}
++	mutex_unlock(&qcom_ssr_subsys_lock);
++	if (chain)
++		srcu_notifier_call_chain(chain, QCOM_SSR_BEFORE_SHUTDOWN, NULL);
++}
++EXPORT_SYMBOL_GPL(qcom_notify_early_ssr_clients);
++
+ /**
+  * qcom_register_ssr_notifier() - register SSR notification handler
+  * @name:	Subsystem's SSR name
+@@ -500,6 +543,9 @@ void qcom_add_ssr_subdev(struct rproc *rproc, struct qcom_rproc_ssr *ssr,
+ 	}
+ 
+ 	ssr->info = info;
++	mutex_lock(&qcom_ssr_subsys_lock);
++	info->owner = rproc;
++	mutex_unlock(&qcom_ssr_subsys_lock);
+ 	ssr->subdev.prepare = ssr_notify_prepare;
+ 	ssr->subdev.start = ssr_notify_start;
+ 	ssr->subdev.stop = ssr_notify_stop;
+@@ -517,6 +563,10 @@ EXPORT_SYMBOL_GPL(qcom_add_ssr_subdev);
+ void qcom_remove_ssr_subdev(struct rproc *rproc, struct qcom_rproc_ssr *ssr)
+ {
+ 	rproc_remove_subdev(rproc, &ssr->subdev);
++	mutex_lock(&qcom_ssr_subsys_lock);
++	if (ssr->info && ssr->info->owner == rproc)
++		ssr->info->owner = NULL;
++	mutex_unlock(&qcom_ssr_subsys_lock);
+ 	ssr->info = NULL;
+ }
+ EXPORT_SYMBOL_GPL(qcom_remove_ssr_subdev);
+diff --git a/drivers/remoteproc/qcom_common.h b/drivers/remoteproc/qcom_common.h
+index b07fbaa091a064c344cc63ea7ce496529e03c0a0..5c640c382e58bf02854fe5138d7b0f94d0c6abd1 100644
+--- a/drivers/remoteproc/qcom_common.h
++++ b/drivers/remoteproc/qcom_common.h
+@@ -55,6 +55,7 @@ int qcom_register_dump_segments(struct rproc *rproc, const struct firmware *fw);
+ void qcom_add_smd_subdev(struct rproc *rproc, struct qcom_rproc_subdev *smd);
+ void qcom_remove_smd_subdev(struct rproc *rproc, struct qcom_rproc_subdev *smd);
+ 
++void qcom_notify_early_ssr_clients(struct rproc *rproc);
+ void qcom_add_ssr_subdev(struct rproc *rproc, struct qcom_rproc_ssr *ssr,
+ 			 const char *ssr_name);
+ void qcom_remove_ssr_subdev(struct rproc *rproc, struct qcom_rproc_ssr *ssr);
+diff --git a/drivers/remoteproc/qcom_q6v5.c b/drivers/remoteproc/qcom_q6v5.c
+index 58d5b85e58cdadabdd3e23d39c06a39196c3a194..5560389e540e4980e246c3d4f915b9fb94e70f50 100644
+--- a/drivers/remoteproc/qcom_q6v5.c
++++ b/drivers/remoteproc/qcom_q6v5.c
+@@ -11,6 +11,7 @@
+ #include <linux/interconnect.h>
+ #include <linux/interrupt.h>
+ #include <linux/module.h>
++#include <linux/property.h>
+ #include <linux/soc/qcom/qcom_aoss.h>
+ #include <linux/soc/qcom/smem.h>
+ #include <linux/soc/qcom/smem_state.h>
+@@ -107,6 +108,7 @@ static irqreturn_t q6v5_wdog_interrupt(int irq, void *data)
+ 		dev_err(q6v5->dev, "watchdog without message\n");
+ 
+ 	q6v5->running = false;
++	qcom_notify_early_ssr_clients(q6v5->rproc);
+ 	rproc_report_crash(q6v5->rproc, RPROC_WATCHDOG);
+ 
+ 	return IRQ_HANDLED;
+@@ -128,6 +130,7 @@ static irqreturn_t q6v5_fatal_interrupt(int irq, void *data)
+ 		dev_err(q6v5->dev, "fatal error without message\n");
+ 
+ 	q6v5->running = false;
++	qcom_notify_early_ssr_clients(q6v5->rproc);
+ 	rproc_report_crash(q6v5->rproc, RPROC_FATAL_ERROR);
+ 
+ 	return IRQ_HANDLED;
+@@ -249,6 +252,7 @@ int qcom_q6v5_init(struct qcom_q6v5 *q6v5, struct platform_device *pdev,
+ 		   struct rproc *rproc, int crash_reason, const char *load_state,
+ 		   void (*handover)(struct qcom_q6v5 *q6v5))
+ {
++	const char *path_name = NULL;
+ 	int ret;
+ 
+ 	q6v5->rproc = rproc;
+@@ -331,6 +335,15 @@ int qcom_q6v5_init(struct qcom_q6v5 *q6v5, struct platform_device *pdev,
+ 		return PTR_ERR(q6v5->state);
+ 	}
+ 
++	/* Resolve the managed paths before acquiring the QMP reference. */
++	if (device_property_match_string(&pdev->dev, "interconnect-names", "rproc_ddr") >= 0)
++		path_name = "rproc_ddr";
++
++	q6v5->path = devm_of_icc_get(&pdev->dev, path_name);
++	if (IS_ERR(q6v5->path))
++		return dev_err_probe(&pdev->dev, PTR_ERR(q6v5->path),
++				     "failed to acquire interconnect path\n");
++
+ 	q6v5->load_state = devm_kstrdup_const(&pdev->dev, load_state, GFP_KERNEL);
+ 	q6v5->qmp = qmp_get(&pdev->dev);
+ 	if (IS_ERR(q6v5->qmp)) {
+@@ -346,11 +359,6 @@ int qcom_q6v5_init(struct qcom_q6v5 *q6v5, struct platform_device *pdev,
+ 		return load_state ? -ENOMEM : -EINVAL;
+ 	}
+ 
+-	q6v5->path = devm_of_icc_get(&pdev->dev, NULL);
+-	if (IS_ERR(q6v5->path))
+-		return dev_err_probe(&pdev->dev, PTR_ERR(q6v5->path),
+-				     "failed to acquire interconnect path\n");
+-
+ 	return 0;
+ }
+ EXPORT_SYMBOL_GPL(qcom_q6v5_init);
+diff --git a/drivers/remoteproc/qcom_q6v5_pas.c b/drivers/remoteproc/qcom_q6v5_pas.c
+index 158bcd6cc85c5d844dad717096cf017598b71867..c74fd68f48544b6c1e67e73a01ba8c3653255753 100644
+--- a/drivers/remoteproc/qcom_q6v5_pas.c
++++ b/drivers/remoteproc/qcom_q6v5_pas.c
+@@ -9,7 +9,9 @@
+ 
+ #include <linux/clk.h>
+ #include <linux/delay.h>
++#include <linux/dma-mapping.h>
+ #include <linux/firmware.h>
++#include <linux/interconnect.h>
+ #include <linux/interrupt.h>
+ #include <linux/kernel.h>
+ #include <linux/module.h>
+@@ -36,6 +38,8 @@
+ #define MAX_ASSIGN_COUNT 3
+ 
+ struct qcom_pas_data {
++	bool waipio_supplies;
++	bool waipio_mpss;
+ 	int crash_reason_smem;
+ 	const char *firmware_name;
+ 	const char *dtb_firmware_name;
+@@ -70,6 +74,10 @@ struct qcom_pas {
+ 	struct clk *xo;
+ 	struct clk *aggre2_clk;
+ 
++	struct {
++		struct regulator *reg;
++		u32 vote[2]; /* voltage and load from the Waipio DT */
++	} rails[2];
+ 	struct regulator *cx_supply;
+ 	struct regulator *px_supply;
+ 
+@@ -263,6 +271,46 @@ release_dtb_firmware:
+ 	return ret;
+ }
+ 
++static void waipio_release_rails(struct qcom_pas *pas, unsigned int count)
++{
++	while (count) {
++		struct regulator *reg = pas->rails[--count].reg;
++
++		regulator_set_voltage(reg, 0, INT_MAX);
++		regulator_set_load(reg, 0);
++		regulator_disable(reg);
++	}
++}
++
++static int waipio_vote_rails(struct qcom_pas *pas)
++{
++	unsigned int i;
++	int ret;
++
++	for (i = 0; i < ARRAY_SIZE(pas->rails); i++) {
++		struct regulator *reg = pas->rails[i].reg;
++
++		ret = regulator_set_voltage(reg, pas->rails[i].vote[0], INT_MAX);
++		if (ret)
++			goto unwind;
++		ret = regulator_set_load(reg, pas->rails[i].vote[1]);
++		if (!ret)
++			ret = regulator_enable(reg);
++		if (ret) {
++			regulator_set_voltage(reg, 0, INT_MAX);
++			regulator_set_load(reg, 0);
++			goto unwind;
++		}
++	}
++	return 0;
++
++unwind:
++	waipio_release_rails(pas, i);
++	return ret;
++}
++
++static void qcom_pas_handover(struct qcom_q6v5 *q6v5);
++
+ static int qcom_pas_start(struct rproc *rproc)
+ {
+ 	struct qcom_pas *pas = rproc->priv;
+@@ -284,7 +332,11 @@ static int qcom_pas_start(struct rproc *rproc)
+ 	if (ret)
+ 		goto disable_xo_clk;
+ 
+-	if (pas->cx_supply) {
++	if (pas->rails[0].reg) {
++		ret = waipio_vote_rails(pas);
++		if (ret)
++			goto disable_aggre2_clk;
++	} else if (pas->cx_supply) {
+ 		ret = regulator_enable(pas->cx_supply);
+ 		if (ret)
+ 			goto disable_aggre2_clk;
+@@ -301,14 +353,14 @@ static int qcom_pas_start(struct rproc *rproc)
+ 		if (ret) {
+ 			dev_err(pas->dev,
+ 				"failed to authenticate dtb image and release reset\n");
+-			goto disable_px_supply;
++			goto release_pas_metadata;
+ 		}
+ 	}
+ 
+ 	ret = qcom_mdt_pas_init(pas->dev, pas->firmware, rproc->firmware, pas->pas_id,
+ 				pas->mem_phys, &pas->pas_metadata);
+ 	if (ret)
+-		goto disable_px_supply;
++		goto release_pas_metadata;
+ 
+ 	ret = qcom_mdt_load_no_init(pas->dev, pas->firmware, rproc->firmware,
+ 				    pas->mem_region, pas->mem_phys, pas->mem_size,
+@@ -345,11 +397,16 @@ release_pas_metadata:
+ 	qcom_scm_pas_metadata_release(&pas->pas_metadata);
+ 	if (pas->dtb_pas_id)
+ 		qcom_scm_pas_metadata_release(&pas->dtb_pas_metadata);
+-disable_px_supply:
+-	if (pas->px_supply)
+-		regulator_disable(pas->px_supply);
++
++	/* The handover IRQ can precede ready, including on a start timeout. */
++	if (qcom_q6v5_unprepare(&pas->q6v5))
++		qcom_pas_handover(&pas->q6v5);
++	goto clear_firmware;
++
+ disable_cx_supply:
+-	if (pas->cx_supply)
++	if (pas->rails[0].reg)
++		waipio_release_rails(pas, ARRAY_SIZE(pas->rails));
++	else if (pas->cx_supply)
+ 		regulator_disable(pas->cx_supply);
+ disable_aggre2_clk:
+ 	clk_disable_unprepare(pas->aggre2_clk);
+@@ -359,7 +416,7 @@ disable_proxy_pds:
+ 	qcom_pas_pds_disable(pas, pas->proxy_pds, pas->proxy_pd_count);
+ disable_irqs:
+ 	qcom_q6v5_unprepare(&pas->q6v5);
+-
++clear_firmware:
+ 	/* firmware is used to pass reference from qcom_pas_start(), drop it now */
+ 	pas->firmware = NULL;
+ 
+@@ -372,7 +429,9 @@ static void qcom_pas_handover(struct qcom_q6v5 *q6v5)
+ 
+ 	if (pas->px_supply)
+ 		regulator_disable(pas->px_supply);
+-	if (pas->cx_supply)
++	if (pas->rails[0].reg)
++		waipio_release_rails(pas, ARRAY_SIZE(pas->rails));
++	else if (pas->cx_supply)
+ 		regulator_disable(pas->cx_supply);
+ 	clk_disable_unprepare(pas->aggre2_clk);
+ 	clk_disable_unprepare(pas->xo);
+@@ -470,6 +529,27 @@ static int qcom_pas_init_clock(struct qcom_pas *pas)
+ 	return 0;
+ }
+ 
++static int waipio_init_rails(struct qcom_pas *pas)
++{
++	static const char * const names[] = { "cx", "mx" };
++	unsigned int i;
++	int ret;
++
++	for (i = 0; i < ARRAY_SIZE(names); i++) {
++		char property[16];
++
++		pas->rails[i].reg = devm_regulator_get(pas->dev, names[i]);
++		if (IS_ERR(pas->rails[i].reg))
++			return PTR_ERR(pas->rails[i].reg);
++		snprintf(property, sizeof(property), "%s-uV-uA", names[i]);
++		ret = of_property_read_u32_array(pas->dev->of_node, property,
++						 pas->rails[i].vote, 2);
++		if (ret)
++			return ret;
++	}
++	return 0;
++}
++
+ static int qcom_pas_init_regulator(struct qcom_pas *pas)
+ {
+ 	pas->cx_supply = devm_regulator_get_optional(pas->dev, "cx");
+@@ -676,12 +756,70 @@ static void qcom_pas_unassign_memory_region(struct qcom_pas *pas)
+ 	}
+ }
+ 
++struct waipio_mpss_dma {
++	struct device *dev;
++	u64 dma_mask;
++	u64 coherent_mask;
++};
++
++static void waipio_mpss_release_dma(void *data)
++{
++	struct waipio_mpss_dma *dma = data;
++
++	of_reserved_mem_device_release(dma->dev);
++	dma_set_mask(dma->dev, dma->dma_mask);
++	dma_set_coherent_mask(dma->dev, dma->coherent_mask);
++}
++
++static int waipio_mpss_setup(struct qcom_pas *pas)
++{
++	struct device *dev = pas->dev;
++	struct waipio_mpss_dma *dma;
++	struct icc_path *path;
++	int ret;
++
++	/* The crypto provider must be ready, but only rproc_ddr needs a vote. */
++	path = devm_of_icc_get(dev, "crypto_ddr");
++	if (IS_ERR_OR_NULL(path))
++		return dev_err_probe(dev, path ? PTR_ERR(path) : -ENODEV,
++				     "missing modem crypto path\n");
++
++	if (!dev->dma_mask)
++		return -ENODEV;
++
++	dma = devm_kzalloc(dev, sizeof(*dma), GFP_KERNEL);
++	if (!dma)
++		return -ENOMEM;
++
++	dma->dev = dev;
++	dma->dma_mask = *dev->dma_mask;
++	dma->coherent_mask = dev->coherent_dma_mask;
++
++	/* Region zero holds the modem, region one backs its PAS metadata. */
++	ret = of_reserved_mem_device_init_by_idx(dev, dev->of_node, 1);
++	if (ret)
++		return dev_err_probe(dev, ret, "missing modem DMA pool\n");
++
++	ret = devm_add_action_or_reset(dev, waipio_mpss_release_dma, dma);
++	if (ret)
++		return ret;
++
++	ret = dma_set_mask_and_coherent(dev, DMA_BIT_MASK(32));
++	if (ret)
++		return dev_err_probe(dev, ret, "cannot set 32-bit modem DMA mask\n");
++
++	pas->pas_metadata.dma_dev = dev;
++
++	return 0;
++}
++
+ static int qcom_pas_probe(struct platform_device *pdev)
+ {
+ 	const struct qcom_pas_data *desc;
+ 	struct qcom_pas *pas;
+ 	struct rproc *rproc;
+ 	const char *fw_name, *dtb_fw_name = NULL;
++	const char *name;
+ 	const struct rproc_ops *ops = &qcom_pas_ops;
+ 	int ret;
+ 
+@@ -709,15 +847,16 @@ static int qcom_pas_probe(struct platform_device *pdev)
+ 	if (desc->minidump_id)
+ 		ops = &qcom_pas_minidump_ops;
+ 
+-	rproc = devm_rproc_alloc(&pdev->dev, desc->sysmon_name, ops, fw_name, sizeof(*pas));
+-
++	/* The downstream modem manager identifies this processor by platform name. */
++	name = desc->waipio_mpss ? pdev->name : desc->sysmon_name;
++	rproc = devm_rproc_alloc(&pdev->dev, name, ops, fw_name, sizeof(*pas));
+ 	if (!rproc) {
+ 		dev_err(&pdev->dev, "unable to allocate remoteproc\n");
+ 		return -ENOMEM;
+ 	}
+ 
+ 	rproc->auto_boot = desc->auto_boot;
+-	rproc_coredump_set_elf_info(rproc, ELFCLASS32, EM_NONE);
++	rproc_coredump_set_elf_info(rproc, desc->waipio_mpss ? ELFCLASS64 : ELFCLASS32, EM_NONE);
+ 
+ 	pas = rproc->priv;
+ 	pas->dev = &pdev->dev;
+@@ -739,6 +878,12 @@ static int qcom_pas_probe(struct platform_device *pdev)
+ 	}
+ 	platform_set_drvdata(pdev, pas);
+ 
++	if (desc->waipio_mpss) {
++		ret = waipio_mpss_setup(pas);
++		if (ret)
++			return ret;
++	}
++
+ 	ret = device_init_wakeup(pas->dev, true);
+ 	if (ret)
+ 		goto free_rproc;
+@@ -755,7 +900,7 @@ static int qcom_pas_probe(struct platform_device *pdev)
+ 	if (ret)
+ 		goto unassign_mem;
+ 
+-	ret = qcom_pas_init_regulator(pas);
++	ret = desc->waipio_supplies ? waipio_init_rails(pas) : qcom_pas_init_regulator(pas);
+ 	if (ret)
+ 		goto unassign_mem;
+ 
+@@ -1281,6 +1426,59 @@ static const struct qcom_pas_data milos_cdsp_resource = {
+ 	.smem_host_id = 5,
+ };
+ 
++static const struct qcom_pas_data waipio_adsp_resource = {
++	.waipio_supplies = true,
++	.crash_reason_smem = 423,
++	.firmware_name = "adsp.mdt",
++	.pas_id = 1,
++	.minidump_id = 5,
++	.auto_boot = false,
++	.load_state = "adsp",
++	.ssr_name = "lpass",
++	.sysmon_name = "adsp",
++	.ssctl_id = 0x14,
++};
++
++static const struct qcom_pas_data waipio_cdsp_resource = {
++	.waipio_supplies = true,
++	.crash_reason_smem = 601,
++	.firmware_name = "cdsp.mdt",
++	.pas_id = 18,
++	.minidump_id = 7,
++	.auto_boot = false,
++	.load_state = "cdsp",
++	.ssr_name = "cdsp",
++	.sysmon_name = "cdsp",
++	.ssctl_id = 0x17,
++};
++
++static const struct qcom_pas_data waipio_slpi_resource = {
++	.waipio_supplies = true,
++	.crash_reason_smem = 424,
++	.firmware_name = "slpi.mdt",
++	.pas_id = 12,
++	.auto_boot = false,
++	.load_state = "slpi",
++	.ssr_name = "dsps",
++	.sysmon_name = "slpi",
++	.ssctl_id = 0x16,
++};
++
++static const struct qcom_pas_data waipio_mpss_resource = {
++	.waipio_supplies = true,
++	.waipio_mpss = true,
++	.crash_reason_smem = 421,
++	.firmware_name = "modem.mdt",
++	.pas_id = 4,
++	.minidump_id = 3,
++	.auto_boot = false,
++	.decrypt_shutdown = true,
++	.load_state = "modem",
++	.ssr_name = "mpss",
++	.sysmon_name = "modem",
++	.ssctl_id = 0x12,
++};
++
+ static const struct qcom_pas_data sm8450_mpss_resource = {
+ 	.crash_reason_smem = 421,
+ 	.firmware_name = "modem.mdt",
+@@ -1513,9 +1711,13 @@ static const struct of_device_id qcom_pas_of_match[] = {
+ 	{ .compatible = "qcom,sm8350-cdsp-pas", .data = &sm8350_cdsp_resource},
+ 	{ .compatible = "qcom,sm8350-slpi-pas", .data = &sdm845_slpi_resource_init},
+ 	{ .compatible = "qcom,sm8350-mpss-pas", .data = &mpss_resource_init},
++	{ .compatible = "qcom,waipio-adsp-pas", .data = &waipio_adsp_resource},
+ 	{ .compatible = "qcom,sm8450-adsp-pas", .data = &sm8350_adsp_resource},
++	{ .compatible = "qcom,waipio-cdsp-pas", .data = &waipio_cdsp_resource},
+ 	{ .compatible = "qcom,sm8450-cdsp-pas", .data = &sm8350_cdsp_resource},
++	{ .compatible = "qcom,waipio-slpi-pas", .data = &waipio_slpi_resource},
+ 	{ .compatible = "qcom,sm8450-slpi-pas", .data = &sdm845_slpi_resource_init},
++	{ .compatible = "qcom,waipio-modem-pas", .data = &waipio_mpss_resource },
+ 	{ .compatible = "qcom,sm8450-mpss-pas", .data = &sm8450_mpss_resource},
+ 	{ .compatible = "qcom,sm8550-adsp-pas", .data = &sm8550_adsp_resource},
+ 	{ .compatible = "qcom,sm8550-cdsp-pas", .data = &sm8550_cdsp_resource},
+diff --git a/drivers/remoteproc/qcom_spss.c b/drivers/remoteproc/qcom_spss.c
+index e9bc7748b8101de628ac8e7233b94c5a7f1b7b84..8459ba45b25e9b69a9ad22af3d6d7ca0667c5a81 100644
+--- a/drivers/remoteproc/qcom_spss.c
++++ b/drivers/remoteproc/qcom_spss.c
+@@ -87,15 +87,21 @@ struct qcom_rproc_glink_spss {
+ 	void *notifier_handle;
+ };
+ 
++struct spss_reg_info {
++	struct regulator *reg;
++	int uV;
++	int uA;
++};
++
+ struct qcom_spss {
+ 	struct device *dev;
+ 	struct rproc *rproc;
+ 
+ 	struct clk *xo;
+ 
+-	struct reg_info cx;
++	struct spss_reg_info cx;
+ 
+-	struct reg_info sensors;
++	struct spss_reg_info sensors;
+ 
+ 	int pas_id;
+ 
+@@ -140,7 +146,7 @@ static void mask_scsr_irqs(struct qcom_spss *spss)
+ 	(void)(spss);
+ }
+ 
+-int spss_wait_for_start_done(struct qcom_spss *spss)
++static int spss_wait_for_start_done(struct qcom_spss *spss)
+ {
+ 	int i, ret;
+ 
+@@ -185,7 +191,7 @@ static void unmask_scsr_irqs(struct qcom_spss *spss)
+ 		     ~BIT(spss->bits_arr[PBL_DONE]), spss->irq_mask);
+ }
+ 
+-int spss_wait_for_start_done(struct qcom_spss *spss)
++static int spss_wait_for_start_done(struct qcom_spss *spss)
+ {
+ 	unmask_scsr_irqs(spss);
+ 
+@@ -194,7 +200,7 @@ int spss_wait_for_start_done(struct qcom_spss *spss)
+ }
+ #endif /* CONFIG_QCOM_SPSS_AC_RESTRICTION */
+ 
+-int qcom_rproc_toggle_load_state(struct qmp *qmp, const char *name, bool enable)
++static int qcom_rproc_toggle_load_state(struct qmp *qmp, const char *name, bool enable)
+ {
+ 	char buf[QMP_MSG_LEN] = {};
+ 
+@@ -536,7 +542,7 @@ static int spss_load(struct rproc *rproc, const struct firmware *fw)
+ 	return res;
+ }
+ 
+-static int spss_disable_regulator(struct qcom_spss *spss, struct reg_info *regulator)
++static int spss_disable_regulator(struct qcom_spss *spss, struct spss_reg_info *regulator)
+ {
+ 	int ret;
+ 
+@@ -573,7 +579,7 @@ finish:
+ 	return ret;
+ }
+ 
+-static int spss_enable_regulator(struct qcom_spss *spss, struct reg_info *regulator)
++static int spss_enable_regulator(struct qcom_spss *spss, struct spss_reg_info *regulator)
+ {
+ 	int ret;
+ 
+@@ -817,7 +823,7 @@ static int spss_init_clock(struct qcom_spss *spss)
+ 	return 0;
+ }
+ 
+-static int init_regulator(struct device *dev, struct reg_info *regulator, const char *reg_name)
++static int init_regulator(struct device *dev, struct spss_reg_info *regulator, const char *reg_name)
+ {
+ 	int len, rc;
+ 	char uv_ua[50];
+@@ -1046,7 +1052,7 @@ free_rproc:
+ 	return ret;
+ }
+ 
+-static int qcom_spss_remove(struct platform_device *pdev)
++static void qcom_spss_remove(struct platform_device *pdev)
+ {
+ 	struct qcom_spss *spss = platform_get_drvdata(pdev);
+ 
+@@ -1056,8 +1062,6 @@ static int qcom_spss_remove(struct platform_device *pdev)
+ 	qcom_remove_sysmon_subdev(spss->sysmon_subdev);
+ 	device_init_wakeup(spss->dev, false);
+ 	rproc_free(spss->rproc);
+-
+-	return 0;
+ }
+ 
+ static const struct spss_data spss_resource_init = {

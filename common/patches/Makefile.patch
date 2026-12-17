@@ -1,0 +1,11 @@
+diff --git a/drivers/Makefile b/drivers/Makefile
+index 8e1ffa4358d5f1aadb0b1559ba3b41b44de6daa4..d1fe332ff9fc79417d1e83270cf9bab68f00a4c4 100644
+--- a/drivers/Makefile
++++ b/drivers/Makefile
+@@ -197,3 +197,6 @@ obj-$(CONFIG_DPLL)		+= dpll/
+ 
+ obj-$(CONFIG_DIBS)		+= dibs/
+ obj-$(CONFIG_S390)		+= s390/
++
++
++obj-$(CONFIG_MI_DCVS_ARBI)	+= mihw/

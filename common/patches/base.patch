@@ -1,0 +1,42 @@
+diff --git a/drivers/base/regmap/Kconfig b/drivers/base/regmap/Kconfig
+index ffb2ef488298191a9ec2eb55ac712409a1445230..6349d2e0d997dd0f929c04793a97633a3ccff807 100644
+--- a/drivers/base/regmap/Kconfig
++++ b/drivers/base/regmap/Kconfig
+@@ -91,3 +91,12 @@ config REGMAP_SPI_AVMM
+ config REGMAP_FSI
+ 	tristate
+ 	depends on FSI
++
++config REGMAP_QTI_DEBUGFS
++	tristate "Regmap QTI debug feature support"
++	depends on REGMAP && DEBUG_FS
++	help
++	  This library provides a runtime debugfs interface to read and write a
++	  subset of regmap registers.  This interface is more performant and
++	  easier to use than the traditional method which dumps all registers
++	  defined in a given regmap.
+diff --git a/drivers/base/regmap/Makefile b/drivers/base/regmap/Makefile
+index 5fdd0845b45e5a2d649af6f66d692637beafad5a..459e146f6ab7c2e8ac9bc538e43f4dacff52476b 100644
+--- a/drivers/base/regmap/Makefile
++++ b/drivers/base/regmap/Makefile
+@@ -22,3 +22,5 @@ obj-$(CONFIG_REGMAP_I3C) += regmap-i3c.o
+ obj-$(CONFIG_REGMAP_SPI_AVMM) += regmap-spi-avmm.o
+ obj-$(CONFIG_REGMAP_MDIO) += regmap-mdio.o
+ obj-$(CONFIG_REGMAP_FSI) += regmap-fsi.o
++
++obj-$(CONFIG_REGMAP_QTI_DEBUGFS) += qti-regmap-debugfs.o
+diff --git a/drivers/base/regmap/qti-regmap-debugfs.c b/drivers/base/regmap/qti-regmap-debugfs.c
+index ead979ccf2234380074c5be39e569e22f7fec7aa..f5e807bfdf95a884c312abb88dc72d5380b36536 100644
+--- a/drivers/base/regmap/qti-regmap-debugfs.c
++++ b/drivers/base/regmap/qti-regmap-debugfs.c
+@@ -329,8 +329,8 @@ static ssize_t regmap_read_debugfs(struct regmap *map, unsigned int from,
+ 	if (*ppos < 0 || !count)
+ 		return -EINVAL;
+ 
+-	if (count > (PAGE_SIZE << (MAX_ORDER - 1)))
+-		count = PAGE_SIZE << (MAX_ORDER - 1);
++	if (count > (PAGE_SIZE << MAX_PAGE_ORDER))
++		count = PAGE_SIZE << MAX_PAGE_ORDER;
+ 
+ 	buf = kzalloc(count, GFP_KERNEL);
+ 	if (!buf)

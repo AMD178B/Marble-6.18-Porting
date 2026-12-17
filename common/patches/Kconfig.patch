@@ -1,0 +1,12 @@
+diff --git a/drivers/Kconfig b/drivers/Kconfig
+index 4915a63866b0165940208c83b568e2e67c09523b..8ad2ea0513710c4a6c9968256029dd762fa2828d 100644
+--- a/drivers/Kconfig
++++ b/drivers/Kconfig
+@@ -251,4 +251,7 @@ source "drivers/hte/Kconfig"
+ 
+ source "drivers/cdx/Kconfig"
+ 
++source "drivers/mihw/Kconfig"
++
+ endmenu
++

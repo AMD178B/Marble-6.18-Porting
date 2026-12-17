@@ -1,0 +1,363 @@
+diff --git a/drivers/ufs/core/ufshcd.c b/drivers/ufs/core/ufshcd.c
+index 59f65e1f9f3212ab367bac06d7a9f81b2eae9245..d8c6894884a7d2148bdb3b1d1c9752d0f332c65b 100644
+--- a/drivers/ufs/core/ufshcd.c
++++ b/drivers/ufs/core/ufshcd.c
+@@ -5180,7 +5180,7 @@ EXPORT_SYMBOL_GPL(ufshcd_hba_stop);
+  */
+ static int ufshcd_hba_execute_hce(struct ufs_hba *hba)
+ {
+-	int retry;
++	int retry, ret;
+ 
+ 	for (retry = 3; retry > 0; retry--) {
+ 		if (ufshcd_is_hba_active(hba))
+@@ -5190,7 +5190,9 @@ static int ufshcd_hba_execute_hce(struct ufs_hba *hba)
+ 		/* UniPro link is disabled at this point */
+ 		ufshcd_set_link_off(hba);
+ 
+-		ufshcd_vops_hce_enable_notify(hba, PRE_CHANGE);
++		ret = ufshcd_vops_hce_enable_notify(hba, PRE_CHANGE);
++		if (ret)
++			return ret;
+ 
+ 		/* start controller initialization sequence */
+ 		ufshcd_hba_start(hba);
+@@ -5221,9 +5223,7 @@ static int ufshcd_hba_execute_hce(struct ufs_hba *hba)
+ 	/* enable UIC related interrupts */
+ 	ufshcd_enable_intr(hba, UFSHCD_UIC_MASK);
+ 
+-	ufshcd_vops_hce_enable_notify(hba, POST_CHANGE);
+-
+-	return 0;
++	return ufshcd_vops_hce_enable_notify(hba, POST_CHANGE);
+ }
+ 
+ int ufshcd_hba_enable(struct ufs_hba *hba)
+@@ -5232,7 +5232,9 @@ int ufshcd_hba_enable(struct ufs_hba *hba)
+ 
+ 	if (hba->quirks & UFSHCI_QUIRK_BROKEN_HCE) {
+ 		ufshcd_set_link_off(hba);
+-		ufshcd_vops_hce_enable_notify(hba, PRE_CHANGE);
++		ret = ufshcd_vops_hce_enable_notify(hba, PRE_CHANGE);
++		if (ret)
++			return ret;
+ 
+ 		/* enable UIC related interrupts */
+ 		ufshcd_enable_intr(hba, UFSHCD_UIC_MASK);
+@@ -5248,7 +5250,7 @@ int ufshcd_hba_enable(struct ufs_hba *hba)
+ 			return ret;
+ 		}
+ 
+-		ufshcd_vops_hce_enable_notify(hba, POST_CHANGE);
++		ret = ufshcd_vops_hce_enable_notify(hba, POST_CHANGE);
+ 	} else {
+ 		ret = ufshcd_hba_execute_hce(hba);
+ 	}
+diff --git a/drivers/ufs/host/ufs-qcom.c b/drivers/ufs/host/ufs-qcom.c
+index a80c6998406dbc88c25dbd9977699ba481207efe..6712d975e5ac3502030389f8d5c1bce4511cb494 100644
+--- a/drivers/ufs/host/ufs-qcom.c
++++ b/drivers/ufs/host/ufs-qcom.c
+@@ -156,10 +156,11 @@ static void ufs_qcom_config_ice_allocator(struct ufs_qcom_host *host)
+ 	ufshcd_writel(hba, config, REG_UFS_MEM_ICE_NUM_CORE);
+ }
+ 
+-static inline void ufs_qcom_ice_enable(struct ufs_qcom_host *host)
++static inline int ufs_qcom_ice_enable(struct ufs_qcom_host *host)
+ {
+ 	if (host->hba->caps & UFSHCD_CAP_CRYPTO)
+-		qcom_ice_enable(host->ice);
++		return qcom_ice_enable(host->ice);
++	return 0;
+ }
+ 
+ static const struct blk_crypto_ll_ops ufs_qcom_crypto_ops; /* forward decl */
+@@ -198,6 +199,12 @@ static int ufs_qcom_ice_init(struct ufs_qcom_host *host)
+ 	profile->ll_ops = ufs_qcom_crypto_ops;
+ 	profile->max_dun_bytes_supported = 8;
+ 	profile->key_types_supported = qcom_ice_get_supported_key_type(ice);
++	/* Legacy TZ accepts provisioned keys without the ACK provisioning ABI. */
++	if (!qcom_ice_has_key_management(ice)) {
++		profile->ll_ops.import_key = NULL;
++		profile->ll_ops.generate_key = NULL;
++		profile->ll_ops.prepare_key = NULL;
++	}
+ 	profile->dev = dev;
+ 
+ 	/*
+@@ -216,6 +223,13 @@ static int ufs_qcom_ice_init(struct ufs_qcom_host *host)
+ 				cap.sdus_mask * 512;
+ 	}
+ 
++	if (profile->key_types_supported == BLK_CRYPTO_KEY_TYPE_HW_WRAPPED) {
++		if (!profile->modes_supported[BLK_ENCRYPTION_MODE_AES_256_XTS])
++			return dev_err_probe(dev, -ENODEV, "Missing UFS AES-XTS capability\n");
++		dev_info(dev, "ICE profile HW_WRAPPED, AES-XTS data unit mask %#x\n",
++			 profile->modes_supported[BLK_ENCRYPTION_MODE_AES_256_XTS]);
++	}
++
+ 	hba->caps |= UFSHCD_CAP_CRYPTO;
+ 	hba->quirks |= UFSHCD_QUIRK_CUSTOM_CRYPTO_PROFILE;
+ 	return 0;
+@@ -316,8 +330,9 @@ static const struct blk_crypto_ll_ops ufs_qcom_crypto_ops = {
+ 
+ #else
+ 
+-static inline void ufs_qcom_ice_enable(struct ufs_qcom_host *host)
++static inline int ufs_qcom_ice_enable(struct ufs_qcom_host *host)
+ {
++	return 0;
+ }
+ 
+ static int ufs_qcom_ice_init(struct ufs_qcom_host *host)
+@@ -413,7 +428,7 @@ static int ufs_qcom_check_hibern8(struct ufs_hba *hba)
+ 		dev_err(hba->dev, "%s: unable to get TX_FSM_STATE, err %d\n",
+ 				__func__, err);
+ 	} else if (tx_fsm_val != TX_FSM_HIBERN8) {
+-		err = tx_fsm_val;
++		err = -EIO;
+ 		dev_err(hba->dev, "%s: invalid TX_FSM_STATE = %d\n",
+ 				__func__, err);
+ 	}
+@@ -484,6 +499,22 @@ static u32 ufs_qcom_get_hs_gear(struct ufs_hba *hba)
+ 	return UFS_HS_G3;
+ }
+ 
++/* Own at most one power reference across HCE retries and clock gating. */
++static int ufs_qcom_set_phy_power(struct ufs_qcom_host *host, bool on)
++{
++	int ret;
++
++	lockdep_assert_held(&host->phy_mutex);
++	if (host->phy_powered == on)
++		return 0;
++
++	ret = on ? phy_power_on(host->generic_phy) : phy_power_off(host->generic_phy);
++	if (!ret)
++		host->phy_powered = on;
++
++	return ret;
++}
++
+ static int ufs_qcom_power_up_sequence(struct ufs_hba *hba)
+ {
+ 	struct ufs_qcom_host *host = ufshcd_get_variant(hba);
+@@ -507,44 +538,28 @@ static int ufs_qcom_power_up_sequence(struct ufs_hba *hba)
+ 	if (ret)
+ 		return ret;
+ 
+-	if (phy->power_count)
+-		phy_power_off(phy);
+-
+-
+-	/* phy initialization - calibrate the phy */
+-	ret = phy_init(phy);
+-	if (ret) {
+-		dev_err(hba->dev, "%s: phy init failed, ret = %d\n",
+-			__func__, ret);
++	ret = ufs_qcom_set_phy_power(host, false);
++	if (ret)
+ 		return ret;
+-	}
+ 
+ 	ret = phy_set_mode_ext(phy, mode, host->phy_gear);
+ 	if (ret)
+-		goto out_disable_phy;
++		return ret;
+ 
+-	/* power on phy - start serdes and phy's power and clocks */
+-	ret = phy_power_on(phy);
+-	if (ret) {
+-		dev_err(hba->dev, "%s: phy power on failed, ret = %d\n",
+-			__func__, ret);
+-		goto out_disable_phy;
+-	}
++	ret = ufs_qcom_set_phy_power(host, true);
++	if (ret)
++		return ret;
+ 
+ 	ret = phy_calibrate(phy);
+ 	if (ret) {
+ 		dev_err(hba->dev, "Failed to calibrate PHY: %d\n", ret);
+-		goto out_disable_phy;
++		ufs_qcom_set_phy_power(host, false);
++		return ret;
+ 	}
+ 
+ 	ufs_qcom_select_unipro_mode(host);
+ 
+ 	return 0;
+-
+-out_disable_phy:
+-	phy_exit(phy);
+-
+-	return ret;
+ }
+ 
+ /*
+@@ -592,7 +607,8 @@ static int ufs_qcom_hce_enable_notify(struct ufs_hba *hba,
+ 	int err;
+ 
+ 	switch (status) {
+-	case PRE_CHANGE:
++	case PRE_CHANGE: {
++		guard(mutex)(&host->phy_mutex);
+ 		err = ufs_qcom_power_up_sequence(hba);
+ 		if (err)
+ 			return err;
+@@ -603,12 +619,16 @@ static int ufs_qcom_hce_enable_notify(struct ufs_hba *hba,
+ 		 * is initialized.
+ 		 */
+ 		err = ufs_qcom_enable_lane_clks(host);
++		if (err)
++			ufs_qcom_set_phy_power(host, false);
+ 		break;
++	}
+ 	case POST_CHANGE:
+ 		/* check if UFS PHY moved from DISABLED to HIBERN8 */
+ 		err = ufs_qcom_check_hibern8(hba);
+ 		ufs_qcom_enable_hw_clk_gating(hba);
+-		ufs_qcom_ice_enable(host);
++		if (!err)
++			err = ufs_qcom_ice_enable(host);
+ 		ufs_qcom_config_ice_allocator(host);
+ 		break;
+ 	default:
+@@ -762,12 +782,15 @@ static int ufs_qcom_suspend(struct ufs_hba *hba, enum ufs_pm_op pm_op,
+ static int ufs_qcom_resume(struct ufs_hba *hba, enum ufs_pm_op pm_op)
+ {
+ 	struct ufs_qcom_host *host = ufshcd_get_variant(hba);
++	bool lanes_enabled = host->is_lane_clks_enabled;
+ 	int err;
+ 	u32 reg_val;
+ 
+-	err = ufs_qcom_enable_lane_clks(host);
+-	if (err)
+-		return err;
++	if (!lanes_enabled) {
++		err = ufs_qcom_enable_lane_clks(host);
++		if (err)
++			return err;
++	}
+ 
+ 	if ((!ufs_qcom_is_link_active(hba)) &&
+ 	    host->hw_ver.major == 5 &&
+@@ -786,7 +809,11 @@ static int ufs_qcom_resume(struct ufs_hba *hba, enum ufs_pm_op pm_op)
+ 		ufshcd_readl(hba, UFS_MEM_ICE_CFG);
+ 	}
+ 
+-	return ufs_qcom_ice_resume(host);
++	err = ufs_qcom_ice_resume(host);
++	if (err && !lanes_enabled)
++		ufs_qcom_disable_lane_clks(host);
++
++	return err;
+ }
+ 
+ static void ufs_qcom_dev_ref_clk_ctrl(struct ufs_qcom_host *host, bool enable)
+@@ -1371,7 +1398,6 @@ static int ufs_qcom_setup_clocks(struct ufs_hba *hba, bool on,
+ 				 enum ufs_notify_change_status status)
+ {
+ 	struct ufs_qcom_host *host = ufshcd_get_variant(hba);
+-	struct phy *phy;
+ 	int err;
+ 
+ 	/*
+@@ -1382,7 +1408,7 @@ static int ufs_qcom_setup_clocks(struct ufs_hba *hba, bool on,
+ 	if (!host)
+ 		return 0;
+ 
+-	phy = host->generic_phy;
++	guard(mutex)(&host->phy_mutex);
+ 
+ 	switch (status) {
+ 	case PRE_CHANGE:
+@@ -1401,7 +1427,7 @@ static int ufs_qcom_setup_clocks(struct ufs_hba *hba, bool on,
+ 				ufs_qcom_dev_ref_clk_ctrl(host, false);
+ 			}
+ 
+-			err = phy_power_off(phy);
++			err = ufs_qcom_set_phy_power(host, false);
+ 			if (err) {
+ 				dev_err(hba->dev, "phy power off failed, ret=%d\n", err);
+ 				return err;
+@@ -1410,7 +1436,7 @@ static int ufs_qcom_setup_clocks(struct ufs_hba *hba, bool on,
+ 		break;
+ 	case POST_CHANGE:
+ 		if (on) {
+-			err = phy_power_on(phy);
++			err = ufs_qcom_set_phy_power(host, true);
+ 			if (err) {
+ 				dev_err(hba->dev, "phy power on failed, ret = %d\n", err);
+ 				return err;
+@@ -1515,6 +1541,7 @@ static int ufs_qcom_init(struct ufs_hba *hba)
+ 
+ 	/* Make a two way bind between the qcom host and the hba */
+ 	host->hba = hba;
++	mutex_init(&host->phy_mutex);
+ 	ufshcd_set_variant(hba, host);
+ 
+ 	/* Setup the optional reset control of HCI */
+@@ -1579,7 +1606,14 @@ static int ufs_qcom_init(struct ufs_hba *hba)
+ 	if (err)
+ 		goto out_variant_clear;
+ 
+-	ufs_qcom_setup_clocks(hba, true, POST_CHANGE);
++	/* Cape acquires its supplies and clocks in the PHY init callback. */
++	err = phy_init(host->generic_phy);
++	if (err)
++		goto out_variant_clear;
++
++	err = ufs_qcom_setup_clocks(hba, true, POST_CHANGE);
++	if (err)
++		goto out_phy_exit;
+ 
+ 	ufs_qcom_get_default_testbus_cfg(host);
+ 	err = ufs_qcom_testbus_config(host);
+@@ -1593,6 +1627,8 @@ static int ufs_qcom_init(struct ufs_hba *hba)
+ 
+ 	return 0;
+ 
++out_phy_exit:
++	phy_exit(host->generic_phy);
+ out_variant_clear:
+ 	ufshcd_set_variant(hba, NULL);
+ 
+@@ -1602,10 +1638,15 @@ out_variant_clear:
+ static void ufs_qcom_exit(struct ufs_hba *hba)
+ {
+ 	struct ufs_qcom_host *host = ufshcd_get_variant(hba);
++	int ret;
+ 
++	guard(mutex)(&host->phy_mutex);
+ 	ufs_qcom_disable_lane_clks(host);
+-	phy_power_off(host->generic_phy);
+-	phy_exit(host->generic_phy);
++	ret = ufs_qcom_set_phy_power(host, false);
++	if (!ret)
++		ret = phy_exit(host->generic_phy);
++	if (ret)
++		dev_err(hba->dev, "Failed to release PHY: %d\n", ret);
+ }
+ 
+ /**
+diff --git a/drivers/ufs/host/ufs-qcom.h b/drivers/ufs/host/ufs-qcom.h
+index 5f979daabd5323184eeee137cc8ecc076193979e..74d22a07b5e7b465f002ccc6b31ab208f6f302de 100644
+--- a/drivers/ufs/host/ufs-qcom.h
++++ b/drivers/ufs/host/ufs-qcom.h
+@@ -5,6 +5,7 @@
+ #ifndef UFS_QCOM_H_
+ #define UFS_QCOM_H_
+ 
++#include <linux/mutex.h>
+ #include <linux/reset-controller.h>
+ #include <linux/reset.h>
+ #include <soc/qcom/ice.h>
+@@ -317,6 +318,8 @@ struct gpio_desc;
+ 
+ struct ufs_qcom_host {
+ 	struct phy *generic_phy;
++	struct mutex phy_mutex; /* Serialize PHY power transitions and calibration */
++	bool phy_powered;
+ 	struct ufs_hba *hba;
+ 	struct ufs_pa_layer_attr dev_req_params;
+ 	struct clk_bulk_data *clks;

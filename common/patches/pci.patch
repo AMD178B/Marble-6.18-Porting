@@ -1,0 +1,282 @@
+diff --git a/drivers/pci/controller/Kconfig b/drivers/pci/controller/Kconfig
+index 0452151a7bccc8c1e72169bfa0596c121e47c2eb..b2bf6195bf5f48d99b3aa66b2f2070aad0aea8d2 100644
+--- a/drivers/pci/controller/Kconfig
++++ b/drivers/pci/controller/Kconfig
+@@ -363,3 +363,18 @@ source "drivers/pci/controller/dwc/Kconfig"
+ source "drivers/pci/controller/mobiveil/Kconfig"
+ source "drivers/pci/controller/plda/Kconfig"
+ endmenu
++
++config PCI_MSM
++	tristate "MSM PCIe Controller driver"
++	depends on ARCH_QCOM && PCI
++	select PCI_DOMAINS
++	select PCI_DOMAINS_GENERIC
++	select PCI_MSI
++	select CRC8
++	help
++	  Enables the PCIe functionality by configuring PCIe core on
++	  MSM chipset and by enabling the ARM PCI framework extension.
++	  The PCIe core is essential for communication between the host
++	  and an endpoint.
++
++	  If unsure, say N.
+diff --git a/drivers/pci/controller/Makefile b/drivers/pci/controller/Makefile
+index 038ccbd9e3ba238c98c380a31aa5e1d34ec5fceb..571e48a8a75716b684515f352b6328dd45f64e11 100644
+--- a/drivers/pci/controller/Makefile
++++ b/drivers/pci/controller/Makefile
+@@ -63,3 +63,5 @@ obj-$(CONFIG_ARM64) += pci-thunder-pem.o
+ obj-$(CONFIG_ARM64) += pci-xgene.o
+ endif
+ endif
++obj-$(CONFIG_PCI_MSM) += pci-msm-drv.o
++pci-msm-drv-y := pci-msm.o pci-msm-msi.o
+diff --git a/drivers/pci/controller/pci-msm.c b/drivers/pci/controller/pci-msm.c
+index 70b0b95b39b9df8b3331214f8e42e64bacaf2141..e99eb8c576e14626793a67abf8768516a4d76aa2 100644
+--- a/drivers/pci/controller/pci-msm.c
++++ b/drivers/pci/controller/pci-msm.c
+@@ -55,6 +55,7 @@
+ #endif /* CONFIG_QCOM_PCIE_PDC */
+ 
+ #include "../pci.h"
++#include "../pcie/aer-info.h"
+ 
+ #define PCIE_VENDOR_ID_QCOM (0x17cb)
+ 
+@@ -751,8 +752,6 @@ struct msm_pcie_drv_info {
+ 
+ #define AER_ERROR_SOURCES_MAX (128)
+ 
+-#define AER_MAX_TYPEOF_COR_ERRS 16 /* as per PCI_ERR_COR_STATUS */
+-#define AER_MAX_TYPEOF_UNCOR_ERRS 27 /* as per PCI_ERR_UNCOR_STATUS*/
+ #define	PCI_EXP_AER_FLAGS (PCI_EXP_DEVCTL_CERE | PCI_EXP_DEVCTL_NFERE | \
+ 			   PCI_EXP_DEVCTL_FERE | PCI_EXP_DEVCTL_URRE)
+ 
+@@ -776,7 +775,7 @@ struct msm_aer_err_info {
+ 
+ 	unsigned int status;		/* COR/UNCOR Error Status */
+ 	unsigned int mask;		/* COR/UNCOR Error Mask */
+-	struct aer_header_log_regs tlp;	/* TLP Header */
++	u32 tlp[4];	/* TLP Header */
+ 
+ 	u32 l1ss_ctl1;			/* PCI_L1SS_CTL1 reg value */
+ 	u16 lnksta;			/* PCI_EXP_LNKSTA reg value */
+@@ -787,41 +786,6 @@ struct aer_err_source {
+ 	unsigned int id;
+ };
+ 
+-/* AER stats for the device */
+-struct aer_stats {
+-
+-	/*
+-	 * Fields for all AER capable devices. They indicate the errors
+-	 * "as seen by this device". Note that this may mean that if an
+-	 * end point is causing problems, the AER counters may increment
+-	 * at its link partner (e.g. root port) because the errors will be
+-	 * "seen" by the link partner and not he problematic end point
+-	 * itself (which may report all counters as 0 as it never saw any
+-	 * problems).
+-	 */
+-	/* Counters for different type of correctable errors */
+-	u64 dev_cor_errs[AER_MAX_TYPEOF_COR_ERRS];
+-	/* Counters for different type of fatal uncorrectable errors */
+-	u64 dev_fatal_errs[AER_MAX_TYPEOF_UNCOR_ERRS];
+-	/* Counters for different type of nonfatal uncorrectable errors */
+-	u64 dev_nonfatal_errs[AER_MAX_TYPEOF_UNCOR_ERRS];
+-	/* Total number of ERR_COR sent by this device */
+-	u64 dev_total_cor_errs;
+-	/* Total number of ERR_FATAL sent by this device */
+-	u64 dev_total_fatal_errs;
+-	/* Total number of ERR_NONFATAL sent by this device */
+-	u64 dev_total_nonfatal_errs;
+-
+-	/*
+-	 * Fields for Root ports & root complex event collectors only, these
+-	 * indicate the total number of ERR_COR, ERR_FATAL, and ERR_NONFATAL
+-	 * messages received by the root port / event collector, INCLUDING the
+-	 * ones that are generated internally (by the rootport itself)
+-	 */
+-	u64 rootport_total_cor_errs;
+-	u64 rootport_total_fatal_errs;
+-	u64 rootport_total_nonfatal_errs;
+-};
+ 
+ #define AER_LOG_TLP_MASKS (PCI_ERR_UNC_POISON_TLP| \
+ 				PCI_ERR_UNC_ECRC| \
+@@ -918,7 +882,7 @@ static const char * const aer_correctable_error_string[] = {
+ 	NULL,				/* Bit Position 31	*/
+ };
+ 
+-static const char * const aer_uncorrectable_error_string[] = {
++static const char * const aer_uncorrectable_error_string[AER_MAX_TYPEOF_UNCOR_ERRS] = {
+ 	"Undefined",			/* Bit Position 0	*/
+ 	NULL,
+ 	NULL,
+@@ -1274,7 +1238,7 @@ struct msm_pcie_dev_t {
+ 
+ 	bool aer_dump;
+ 	bool panic_on_aer;
+-	struct aer_stats *aer_stats;
++	struct aer_info *aer_stats;
+ 	void (*rumi_init)(struct msm_pcie_dev_t *pcie_dev);
+ 
+ 	u32 phy_debug_reg_len;
+@@ -3560,7 +3524,7 @@ static bool msm_pcie_check_ltssm_state(struct msm_pcie_dev_t *dev, u32 state)
+ 	return false;
+ }
+ 
+-void msm_pcie_clk_dump(struct msm_pcie_dev_t *pcie_dev)
++static void msm_pcie_clk_dump(struct msm_pcie_dev_t *pcie_dev)
+ {
+ 	struct msm_pcie_clk_info_t *clk_info;
+ 	int i;
+@@ -3957,7 +3921,7 @@ static void __maybe_unused
+ }
+ 
+ /* Read the curr perf ol value from the cesta register */
+-static const char *const __maybe_unused msm_pcie_cesta_curr_perf_ol(struct msm_pcie_dev_t *dev)
++static const char *__maybe_unused msm_pcie_cesta_curr_perf_ol(struct msm_pcie_dev_t *dev)
+ {
+ 	u32 ret;
+ 	int res;
+@@ -6769,7 +6733,7 @@ static int msm_pcie_config_device_info(struct pci_dev *pcidev, void *pdev)
+ 
+ 	if (pcie_dev->aer_enable) {
+ 		if (pci_pcie_type(pcidev) == PCI_EXP_TYPE_ROOT_PORT)
+-			pcie_dev->aer_stats = pcidev->aer_stats;
++			pcie_dev->aer_stats = pcidev->aer_info;
+ 
+ 		if (msm_pcie_enable_pcie_error_reporting(pcidev))
+ 			PCIE_ERR(pcie_dev,
+@@ -7143,7 +7107,7 @@ static void msm_pci_dev_aer_stats_incr(struct pci_dev *pdev,
+ 	unsigned long status = info->status & ~info->mask;
+ 	int i, max = -1;
+ 	u64 *counter = NULL;
+-	struct aer_stats *aer_stats = pdev->aer_stats;
++	struct aer_info *aer_stats = pdev->aer_info;
+ 
+ 	if (!aer_stats)
+ 		return;
+@@ -7173,7 +7137,7 @@ static void msm_pci_dev_aer_stats_incr(struct pci_dev *pdev,
+ static void msm_pci_rootport_aer_stats_incr(struct pci_dev *pdev,
+ 					    struct aer_err_source *e_src)
+ {
+-	struct aer_stats *aer_stats = pdev->aer_stats;
++	struct aer_info *aer_stats = pdev->aer_info;
+ 
+ 	if (!aer_stats)
+ 		return;
+@@ -7193,7 +7157,7 @@ static void msm_print_tlp_header(struct pci_dev *dev,
+ 				 struct msm_aer_err_info *info)
+ {
+ 	PCIE_DBG(info->rdev, "PCIe: RC%d: TLP Header: %08x %08x %08x %08x\n",
+-		info->rdev->rc_idx, info->tlp.dw0, info->tlp.dw1, info->tlp.dw2, info->tlp.dw3);
++		info->rdev->rc_idx, info->tlp[0], info->tlp[1], info->tlp[2], info->tlp[3]);
+ }
+ 
+ static void msm_aer_print_error_stats(struct pci_dev *dev,
+@@ -7221,7 +7185,7 @@ static void msm_aer_print_error_stats(struct pci_dev *dev,
+ 	msm_pci_dev_aer_stats_incr(dev, info);
+ }
+ 
+-void msm_aer_print_error(struct pci_dev *dev, struct msm_aer_err_info *info)
++static void msm_aer_print_error(struct pci_dev *dev, struct msm_aer_err_info *info)
+ {
+ 	int layer, agent;
+ 	int id = ((dev->bus->number << 8) | dev->devfn);
+@@ -7549,13 +7513,13 @@ static int msm_aer_get_device_error_info(struct pci_dev *dev,
+ 		if (info->status & AER_LOG_TLP_MASKS) {
+ 			info->tlp_header_valid = 1;
+ 			pci_read_config_dword(dev,
+-				aer + PCI_ERR_HEADER_LOG, &info->tlp.dw0);
++				aer + PCI_ERR_HEADER_LOG, &info->tlp[0]);
+ 			pci_read_config_dword(dev,
+-				aer + PCI_ERR_HEADER_LOG + 4, &info->tlp.dw1);
++				aer + PCI_ERR_HEADER_LOG + 4, &info->tlp[1]);
+ 			pci_read_config_dword(dev,
+-				aer + PCI_ERR_HEADER_LOG + 8, &info->tlp.dw2);
++				aer + PCI_ERR_HEADER_LOG + 8, &info->tlp[2]);
+ 			pci_read_config_dword(dev,
+-				aer + PCI_ERR_HEADER_LOG + 12, &info->tlp.dw3);
++				aer + PCI_ERR_HEADER_LOG + 12, &info->tlp[3]);
+ 		}
+ 	}
+ 
+@@ -9114,7 +9078,7 @@ out:
+ 	return ret;
+ }
+ 
+-static int msm_pcie_remove(struct platform_device *pdev)
++static void msm_pcie_remove(struct platform_device *pdev)
+ {
+ 	int ret = 0;
+ 	int rc_idx;
+@@ -9171,7 +9135,8 @@ static int msm_pcie_remove(struct platform_device *pdev)
+ out:
+ 	mutex_unlock(&pcie_drv.drv_lock);
+ 
+-	return ret;
++	if (ret)
++		dev_err(&pdev->dev, "PCIe cleanup failed: %d\n", ret);
+ }
+ 
+ static int msm_pcie_link_retrain(struct msm_pcie_dev_t *pcie_dev,
+diff --git a/drivers/pci/pcie/aer-info.h b/drivers/pci/pcie/aer-info.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..e6e1b217e9d481e6181dbd6d73a35be0ba3d29d7
+--- /dev/null
++++ b/drivers/pci/pcie/aer-info.h
+@@ -0,0 +1,53 @@
++/* SPDX-License-Identifier: GPL-2.0 */
++#ifndef PCI_INTERNAL_AER_INFO_H
++#define PCI_INTERNAL_AER_INFO_H
++/* Keep the PCI core DWARF definition local to aer.c. The Batch E2 check
++ * compares this private view with the core before building the controller.
++ */
++
++#include <linux/ratelimit.h>
++
++#define AER_MAX_TYPEOF_COR_ERRS		16	/* as per PCI_ERR_COR_STATUS */
++#define AER_MAX_TYPEOF_UNCOR_ERRS	32	/* as per PCI_ERR_UNCOR_STATUS*/
++
++/* AER info for the device */
++struct aer_info {
++
++	/*
++	 * Fields for all AER capable devices. They indicate the errors
++	 * "as seen by this device". Note that this may mean that if an
++	 * Endpoint is causing problems, the AER counters may increment
++	 * at its link partner (e.g. Root Port) because the errors will be
++	 * "seen" by the link partner and not the problematic Endpoint
++	 * itself (which may report all counters as 0 as it never saw any
++	 * problems).
++	 */
++	/* Counters for different type of correctable errors */
++	u64 dev_cor_errs[AER_MAX_TYPEOF_COR_ERRS];
++	/* Counters for different type of fatal uncorrectable errors */
++	u64 dev_fatal_errs[AER_MAX_TYPEOF_UNCOR_ERRS];
++	/* Counters for different type of nonfatal uncorrectable errors */
++	u64 dev_nonfatal_errs[AER_MAX_TYPEOF_UNCOR_ERRS];
++	/* Total number of ERR_COR sent by this device */
++	u64 dev_total_cor_errs;
++	/* Total number of ERR_FATAL sent by this device */
++	u64 dev_total_fatal_errs;
++	/* Total number of ERR_NONFATAL sent by this device */
++	u64 dev_total_nonfatal_errs;
++
++	/*
++	 * Fields for Root Ports & Root Complex Event Collectors only; these
++	 * indicate the total number of ERR_COR, ERR_FATAL, and ERR_NONFATAL
++	 * messages received by the Root Port / Event Collector, INCLUDING the
++	 * ones that are generated internally (by the Root Port itself)
++	 */
++	u64 rootport_total_cor_errs;
++	u64 rootport_total_fatal_errs;
++	u64 rootport_total_nonfatal_errs;
++
++	/* Ratelimits for errors */
++	struct ratelimit_state correctable_ratelimit;
++	struct ratelimit_state nonfatal_ratelimit;
++};
++
++#endif

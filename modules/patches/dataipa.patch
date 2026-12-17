@@ -1,0 +1,2105 @@
+diff --git a/qcom/opensource/dataipa/drivers/platform/msm/Kbuild b/qcom/opensource/dataipa/drivers/platform/msm/Kbuild
+index 0bc9a805c25661e37ed016d4aa99dff562f57a0a..9494a1c2ae8824bb59ce32e4568cd080c32aecfa 100644
+--- a/qcom/opensource/dataipa/drivers/platform/msm/Kbuild
++++ b/qcom/opensource/dataipa/drivers/platform/msm/Kbuild
+@@ -1,5 +1,5 @@
+ # SPDX-License-Identifier: GPL-2.0-only
+-DATAIPADRVTOP = $(srctree)/$(src)
++DATAIPADRVTOP = $(src)
+ 
+ #MSMs - GKI
+ ifeq ($(CONFIG_ARCH_LAHAINA), y)
+diff --git a/qcom/opensource/dataipa/drivers/platform/msm/gsi/Kbuild b/qcom/opensource/dataipa/drivers/platform/msm/gsi/Kbuild
+index d1a234f332a840f741355e7071300b2864528325..6e4c537c80f154bea10e36ebce45e79444ab2244 100644
+--- a/qcom/opensource/dataipa/drivers/platform/msm/gsi/Kbuild
++++ b/qcom/opensource/dataipa/drivers/platform/msm/gsi/Kbuild
+@@ -8,4 +8,4 @@ gsim-$(CONFIG_DEBUG_FS) += gsi_dbg.o
+ 
+ gsim-$(CONFIG_IPA_EMULATION) += gsi_emulation.o
+ 
+-ccflags-y += -DGSI_TRACE_INCLUDE_PATH=$(srctree)/$(src)
++ccflags-y += -DGSI_TRACE_INCLUDE_PATH=$(src)
+diff --git a/qcom/opensource/dataipa/drivers/platform/msm/gsi/gsi.c b/qcom/opensource/dataipa/drivers/platform/msm/gsi/gsi.c
+index 6b4b4ebb7eb9c7f5bf413104578ead3b8e21cecd..415679ed3ec6b5a9e6e9c703904ff4aa125eb751 100644
+--- a/qcom/opensource/dataipa/drivers/platform/msm/gsi/gsi.c
++++ b/qcom/opensource/dataipa/drivers/platform/msm/gsi/gsi.c
+@@ -15,6 +15,7 @@
+ #include <linux/msi.h>
+ #include <linux/smp.h>
+ #include "gsi.h"
++#include "../marble_ipa.h"
+ #include "gsi_emulation.h"
+ #include "gsihal.h"
+ 
+@@ -460,6 +461,8 @@ static void gsi_handle_glob_err(uint32_t err)
+ 	struct gsi_log_err *log;
+ 	struct gsi_chan_ctx *ch;
+ 	struct gsi_evt_ctx *ev;
++	typeof(ch->props.err_cb) chan_cb;
++	typeof(ev->props.err_cb) evt_cb;
+ 	struct gsi_chan_err_notify chan_notify;
+ 	struct gsi_evt_err_notify evt_notify;
+ 	struct gsi_per_notify per_notify;
+@@ -545,7 +548,12 @@ static void gsi_handle_glob_err(uint32_t err)
+ 			GSIERR("unexpected event log code %d\n", log->code);
+ 			GSI_ASSERT();
+ 		}
+-		ch->props.err_cb(&chan_notify);
++		chan_cb = READ_ONCE(ch->props.err_cb);
++		if (chan_cb)
++			chan_cb(&chan_notify);
++		else
++			pr_err_ratelimited("GSI: unowned channel %u error %#x\n",
++					   log->virt_idx, err);
+ 		break;
+ 	case GSI_ERR_TYPE_EVT:
+ 		if (WARN_ON(log->virt_idx >= gsi_ctx->max_ev)) {
+@@ -581,7 +589,12 @@ static void gsi_handle_glob_err(uint32_t err)
+ 			GSIERR("unexpected event log code %d\n", log->code);
+ 			GSI_ASSERT();
+ 		}
+-		ev->props.err_cb(&evt_notify);
++		evt_cb = READ_ONCE(ev->props.err_cb);
++		if (evt_cb)
++			evt_cb(&evt_notify);
++		else
++			pr_err_ratelimited("GSI: unowned event ring %u error %#x\n",
++					   log->virt_idx, err);
+ 		break;
+ 	}
+ }
+@@ -591,6 +604,26 @@ static void gsi_handle_gp_int1(void)
+ 	complete(&gsi_ctx->gen_ee_cmd_compl);
+ }
+ 
++#ifdef CONFIG_MARBLE_BOOT_TRACE
++#include <linux/marble_splash.h>
++
++static void marble_gsi_capture(u32 ee, u32 err)
++{
++	struct gsi_log_err *log = (struct gsi_log_err *)&err;
++	u32 status = gsihal_read_reg_n(GSI_EE_n_GSI_STATUS, ee);
++	u32 id = log->virt_idx;
++	int missing = -1;
++
++	if (log->err_type == GSI_ERR_TYPE_CHAN && id < gsi_ctx->max_ch)
++		missing = !READ_ONCE(gsi_ctx->chan[id].props.err_cb);
++	if (log->err_type == GSI_ERR_TYPE_EVT && id < gsi_ctx->max_ev)
++		missing = !READ_ONCE(gsi_ctx->evtr[id].props.err_cb);
++	marble_gsi_error(err, status, log->ee, log->err_type, id, log->code, missing);
++	pr_err_ratelimited("GSI log=%08x status[%u]=%08x ee=%u type=%u id=%u code=%u null=%d\n",
++			   err, ee, status, log->ee, log->err_type, id, log->code, missing);
++}
++#endif
++
+ static void gsi_handle_glob_ee(int ee)
+ {
+ 	uint32_t val;
+@@ -606,6 +639,9 @@ static void gsi_handle_glob_ee(int ee)
+ 
+ 	if(cntxt_glob_irq_stts.error_int) {
+ 		err = gsihal_read_reg_n(GSI_EE_n_ERROR_LOG, ee);
++#ifdef CONFIG_MARBLE_BOOT_TRACE
++		marble_gsi_capture(ee, err);
++#endif
+ 		if (gsi_ctx->per.ver >= GSI_VER_1_2)
+ 			gsihal_write_reg_n(GSI_EE_n_ERROR_LOG, ee, 0);
+ 		gsihal_write_reg_n(GSI_EE_n_ERROR_LOG_CLR, ee, clr);
+@@ -776,6 +812,66 @@ static void gsi_process_evt_re(struct gsi_evt_ctx *ctx,
+ 	ctx->stats.completed++;
+ }
+ 
++#ifdef CONFIG_MARBLE_BOOT_TRACE
++struct marble_chan_meta {
++	u64 tre;
++	int type;
++	int client;
++};
++
++static struct marble_chan_meta marble_chan[GSI_CHAN_MAX];
++static u64 marble_msi[GSI_EVT_RING_MAX];
++static u64 marble_rp[GSI_EVT_RING_MAX];
++
++void marble_gsi_bind(unsigned long ch, int client)
++{
++	if (ch < GSI_CHAN_MAX)
++		WRITE_ONCE(marble_chan[ch].client, client);
++}
++EXPORT_SYMBOL_GPL(marble_gsi_bind);
++
++/* Also used for WDI and Ethernet doorbells written outside the GSI HAL. */
++noinline void marble_gsi_direct(unsigned long handle, bool event, u32 wp)
++{
++	struct marble_gsi_db db = {
++		.wp = wp, .ch = -1, .ev = -1, .client = -1,
++		.dir = -1, .type = -1, .intr = -1,
++	};
++	struct gsi_evt_ctx *ev;
++
++	if (!gsi_ctx)
++		return;
++	db.ee = gsi_ctx->per.ee;
++	if (event) {
++		if (handle >= GSI_EVT_RING_MAX || handle >= gsi_ctx->max_ev)
++			return;
++		ev = &gsi_ctx->evtr[handle];
++		db.base = ev->ring.base;
++	} else {
++		struct gsi_chan_ctx *ch;
++
++		if (handle >= GSI_CHAN_MAX || handle >= gsi_ctx->max_ch)
++			return;
++		ch = &gsi_ctx->chan[handle];
++		db.ch = handle;
++		db.base = ch->ring.base;
++		db.dir = ch->props.dir;
++		db.client = READ_ONCE(marble_chan[handle].client);
++		db.tre = READ_ONCE(marble_chan[handle].tre);
++		db.type = READ_ONCE(marble_chan[handle].type);
++		ev = ch->evtr;
++	}
++	if (ev && ev->id < GSI_EVT_RING_MAX) {
++		db.ev = ev->id;
++		db.msi = READ_ONCE(marble_msi[ev->id]);
++		db.rp = READ_ONCE(marble_rp[ev->id]);
++		db.intr = ev->props.intr;
++	}
++	marble_gsi_doorbell(&db);
++}
++EXPORT_SYMBOL_GPL(marble_gsi_direct);
++#endif
++
+ static void gsi_ring_evt_doorbell(struct gsi_evt_ctx *ctx)
+ {
+ 	uint32_t val;
+@@ -784,6 +880,9 @@ static void gsi_ring_evt_doorbell(struct gsi_evt_ctx *ctx)
+ 	val = GSI_LSB(ctx->ring.wp_local);
+ 	gsihal_write_reg_nk(GSI_EE_n_EV_CH_k_DOORBELL_0,
+ 		gsi_ctx->per.ee, ctx->id, val);
++#ifdef CONFIG_MARBLE_BOOT_TRACE
++	marble_gsi_direct(ctx->id, true, val);
++#endif
+ }
+ 
+ void gsi_ring_evt_doorbell_polling_mode(unsigned long chan_hdl) {
+@@ -811,6 +910,9 @@ static void gsi_ring_chan_doorbell(struct gsi_chan_ctx *ctx)
+ 	val = GSI_LSB(ctx->ring.wp_local);
+ 	gsihal_write_reg_nk(GSI_EE_n_GSI_CH_k_DOORBELL_0,
+ 		gsi_ctx->per.ee, ctx->props.ch_id, val);
++#ifdef CONFIG_MARBLE_BOOT_TRACE
++	marble_gsi_direct(ctx->props.ch_id, false, val);
++#endif
+ }
+ 
+ static bool check_channel_polling(struct gsi_evt_ctx* ctx) {
+@@ -1910,6 +2012,21 @@ static void gsi_program_evt_ring_ctx(struct gsi_evt_ring_props *props,
+ 	struct gsihal_reg_ev_ch_k_cntxt_12 ev_ch_k_cntxt_12;
+ 	struct gsihal_reg_ev_ch_k_cntxt_13 ev_ch_k_cntxt_13;
+ 
++#ifdef CONFIG_MARBLE_BOOT_TRACE
++	if (evt_id < GSI_EVT_RING_MAX) {
++		WRITE_ONCE(marble_msi[evt_id], props->msi_addr);
++		WRITE_ONCE(marble_rp[evt_id], props->rp_update_addr);
++	}
++	/* External protocols and the MSI doorbell can use other apertures. */
++	marble_ipa_check(__func__, "event", evt_id, props->ring_base_addr,
++			 props->ring_len, props->intf == GSI_EVT_CHTYPE_GPI_EV, gsi_ctx->dev);
++	if (props->rp_update_vaddr || props->rp_update_addr)
++		marble_ipa_check(__func__, "event-RP", evt_id, props->rp_update_addr,
++				 sizeof(u64), props->intf == GSI_EVT_CHTYPE_GPI_EV, gsi_ctx->dev);
++	if (props->intr == GSI_INTR_MSI)
++		marble_ipa_check(__func__, "MSI", evt_id, props->msi_addr, sizeof(u32), false,
++				 gsi_ctx->dev);
++#endif
+ 	GSIDBG("intf=%u intr=%u re=%u\n", props->intf, props->intr,
+ 			props->re_size);
+ 	ev_ch_k_cntxt_0.chtype = props->intf;
+@@ -2212,6 +2329,10 @@ static int __gsi_pair_msi(struct gsi_evt_ctx *ctx,
+ 
+ 	GSIDBG("props->intvec = %d, props->msi_addr = %llu\n", props->intvec, props->msi_addr);
+ 
++#ifdef CONFIG_MARBLE_BOOT_TRACE
++	marble_ipa_check(__func__, "MSI-pair", ctx->id, props->msi_addr, sizeof(u32), false,
++			 gsi_ctx->dev);
++#endif
+ 	if (props->msi_addr == 0)
+ 		BUG();
+ 
+@@ -2591,6 +2712,13 @@ int gsi_ring_ch_ring_db(unsigned long chan_hdl, uint64_t value)
+ 	gsihal_write_reg_nk(GSI_EE_n_GSI_CH_k_DOORBELL_1,
+ 		gsi_ctx->per.ee, ctx->props.ch_id, GSI_MSB(ctx->ring.wp_local));
+ 
++#ifdef CONFIG_MARBLE_BOOT_TRACE
++	/* A caller-supplied WP has no software TRE associated with it. */
++	if (chan_hdl < GSI_CHAN_MAX) {
++		WRITE_ONCE(marble_chan[chan_hdl].tre, 0);
++		WRITE_ONCE(marble_chan[chan_hdl].type, -1);
++	}
++#endif
+ 	gsi_ring_chan_doorbell(ctx);
+ 
+ 	return GSI_STATUS_SUCCESS;
+@@ -2770,6 +2898,11 @@ static void gsi_program_chan_ctx(struct gsi_chan_props *props, unsigned int ee,
+ 	struct gsihal_reg_ch_k_cntxt_0 ch_k_cntxt_0;
+ 	struct gsihal_reg_ch_k_cntxt_1 ch_k_cntxt_1;
+ 
++#ifdef CONFIG_MARBLE_BOOT_TRACE
++	marble_ipa_check(__func__, "channel", props->ch_id, props->ring_base_addr,
++			 props->ring_len, props->prot == GSI_CHAN_PROT_GPI ||
++			 props->prot == GSI_CHAN_PROT_GCI, gsi_ctx->dev);
++#endif
+ 	switch (props->prot) {
+ 	case GSI_CHAN_PROT_MHI:
+ 	case GSI_CHAN_PROT_XHCI:
+@@ -2821,6 +2954,12 @@ static void gsi_program_chan_ctx(struct gsi_chan_props *props, unsigned int ee,
+ static void gsi_init_chan_ring(struct gsi_chan_props *props,
+ 		struct gsi_ring_ctx *ctx)
+ {
++#ifdef CONFIG_MARBLE_BOOT_TRACE
++	if (props->ch_id < GSI_CHAN_MAX) {
++		WRITE_ONCE(marble_chan[props->ch_id].tre, 0);
++		WRITE_ONCE(marble_chan[props->ch_id].type, -1);
++	}
++#endif
+ 	ctx->base_va = (uintptr_t)props->ring_base_vaddr;
+ 	ctx->base = props->ring_base_addr;
+ 	ctx->wp = ctx->base;
+@@ -2984,6 +3123,9 @@ int gsi_alloc_channel(struct gsi_chan_props *props, unsigned long dev_hdl,
+ 	mutex_init(&ctx->mlock);
+ 	init_completion(&ctx->compl);
+ 	atomic_set(&ctx->poll_mode, GSI_CHAN_MODE_CALLBACK);
++#ifdef CONFIG_MARBLE_BOOT_TRACE
++	marble_gsi_bind(props->ch_id, -1);
++#endif
+ 	ctx->props = *props;
+ 
+ 	if (gsi_ctx->per.ver != GSI_VER_2_2) {
+@@ -4203,7 +4345,7 @@ bool gsi_is_event_pending(unsigned long chan_hdl) {
+ }
+ EXPORT_SYMBOL(gsi_is_event_pending);
+ 
+-int __gsi_get_gci_cookie(struct gsi_chan_ctx *ctx, uint16_t idx)
++static int __gsi_get_gci_cookie(struct gsi_chan_ctx *ctx, uint16_t idx)
+ {
+ 	int i;
+ 	int end;
+@@ -4242,7 +4384,7 @@ int __gsi_get_gci_cookie(struct gsi_chan_ctx *ctx, uint16_t idx)
+ 	return 0xFFFF;
+ }
+ 
+-int __gsi_populate_gci_tre(struct gsi_chan_ctx *ctx,
++static int __gsi_populate_gci_tre(struct gsi_chan_ctx *ctx,
+ 	struct gsi_xfer_elem *xfer)
+ {
+ 	struct gsi_gci_tre gci_tre;
+@@ -4266,6 +4408,10 @@ int __gsi_populate_gci_tre(struct gsi_chan_ctx *ctx,
+ 	tre_gci_ptr = (struct gsi_gci_tre *)(ctx->ring.base_va +
+ 		idx * ctx->ring.elem_sz);
+ 
++#ifdef CONFIG_MARBLE_BOOT_TRACE
++	marble_ipa_check(__func__, "GCI-data", ctx->props.ch_id, xfer->addr, xfer->len, true,
++			 gsi_ctx->dev);
++#endif
+ 	gci_tre.buffer_ptr = xfer->addr;
+ 	gci_tre.buf_len = xfer->len;
+ 	gci_tre.re_type = GSI_RE_COAL;
+@@ -4280,7 +4426,7 @@ int __gsi_populate_gci_tre(struct gsi_chan_ctx *ctx,
+ 	return 0;
+ }
+ 
+-int __gsi_populate_tre(struct gsi_chan_ctx *ctx,
++static int __gsi_populate_tre(struct gsi_chan_ctx *ctx,
+ 	struct gsi_xfer_elem *xfer)
+ {
+ 	struct gsi_tre tre;
+@@ -4316,6 +4462,16 @@ int __gsi_populate_tre(struct gsi_chan_ctx *ctx,
+ 	tre_ptr = (struct gsi_tre *)(ctx->ring.base_va +
+ 		idx * ctx->ring.elem_sz);
+ 
++#ifdef CONFIG_MARBLE_BOOT_TRACE
++	if (xfer->type != GSI_XFER_ELEM_NOP) {
++		/* Immediate commands carry an opcode in the length field. */
++		bool data = xfer->type == GSI_XFER_ELEM_DATA;
++
++		marble_ipa_check(__func__, data ? "GPI-data" : "GPI-cmd", ctx->props.ch_id,
++				 xfer->addr, data ? xfer->len : 1,
++				 ctx->props.prot == GSI_CHAN_PROT_GPI, gsi_ctx->dev);
++	}
++#endif
+ 	/* write the TRE to ring */
+ 	*tre_ptr = tre;
+ 	ctx->user_data[idx].valid = true;
+@@ -4388,6 +4544,27 @@ int gsi_queue_xfer(unsigned long chan_hdl, uint16_t num_xfers,
+ 
+ 	wp_rollback = ctx->ring.wp_local;
+ 	for (i = 0; i < num_xfers; i++) {
++#ifdef CONFIG_MARBLE_BOOT_TRACE
++		if (xfer[i].type == GSI_XFER_ELEM_DATA ||
++		    xfer[i].type == GSI_XFER_ELEM_IMME_CMD) {
++			bool data = xfer[i].type == GSI_XFER_ELEM_DATA;
++
++			/* No CPU access to mapped bytes here. IPA checked each payload
++			 * before DMA ownership changed. Record an invalid outer TRE
++			 * independently, including the command opcode and position.
++			 */
++			if (!data && unlikely(xfer[i].addr < 0x20000000ULL ||
++					     xfer[i].addr >= 0x40000000ULL)) {
++				u64 empty[5] = {};
++
++				marble_imm_record(_RET_IP_, chan_hdl, i, num_xfers,
++						  xfer[i].len, xfer[i].addr, 1, empty, 0);
++			}
++			marble_ipa_check(__func__, data ? "TRE-data" : "TRE-cmd", chan_hdl,
++					 xfer[i].addr, data ? xfer[i].len : 1, true,
++					 gsi_ctx->dev);
++		}
++#endif
+ 		if (ctx->props.prot == GSI_CHAN_PROT_GCI) {
+ 			if (__gsi_populate_gci_tre(ctx, &xfer[i]))
+ 				break;
+@@ -4405,6 +4582,16 @@ int gsi_queue_xfer(unsigned long chan_hdl, uint16_t num_xfers,
+ 		return -GSI_STATUS_INVALID_PARAMS;
+ 	}
+ 
++#ifdef CONFIG_MARBLE_BOOT_TRACE
++	/* Preserve the last accepted batch across zero-count doorbells. */
++	if (chan_hdl < GSI_CHAN_MAX) {
++		const struct gsi_xfer_elem *last = &xfer[num_xfers - 1];
++
++		WRITE_ONCE(marble_chan[chan_hdl].tre,
++			   last->type == GSI_XFER_ELEM_NOP ? 0 : last->addr);
++		WRITE_ONCE(marble_chan[chan_hdl].type, last->type);
++	}
++#endif
+ 	ctx->stats.queued += num_xfers;
+ 
+ ring_doorbell:
+@@ -5419,6 +5606,20 @@ void gsi_wdi3_write_evt_ring_db(unsigned long evt_ring_hdl,
+ 		return;
+ 	}
+ 
++#ifdef CONFIG_MARBLE_BOOT_TRACE
++	if (evt_ring_hdl < GSI_EVT_RING_MAX) {
++		u64 target = ((u64)db_addr_high << 32) | db_addr_low;
++
++		marble_ipa_check(__func__, "WDI-DB", evt_ring_hdl, target,
++				 sizeof(u32), false, gsi_ctx->dev);
++		/* WDI3 v2 uses context words 10/11 for the RP, not MSI. */
++		if (gsi_ctx->per.ver >= GSI_VER_2_9 &&
++		    gsi_ctx->evtr[evt_ring_hdl].props.intf != GSI_EVT_CHTYPE_WDI3_V2_EV)
++			WRITE_ONCE(marble_msi[evt_ring_hdl], target);
++		else
++			WRITE_ONCE(marble_rp[evt_ring_hdl], target);
++	}
++#endif
+ 	if (gsi_ctx->per.ver >= GSI_VER_2_9) {
+ 		gsihal_write_reg_nk(GSI_EE_n_EV_CH_k_CNTXT_10,
+ 			gsi_ctx->per.ee, evt_ring_hdl, db_addr_low);
+diff --git a/qcom/opensource/dataipa/drivers/platform/msm/gsi/gsihal/gsihal.c b/qcom/opensource/dataipa/drivers/platform/msm/gsi/gsihal/gsihal.c
+index 6fc1e83d2ae6ad6ad875cd81e19c120756a5fa3b..e1955cad4b4eb4c16c4cbbd89467bb47a749cfed 100644
+--- a/qcom/opensource/dataipa/drivers/platform/msm/gsi/gsihal/gsihal.c
++++ b/qcom/opensource/dataipa/drivers/platform/msm/gsi/gsihal/gsihal.c
+@@ -5,6 +5,7 @@
+ */
+ 
+ #include "gsihal_i.h"
++#include "gsihal.h"
+ #include "gsihal_reg.h"
+ 
+ struct gsihal_context *gsihal_ctx;
+diff --git a/qcom/opensource/dataipa/drivers/platform/msm/gsi/gsihal/gsihal_reg.c b/qcom/opensource/dataipa/drivers/platform/msm/gsi/gsihal/gsihal_reg.c
+index 7ef8cc62943a19e7bcf13af1397f1977c92edc7b..aa4b2f206d8d35ca44f88ab092d88cc36348266d 100644
+--- a/qcom/opensource/dataipa/drivers/platform/msm/gsi/gsihal/gsihal_reg.c
++++ b/qcom/opensource/dataipa/drivers/platform/msm/gsi/gsihal/gsihal_reg.c
+@@ -180,7 +180,7 @@ static const char *gsireg_name_to_str[GSI_REG_MAX] = {
+ * gsihal_reg_name_str() - returns string that represent the register
+ * @reg_name: [in] register name
+ */
+-const char *gsihal_reg_name_str(enum gsihal_reg_name reg_name)
++const static char *gsihal_reg_name_str(enum gsihal_reg_name reg_name)
+ {
+ 	if (reg_name < 0 || reg_name >= GSI_REG_MAX) {
+ 		GSIERR("requested name of invalid reg=%d\n", reg_name);
+diff --git a/qcom/opensource/dataipa/drivers/platform/msm/ipa/Kbuild b/qcom/opensource/dataipa/drivers/platform/msm/ipa/Kbuild
+index 751bed4ee2aeaeda6d95c6b5a3930bab93aca8da..5417ffe722aa5f97aa2e2c657ad2321378ed1a58 100644
+--- a/qcom/opensource/dataipa/drivers/platform/msm/ipa/Kbuild
++++ b/qcom/opensource/dataipa/drivers/platform/msm/ipa/Kbuild
+@@ -1,9 +1,9 @@
+ # SPDX-License-Identifier: GPL-2.0-only
+ 
+ ccflags-y += \
+-	-DIPA_TRACE_INCLUDE_PATH=$(srctree)/$(src)/ipa_v3 \
+-	-DRNDIS_TRACE_INCLUDE_PATH=$(srctree)/$(src)/ipa_clients \
+-	-I$(srctree)/$(src)/../../../../../datarmnet-ext/mem
++	-DIPA_TRACE_INCLUDE_PATH=$(src)/ipa_v3 \
++	-DRNDIS_TRACE_INCLUDE_PATH=$(src)/ipa_clients \
++	-I$(src)/../../../../../datarmnet-ext/mem
+ 
+ ipam-y += \
+ 	ipa_rm.o ipa_rm_dependency_graph.o ipa_rm_peers_list.o ipa_rm_resource.o ipa_rm_inactivity_timer.o \
+diff --git a/qcom/opensource/dataipa/drivers/platform/msm/ipa/ipa_clients/ipa_mhi_client.c b/qcom/opensource/dataipa/drivers/platform/msm/ipa/ipa_clients/ipa_mhi_client.c
+index f1b29e82294dd977f137de49e790e535018c7029..d853d117744bc04708f9e8e07dbb8e9f8eef4b79 100644
+--- a/qcom/opensource/dataipa/drivers/platform/msm/ipa/ipa_clients/ipa_mhi_client.c
++++ b/qcom/opensource/dataipa/drivers/platform/msm/ipa/ipa_clients/ipa_mhi_client.c
+@@ -2087,7 +2087,7 @@ fail:
+  * This function is called by IPA MHI client driver on MHI reset to destroy all
+  * IPA MHI channels.
+  */
+-int ipa_mhi_destroy_all_channels(void)
++static int ipa_mhi_destroy_all_channels(void)
+ {
+ 	int res;
+ 
+diff --git a/qcom/opensource/dataipa/drivers/platform/msm/ipa/ipa_clients/ipa_uc_offload.c b/qcom/opensource/dataipa/drivers/platform/msm/ipa/ipa_clients/ipa_uc_offload.c
+index 09b2e6648125c70d397ec832dfaea7d77663f1fa..523860f2e033eb9545480230d45d3e3fcaaf00cb 100644
+--- a/qcom/opensource/dataipa/drivers/platform/msm/ipa/ipa_clients/ipa_uc_offload.c
++++ b/qcom/opensource/dataipa/drivers/platform/msm/ipa/ipa_clients/ipa_uc_offload.c
+@@ -404,7 +404,7 @@ static void ipa_uc_ntn_free_conn_smmu_info(struct ipa_ntn_setup_info *params)
+ 	ipa_smmu_free_sgt(&params->ring_base_sgt);
+ }
+ 
+-int ipa_uc_ntn_conn_pipes(struct ipa_ntn_conn_in_params *inp,
++static int ipa_uc_ntn_conn_pipes(struct ipa_ntn_conn_in_params *inp,
+ 			struct ipa_ntn_conn_out_params *outp,
+ 			struct ipa_uc_offload_ctx *ntn_ctx)
+ {
+diff --git a/qcom/opensource/dataipa/drivers/platform/msm/ipa/ipa_clients/ipa_usb.c b/qcom/opensource/dataipa/drivers/platform/msm/ipa/ipa_clients/ipa_usb.c
+index 6f6bcca10fb1f7922cb315c8c1ef85d5737e7f33..91e464d4131980b1e1c98eecaeb37749ab5b632f 100644
+--- a/qcom/opensource/dataipa/drivers/platform/msm/ipa/ipa_clients/ipa_usb.c
++++ b/qcom/opensource/dataipa/drivers/platform/msm/ipa/ipa_clients/ipa_usb.c
+@@ -14,6 +14,25 @@
+ #include "rndis_ipa.h"
+ #include "ecm_ipa.h"
+ #include "ipa_i.h"
++
++int ipa_usb_init_teth_prot(enum ipa_usb_teth_prot teth_prot,
++			   struct ipa_usb_teth_params *teth_params,
++			   int (*ipa_usb_notify_cb)(enum ipa_usb_notify_event,
++			   void *),
++			   void *user_data);
++int ipa_usb_xdci_connect(struct ipa_usb_xdci_chan_params *ul_chan_params,
++			 struct ipa_usb_xdci_chan_params *dl_chan_params,
++			 struct ipa_req_chan_out_params *ul_out_params,
++			 struct ipa_req_chan_out_params *dl_out_params,
++			 struct ipa_usb_xdci_connect_params *connect_params);
++int ipa_usb_xdci_disconnect(u32 ul_clnt_hdl, u32 dl_clnt_hdl,
++			    enum ipa_usb_teth_prot teth_prot);
++int ipa_usb_deinit_teth_prot(enum ipa_usb_teth_prot teth_prot);
++int ipa_usb_xdci_suspend(u32 ul_clnt_hdl, u32 dl_clnt_hdl,
++	enum ipa_usb_teth_prot teth_prot, bool with_remote_wakeup);
++int ipa_usb_xdci_resume(u32 ul_clnt_hdl, u32 dl_clnt_hdl,
++	enum ipa_usb_teth_prot teth_prot);
++
+ #include "ipa_rm_i.h"
+ 
+ #define IPA_USB_DEV_READY_TIMEOUT_MSEC 10000
+diff --git a/qcom/opensource/dataipa/drivers/platform/msm/ipa/ipa_rm_i.h b/qcom/opensource/dataipa/drivers/platform/msm/ipa/ipa_rm_i.h
+index 2c23893cc06aac79509839476989f7750dd4bac3..a90a429cc9944a734f56e9f925c1f1a81724d948 100644
+--- a/qcom/opensource/dataipa/drivers/platform/msm/ipa/ipa_rm_i.h
++++ b/qcom/opensource/dataipa/drivers/platform/msm/ipa/ipa_rm_i.h
+@@ -147,4 +147,7 @@ int ipa_rm_delete_dependency_from_ioctl(enum ipa_rm_resource_name resource_name,
+ 
+ void ipa_rm_exit(void);
+ 
++int ipa_rm_add_dependency_sync_from_ioctl(enum ipa_rm_resource_name resource_name,
++		enum ipa_rm_resource_name depends_on_name);
++
+ #endif /* _IPA_RM_I_H_ */
+diff --git a/qcom/opensource/dataipa/drivers/platform/msm/ipa/ipa_v3/dump/ipa5.5/ipa_reg_dump.c b/qcom/opensource/dataipa/drivers/platform/msm/ipa/ipa_v3/dump/ipa5.5/ipa_reg_dump.c
+index 6dff39c5778e5c24782dd8048e73629d6f21fed3..e543413e03baac01ccf4acff47325ce8981aa4a1 100644
+--- a/qcom/opensource/dataipa/drivers/platform/msm/ipa/ipa_v3/dump/ipa5.5/ipa_reg_dump.c
++++ b/qcom/opensource/dataipa/drivers/platform/msm/ipa/ipa_v3/dump/ipa5.5/ipa_reg_dump.c
+@@ -1412,6 +1412,9 @@ static void ipa_reg_save_rsrc_cnts(void)
+  *
+  * @return
+  */
++
++void ipa_reg_save_rsrc_cnts_test_bus(void);
++
+ void ipa_reg_save_rsrc_cnts_test_bus(void)
+ {
+ 	int32_t rsrc_type = 0;
+diff --git a/qcom/opensource/dataipa/drivers/platform/msm/ipa/ipa_v3/ipa.c b/qcom/opensource/dataipa/drivers/platform/msm/ipa/ipa_v3/ipa.c
+index 01dd0fab04d384e9a490351c7ba5cba397cd92d1..46903fc9fd2d9e552aa139b38b2b596ae043908d 100644
+--- a/qcom/opensource/dataipa/drivers/platform/msm/ipa/ipa_v3/ipa.c
++++ b/qcom/opensource/dataipa/drivers/platform/msm/ipa/ipa_v3/ipa.c
+@@ -62,6 +62,7 @@
+ #define IPA_UC_SUBSYSTEM_NAME "ipa_uc"
+ 
+ #include "ipa_i.h"
++#include "../../marble_ipa.h"
+ #include "ipa_rm_i.h"
+ #if defined(CONFIG_IPA_TSP)
+ #include "ipa_tsp.h"
+@@ -975,7 +976,7 @@ struct iommu_domain *ipa3_get_eth1_smmu_domain(void)
+ }
+ 
+ 
+-struct iommu_domain *ipa3_get_11ad_smmu_domain(void)
++static struct iommu_domain *ipa3_get_11ad_smmu_domain(void)
+ {
+ 	return ipa3_get_smmu_domain_by_type(IPA_SMMU_CB_11AD);
+ }
+@@ -4473,7 +4474,7 @@ send:
+  * -ENOMEM: failed to allocate memory
+  * -EPERM: failed to add the tables
+  */
+-int ipa3_setup_dflt_rt_tables(void)
++static int ipa3_setup_dflt_rt_tables(void)
+ {
+ 	struct ipa_ioc_add_rt_rule *rt_rule;
+ 	struct ipa_rt_rule_add *rt_rule_entry;
+@@ -4607,8 +4608,7 @@ static int ipa3_init_smem_region(int memory_region_size,
+ 	memset(&mem, 0, sizeof(mem));
+ 
+ 	mem.size = memory_region_size;
+-	mem.base = dma_alloc_coherent(ipa3_ctx->pdev, mem.size,
+-		&mem.phys_base, GFP_KERNEL);
++	mem.base = ipa_trace_coherent(ipa3_ctx->pdev, mem.size, &mem.phys_base, GFP_KERNEL);
+ 	if (!mem.base) {
+ 		IPAERR("failed to alloc DMA buff of size %d\n", mem.size);
+ 		return -ENOMEM;
+@@ -5822,8 +5822,7 @@ int _ipa_init_hdr_v3_0(void)
+ 	int i;
+ 
+ 	mem.size = IPA_MEM_PART(modem_hdr_size) + IPA_MEM_PART(apps_hdr_size);
+-	mem.base = dma_alloc_coherent(ipa3_ctx->pdev, mem.size, &mem.phys_base,
+-		GFP_KERNEL);
++	mem.base = ipa_trace_coherent(ipa3_ctx->pdev, mem.size, &mem.phys_base, GFP_KERNEL);
+ 	if (!mem.base) {
+ 		IPAERR("fail to alloc DMA buff of size %d\n", mem.size);
+ 		return -ENOMEM;
+@@ -5889,8 +5888,7 @@ int _ipa_init_hdr_v3_0(void)
+ 
+ 	mem.size = IPA_MEM_PART(modem_hdr_proc_ctx_size) +
+ 		IPA_MEM_PART(apps_hdr_proc_ctx_size);
+-	mem.base = dma_alloc_coherent(ipa3_ctx->pdev, mem.size, &mem.phys_base,
+-		GFP_KERNEL);
++	mem.base = ipa_trace_coherent(ipa3_ctx->pdev, mem.size, &mem.phys_base, GFP_KERNEL);
+ 	if (!mem.base) {
+ 		IPAERR("fail to alloc DMA buff of size %d\n", mem.size);
+ 		return -ENOMEM;
+@@ -6514,7 +6512,7 @@ static long compat_ipa3_nat_ipv6ct_alloc_table(unsigned long arg,
+ 	return retval;
+ }
+ 
+-long compat_ipa3_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
++static long compat_ipa3_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
+ {
+ 	long retval = 0;
+ 	struct ipa3_ioc_nat_alloc_mem32 nat_mem32;
+@@ -7060,7 +7058,7 @@ static void ipa3_handle_gsi_differ_irq(void)
+  * ipa3_active_clks_status() - update the current msm bus clock vote
+  * status
+  */
+-int ipa3_active_clks_status(void)
++static int ipa3_active_clks_status(void)
+ {
+ 	return atomic_read(&ipa3_ctx->ipa_clk_vote);
+ }
+@@ -7916,6 +7914,9 @@ static void ipa_gsi_map_unmap_gsi_msi_addr(bool map)
+ 		res = ipa3_iommu_map(cb->iommu_domain,
+ 			rounddown_addr, rounddown_addr, PAGE_SIZE, prot);
+ 		if (res) {
++#ifdef CONFIG_MARBLE_BOOT_TRACE
++			marble_ipa_fault(__func__, "AP-MSI", -1, rounddown_addr, PAGE_SIZE, res);
++#endif
+ 			IPAERR("iommu mapping failed for gsi_msi_addr\n");
+ 			ipa_assert();
+ 		}
+@@ -8890,8 +8891,7 @@ static int ipa3_alloc_pkt_init(void)
+ 
+ 	mem->size = cmd_pyld->len * ipa3_ctx->ipa_num_pipes;
+ 	ipahal_destroy_imm_cmd(cmd_pyld);
+-	mem->base = dma_alloc_coherent(ipa3_ctx->pdev, mem->size,
+-		&mem->phys_base, GFP_KERNEL);
++	mem->base = ipa_trace_coherent(ipa3_ctx->pdev, mem->size, &mem->phys_base, GFP_KERNEL);
+ 	if (!mem->base) {
+ 		IPAERR("failed to alloc DMA buff of size %d\n", mem->size);
+ 		return -ENOMEM;
+@@ -8951,8 +8951,7 @@ static int ipa_alloc_pkt_init_ex(void)
+ 
+ 	/* one cmd for each pipe for ULSO + one common for ICMP */
+ 	mem->size = cmd_pyld->len * (ipa3_ctx->ipa_num_pipes + 1);
+-	mem->base = dma_alloc_coherent(ipa3_ctx->pdev, mem->size,
+-		&mem->phys_base, GFP_KERNEL);
++	mem->base = ipa_trace_coherent(ipa3_ctx->pdev, mem->size, &mem->phys_base, GFP_KERNEL);
+ 	if (!mem->base) {
+ 		IPAERR("failed to alloc DMA buff of size %d\n", mem->size);
+ 		result = -ENOMEM;
+@@ -9120,31 +9119,38 @@ static int ipa3_lan_poll(struct napi_struct *napi, int budget)
+ 	return rcvd_pkts;
+ }
+ 
+-static inline void ipa3_enable_napi_netdev(void)
++static int ipa3_enable_napi_netdev(void)
+ {
+ 	if (ipa3_ctx->lan_rx_napi_enable || ipa3_ctx->tx_napi_enable) {
+-		init_dummy_netdev(&ipa3_ctx->generic_ndev);
++		ipa3_ctx->generic_ndev = alloc_netdev_dummy(0);
++		if (!ipa3_ctx->generic_ndev)
++			return -ENOMEM;
+ 		if(ipa3_ctx->lan_rx_napi_enable) {
+ #if (LINUX_VERSION_CODE > KERNEL_VERSION(6, 0, 14))
+ 			netif_napi_add(
+-				&ipa3_ctx->generic_ndev,
++				ipa3_ctx->generic_ndev,
+ 				&ipa3_ctx->napi_lan_rx,
+ 				ipa3_lan_poll);
+ #else
+ 			netif_napi_add(
+-				&ipa3_ctx->generic_ndev,
++				ipa3_ctx->generic_ndev,
+ 				&ipa3_ctx->napi_lan_rx,
+ 				ipa3_lan_poll,
+ 				NAPI_WEIGHT);
+ #endif
+ 		}
+ 	}
++	return 0;
+ }
+ 
+ static inline void ipa3_disable_napi_netdev(void)
+ {
++	if (!ipa3_ctx->generic_ndev)
++		return;
+ 	if (ipa3_ctx->lan_rx_napi_enable)
+ 		netif_napi_del(&ipa3_ctx->napi_lan_rx);
++	free_netdev(ipa3_ctx->generic_ndev);
++	ipa3_ctx->generic_ndev = NULL;
+ }
+ 
+ static u32 get_tx_wrapper_cache_size(u32 cache_size)
+@@ -9882,7 +9888,9 @@ static int ipa3_pre_init(const struct ipa3_plat_drv_res *resource_p,
+ 		ipa3_proxy_clk_unvote();
+ 
+ 	/* Create the dummy netdev for LAN RX NAPI*/
+-	ipa3_enable_napi_netdev();
++	result = ipa3_enable_napi_netdev();
++	if (result)
++		goto fail_wwan_init;
+ 
+ 	result = ipa3_wwan_init();
+ 	if (result) {
+@@ -11295,6 +11303,30 @@ static void ipa3_ap_iommu_unmap(struct ipa_smmu_cb_ctx *cb, const u32 *add_map,
+ 		}
+ 	}
+ }
++
++#ifdef CONFIG_MARBLE_BOOT_TRACE
++static void marble_ap_probe(struct device *dev, struct ipa_smmu_cb_ctx *cb,
++			    int cfg, int bypass, int fast)
++{
++	struct iommu_domain *d = cb->iommu_domain;
++	struct marble_ipa_ap ap = { .cfg = cfg, .dma = -1, .bypass = bypass, .fast = fast };
++
++	if (!IS_ERR_OR_NULL(d)) {
++		ap.ptr = iommu_get_domain_for_dev(dev) == d ? 1 : -1;
++		ap.type = d->type;
++		ap.start = cb->va_start;
++		ap.end = cb->va_end;
++		ap.first = d->geometry.aperture_start;
++		ap.last = d->geometry.aperture_end;
++		ap.force = d->geometry.force_aperture;
++#ifdef CONFIG_IOMMU_DMA
++		ap.dma = dev->dma_iommu;
++#endif
++	}
++	marble_ipa_ap_domain(&ap);
++}
++#endif
++
+ static int ipa_smmu_ap_cb_probe(struct device *dev)
+ {
+ 	struct ipa_smmu_cb_ctx *cb = ipa3_get_smmu_ctx(IPA_SMMU_CB_AP);
+@@ -11343,6 +11375,9 @@ static int ipa_smmu_ap_cb_probe(struct device *dev)
+ 
+ 	cb->iommu_domain = iommu_get_domain_for_dev(dev);
+ 	if (IS_ERR_OR_NULL(cb->iommu_domain)) {
++#ifdef CONFIG_MARBLE_BOOT_TRACE
++		marble_ap_probe(dev, cb, -EINVAL, -1, -1);
++#endif
+ 		IPAERR("could not get iommu domain\n");
+ 		return -EINVAL;
+ 	}
+@@ -11409,6 +11444,14 @@ static int ipa_smmu_ap_cb_probe(struct device *dev)
+ 		   dev, bypass, fast);
+ 
+ 	ipa3_ctx->s1_bypass_arr[IPA_SMMU_CB_AP] = (bypass != 0);
++#ifdef CONFIG_MARBLE_BOOT_TRACE
++	marble_ap_probe(dev, cb, mapping_config, bypass, fast);
++#ifdef CONFIG_IOMMU_DMA
++	dev_info(dev, "IPA AP domain=%x dma_iommu=%d bypass=%d fast=%d pool=%llx..%llx\n",
++		 cb->iommu_domain->type, dev->dma_iommu, bypass, fast,
++		 (u64)cb->va_start, (u64)cb->va_end);
++#endif
++#endif
+ 
+ 	add_map = of_get_property(dev->of_node,
+ 		"qcom,additional-mapping", &add_map_size);
+@@ -11433,9 +11476,16 @@ static int ipa_smmu_ap_cb_probe(struct device *dev)
+ 				iova_p, pa_p, size_p);
+ 			IPADBG_LOW("mapping 0x%lx to 0x%pa size %d\n",
+ 				iova_p, &pa_p, size_p);
+-			ipa3_iommu_map(cb->iommu_domain,
+-				iova_p, pa_p, size_p,
+-				IOMMU_READ | IOMMU_WRITE | IOMMU_MMIO);
++			ret = ipa3_iommu_map(cb->iommu_domain, iova_p, pa_p, size_p,
++					     IOMMU_READ | IOMMU_WRITE | IOMMU_MMIO);
++			if (ret) {
++#ifdef CONFIG_MARBLE_BOOT_TRACE
++				marble_ipa_fault(__func__, "AP-MMIO", i / 3, iova_p, size_p, ret);
++#endif
++				/* Only undo tuples installed by this probe. */
++				add_map_size = i * sizeof(*add_map);
++				goto err_unmap;
++			}
+ 		}
+ 	}
+ 
+@@ -11477,15 +11527,27 @@ static int ipa_smmu_ap_cb_probe(struct device *dev)
+ 				smem_size, ipa_smem_size);
+ 
+ 		iova = qcom_smem_virt_to_phys(smem_addr);
++		if (!iova) {
++#ifdef CONFIG_MARBLE_BOOT_TRACE
++			marble_ipa_fault(__func__, "AP-SMEM", -1, 0, ipa_smem_size, -EFAULT);
++#endif
++			ret = -EFAULT;
++			goto err_unmap;
++		}
+ 		pa = iova;
+ 
+ 		IPA_SMMU_ROUND_TO_PAGE(iova, pa, ipa_smem_size,
+ 				iova_p, pa_p, size_p);
+ 		IPADBG("mapping 0x%lx to 0x%pa size %d\n",
+ 				iova_p, &pa_p, size_p);
+-		ipa3_iommu_map(cb->iommu_domain,
+-				iova_p, pa_p, size_p,
+-				IOMMU_READ | IOMMU_WRITE);
++		ret = ipa3_iommu_map(cb->iommu_domain, iova_p, pa_p, size_p,
++				     IOMMU_READ | IOMMU_WRITE);
++		if (ret) {
++#ifdef CONFIG_MARBLE_BOOT_TRACE
++			marble_ipa_fault(__func__, "AP-SMEM", -1, iova_p, size_p, ret);
++#endif
++			goto err_unmap;
++		}
+ 
+ 		ipa3_ctx->per_stats_smem_pa = iova;
+ 		ipa3_ctx->per_stats_smem_va = smem_addr;
+@@ -11508,6 +11570,12 @@ static int ipa_smmu_ap_cb_probe(struct device *dev)
+ 	cb->next_addr = cb->va_end;
+ 
+ 	return 0;
++
++err_unmap:
++	cb->valid = false;
++	if (add_map && add_map_size)
++		ipa3_ap_iommu_unmap(cb, add_map, add_map_size);
++	return ret;
+ }
+ 
+ static int ipa_smmu_11ad_cb_probe(struct device *dev)
+@@ -12153,8 +12221,13 @@ static void ipa_gsi_notify_cb(struct gsi_per_notify *notify)
+ 	}
+ }
+ 
++#ifdef CONFIG_MARBLE_BOOT_TRACE
++int marble_ipa_iommu_map(const char *caller, struct iommu_domain *domain,
++			 unsigned long iova, phys_addr_t paddr, size_t size, int prot)
++#else
+ int ipa3_iommu_map(struct iommu_domain *domain,
+ 	unsigned long iova, phys_addr_t paddr, size_t size, int prot)
++#endif
+ {
+ 	struct ipa_smmu_cb_ctx *cb = NULL;
+ 
+@@ -12163,6 +12236,11 @@ int ipa3_iommu_map(struct iommu_domain *domain,
+ 
+ 	/* make sure no overlapping */
+ 	if (domain == ipa3_get_smmu_domain()) {
++#ifdef CONFIG_MARBLE_BOOT_TRACE
++		if (domain && !iova)
++			marble_ipa_dma(caller, "AP-fixed", -1, iova, size, -EFAULT,
++				       dev_name(smmu_cb[IPA_SMMU_CB_AP].dev));
++#endif
+ 		cb = ipa3_get_smmu_ctx(IPA_SMMU_CB_AP);
+ 		if (iova >= cb->va_start && iova < cb->va_end) {
+ 			IPAERR("iommu AP overlap addr 0x%lx\n", iova);
+@@ -12209,7 +12287,19 @@ int ipa3_iommu_map(struct iommu_domain *domain,
+ 	if (cb->is_cache_coherent)
+ 		prot |= IOMMU_CACHE;
+ 
+-    return iommu_map(domain, iova, paddr, size, prot, GFP_ATOMIC);
++#ifdef CONFIG_MARBLE_BOOT_TRACE
++	if (domain && cb == &smmu_cb[IPA_SMMU_CB_AP]) {
++		int rc = iommu_map(domain, iova, paddr, size, prot, GFP_ATOMIC);
++
++		/* AP static mappings intentionally exclude the dynamic pool. */
++		if (rc || iova < 0x20000000ULL || iova >= 0x40000000ULL ||
++		    size > 0x40000000ULL - iova)
++			marble_ipa_dma(caller, rc ? "AP-map-err" : "AP-fixed",
++				       -1, iova, size, rc, dev_name(cb->dev));
++		return rc;
++	}
++#endif
++	return iommu_map(domain, iova, paddr, size, prot, GFP_ATOMIC);
+ }
+ 
+ /**
+@@ -12578,13 +12668,21 @@ static void __exit ipa_module_exit(void)
+ 	}
+ 	unregister_pm_notifier(&ipa_pm_notifier);
+ 	ipa_ssr_driver_dump_deinit();
++	ipa3_disable_napi_netdev();
+ 	kfree(ipa3_ctx);
+ 	ipa3_ctx = NULL;
+ }
+ module_exit(ipa_module_exit);
+ 
++/* The MDT branch imports its firmware helpers as hard dependencies. */
++#if !IS_ENABLED(CONFIG_QCOM_MDT_LOADER)
+ MODULE_SOFTDEP("pre: subsys-pil-tz");
++#endif
++#if IS_ENABLED(CONFIG_ARM_SMMU)
++MODULE_SOFTDEP("pre: arm_smmu");
++#else
+ MODULE_SOFTDEP("pre: qcom-arm-smmu-mod");
++#endif
+ MODULE_LICENSE("GPL v2");
+ MODULE_DESCRIPTION("IPA HW device driver");
+ 
+diff --git a/qcom/opensource/dataipa/drivers/platform/msm/ipa/ipa_v3/ipa_client.c b/qcom/opensource/dataipa/drivers/platform/msm/ipa/ipa_v3/ipa_client.c
+index b068ed70d8dddc7c076099567129ef74ae18b262..7dbde037b957eeab95f0c0de81662d7ef45e9322 100644
+--- a/qcom/opensource/dataipa/drivers/platform/msm/ipa/ipa_v3/ipa_client.c
++++ b/qcom/opensource/dataipa/drivers/platform/msm/ipa/ipa_v3/ipa_client.c
+@@ -8,6 +8,7 @@
+ #include <linux/delay.h>
+ #include <linux/device.h>
+ #include "ipa_i.h"
++#include "../../marble_ipa.h"
+ #include "ipahal.h"
+ #include <linux/msm_gsi.h>
+ #include "gsi.h"
+@@ -710,6 +711,10 @@ int ipa3_request_gsi_channel(struct ipa_request_gsi_channel_params *params,
+ 		gsi_ep_cfg_ptr->prefetch_threshold;
+ 	gsi_res = gsi_alloc_channel(&params->chan_params, gsi_dev_hdl,
+ 		&ep->gsi_chan_hdl);
++#ifdef CONFIG_MARBLE_BOOT_TRACE
++	if (!gsi_res)
++		marble_gsi_bind(ep->gsi_chan_hdl, ep->client);
++#endif
+ 	if (gsi_res != GSI_STATUS_SUCCESS) {
+ 		IPAERR("Error allocating channel: %d, chan_id: %d\n", gsi_res,
+ 			params->chan_params.ch_id);
+diff --git a/qcom/opensource/dataipa/drivers/platform/msm/ipa/ipa_v3/ipa_dp.c b/qcom/opensource/dataipa/drivers/platform/msm/ipa/ipa_v3/ipa_dp.c
+index 4217d25fafb78c7f61f20b9e5d55df35db6ed7ac..17ca81adc5e48936726d7ec490b623be7f86731b 100644
+--- a/qcom/opensource/dataipa/drivers/platform/msm/ipa/ipa_v3/ipa_dp.c
++++ b/qcom/opensource/dataipa/drivers/platform/msm/ipa/ipa_v3/ipa_dp.c
+@@ -23,6 +23,8 @@
+ #include <linux/mutex.h>
+ #include "gsi.h"
+ #include "ipa_i.h"
++#include "../../marble_ipa.h"
++#include "marble_imm.h"
+ #include "ipa_trace.h"
+ #include "ipahal.h"
+ #include "ipahal_fltrt.h"
+@@ -712,6 +714,11 @@ int ipa3_send(struct ipa3_sys_context *sys,
+ 			}
+ 		}
+ 
++#ifdef CONFIG_MARBLE_BOOT_TRACE
++		if (desc[i].type == IPA_IMM_CMD_DESC)
++			marble_imm_decode(&desc[i], sys->ep->gsi_chan_hdl,
++					  i, num_desc, _RET_IP_);
++#endif
+ 		tx_pkt->type = desc[i].type;
+ 
+ 		if (desc[i].type != IPA_DATA_DESC_SKB_PAGED) {
+@@ -745,7 +752,8 @@ int ipa3_send(struct ipa3_sys_context *sys,
+ 				tx_pkt->no_unmap_dma = true;
+ 			}
+ 		}
+-		if (dma_mapping_error(ipa3_ctx->pdev, tx_pkt->mem.phys_base)) {
++		if (ipa_map_error(tx_pkt->mem.phys_base, "tx-map",
++				  sys->ep->gsi_chan_hdl, tx_pkt->mem.size)) {
+ 			IPAERR("failed to do dma map.\n");
+ 			result = -EFAULT;
+ 			goto failure_dma_map;
+@@ -1119,7 +1127,7 @@ static int ipa3_handle_rx_core(struct ipa3_sys_context *sys, bool process_all,
+  * In RSC/RSB enabled cases using common event ring, so both the pipe
+  * polling state should be in sync.
+  */
+-void __ipa3_update_curr_poll_state(enum ipa_client_type client, int state)
++static void __ipa3_update_curr_poll_state(enum ipa_client_type client, int state)
+ {
+ 	int ep_idx = IPA_EP_NOT_ALLOCATED;
+ 
+@@ -1262,7 +1270,7 @@ static void ipa3_switch_to_intr_rx_work_func(struct work_struct *work)
+ 		ipa3_handle_rx(sys);
+ }
+ 
+-enum hrtimer_restart ipa3_ring_doorbell_timer_fn(struct hrtimer *param)
++static enum hrtimer_restart ipa3_ring_doorbell_timer_fn(struct hrtimer *param)
+ {
+ 	struct ipa3_sys_context *sys = container_of(param,
+ 		struct ipa3_sys_context, db_timer);
+@@ -1557,9 +1565,8 @@ int ipa_setup_sys_pipe(struct ipa_sys_connect_params *sys_in, u32 *clnt_hdl)
+ 		INIT_LIST_HEAD(&ep->sys->avail_tx_wrapper_list);
+ 		ep->sys->avail_tx_wrapper = 0;
+ 		spin_lock_init(&ep->sys->spinlock);
+-		hrtimer_init(&ep->sys->db_timer, CLOCK_MONOTONIC,
+-			HRTIMER_MODE_REL);
+-		ep->sys->db_timer.function = ipa3_ring_doorbell_timer_fn;
++		hrtimer_setup(&ep->sys->db_timer, ipa3_ring_doorbell_timer_fn,
++			      CLOCK_MONOTONIC, HRTIMER_MODE_REL);
+ 
+ 		/* create IPA PM resources for handling polling mode */
+ 		if (sys_in->client == IPA_CLIENT_APPS_WAN_CONS &&
+@@ -1631,11 +1638,11 @@ int ipa_setup_sys_pipe(struct ipa_sys_connect_params *sys_in, u32 *clnt_hdl)
+ 		ipa3_ctx->tx_napi_enable) {
+ 		if (sys_in->client == IPA_CLIENT_APPS_LAN_PROD) {
+ #if (LINUX_VERSION_CODE > KERNEL_VERSION(6, 0, 14))
+-			netif_napi_add_tx_weight(&ipa3_ctx->generic_ndev,
++			netif_napi_add_tx_weight(ipa3_ctx->generic_ndev,
+ 			&ep->sys->napi_tx, tx_completion_func,
+ 			NAPI_TX_WEIGHT);
+ #else
+-			netif_tx_napi_add(&ipa3_ctx->generic_ndev,
++			netif_tx_napi_add(ipa3_ctx->generic_ndev,
+ 			&ep->sys->napi_tx, tx_completion_func,
+ 			NAPI_TX_WEIGHT);
+ 
+@@ -2349,6 +2356,9 @@ static void ipa3_tx_comp_usr_notify_release(void *user1, int user2)
+ 		dev_kfree_skb_any(skb);
+ }
+ 
++
++void ipa3_tx_cmd_comp(void *user1, int user2);
++
+ void ipa3_tx_cmd_comp(void *user1, int user2)
+ {
+ 	ipahal_destroy_imm_cmd(user1);
+@@ -2706,7 +2716,8 @@ begin:
+ 		rx_pkt->data.dma_addr = dma_map_single(ipa3_ctx->pdev, ptr,
+ 						     sys->rx_buff_sz,
+ 						     DMA_FROM_DEVICE);
+-		if (dma_mapping_error(ipa3_ctx->pdev, rx_pkt->data.dma_addr)) {
++		if (ipa_map_error(rx_pkt->data.dma_addr, "rx-wq",
++				  sys->ep->gsi_chan_hdl, sys->rx_buff_sz)) {
+ 			pr_err_ratelimited("%s dma map fail %pK for %pK sys=%pK\n",
+ 			       __func__, (void *)rx_pkt->data.dma_addr,
+ 			       ptr, sys);
+@@ -2827,8 +2838,8 @@ static struct ipa3_rx_pkt_wrapper *ipa3_alloc_rx_pkt_page(
+ 	rx_pkt->page_data.dma_addr = dma_map_page(ipa3_ctx->pdev,
+ 			rx_pkt->page_data.page, 0,
+ 			rx_pkt->len, DMA_FROM_DEVICE);
+-	if (dma_mapping_error(ipa3_ctx->pdev,
+-		rx_pkt->page_data.dma_addr)) {
++	if (ipa_map_error(rx_pkt->page_data.dma_addr, "rx-page",
++			  sys->ep->gsi_chan_hdl, rx_pkt->len)) {
+ 		pr_err_ratelimited("%s dma map fail %pK for %pK\n",
+ 			__func__, (void *)rx_pkt->page_data.dma_addr,
+ 			rx_pkt->page_data.page);
+@@ -3112,6 +3123,11 @@ EXPORT_SYMBOL(ipa_unregister_notifier);
+ 			rx_pkt->len, DMA_FROM_DEVICE);
+ 		gsi_xfer_elem_array[idx].addr = rx_pkt->page_data.dma_addr;
+ 		gsi_xfer_elem_array[idx].len = rx_pkt->len;
++#ifdef CONFIG_MARBLE_BOOT_TRACE
++		marble_ipa_check(__func__, "RX-TRE", sys->ep->gsi_chan_hdl,
++				 gsi_xfer_elem_array[idx].addr,
++				 gsi_xfer_elem_array[idx].len, true, ipa3_ctx->pdev);
++#endif
+ 		gsi_xfer_elem_array[idx].flags = GSI_XFER_FLAG_EOT;
+ 		gsi_xfer_elem_array[idx].flags |= GSI_XFER_FLAG_EOB;
+ 		gsi_xfer_elem_array[idx].flags |= GSI_XFER_FLAG_BEI;
+@@ -3271,6 +3287,11 @@ static void ipa3_replenish_wlan_rx_cache(struct ipa3_sys_context *sys)
+ 				sizeof(gsi_xfer_elem_one));
+ 			gsi_xfer_elem_one.addr = rx_pkt->data.dma_addr;
+ 			gsi_xfer_elem_one.len = IPA_WLAN_RX_BUFF_SZ;
++#ifdef CONFIG_MARBLE_BOOT_TRACE
++			marble_ipa_check(__func__, "RX-TRE", sys->ep->gsi_chan_hdl,
++					 gsi_xfer_elem_one.addr,
++					 gsi_xfer_elem_one.len, true, ipa3_ctx->pdev);
++#endif
+ 			gsi_xfer_elem_one.flags |= GSI_XFER_FLAG_EOT;
+ 			gsi_xfer_elem_one.flags |= GSI_XFER_FLAG_EOB;
+ 			gsi_xfer_elem_one.type = GSI_XFER_ELEM_DATA;
+@@ -3368,7 +3389,8 @@ static void ipa3_alloc_wlan_rx_common_cache(u32 size)
+ 		ptr = skb_put(rx_pkt->data.skb, IPA_WLAN_RX_BUFF_SZ);
+ 		rx_pkt->data.dma_addr = dma_map_single(ipa3_ctx->pdev, ptr,
+ 				IPA_WLAN_RX_BUFF_SZ, DMA_FROM_DEVICE);
+-		if (dma_mapping_error(ipa3_ctx->pdev, rx_pkt->data.dma_addr)) {
++		if (ipa_map_error(rx_pkt->data.dma_addr, "rx-wlan",
++				  -1, IPA_WLAN_RX_BUFF_SZ)) {
+ 			IPAERR("dma_map_single failure %pK for %pK\n",
+ 			       (void *)rx_pkt->data.dma_addr, ptr);
+ 			goto fail_dma_mapping;
+@@ -3443,7 +3465,8 @@ static void ipa3_first_replenish_rx_cache(struct ipa3_sys_context *sys)
+ 		rx_pkt->data.dma_addr = dma_map_single(ipa3_ctx->pdev, ptr,
+ 						     sys->rx_buff_sz,
+ 						     DMA_FROM_DEVICE);
+-		if (dma_mapping_error(ipa3_ctx->pdev, rx_pkt->data.dma_addr)) {
++		if (ipa_map_error(rx_pkt->data.dma_addr, "rx-first",
++				  sys->ep->gsi_chan_hdl, sys->rx_buff_sz)) {
+ 			IPAERR("dma_map_single failure %pK for %pK\n",
+ 			       (void *)rx_pkt->data.dma_addr, ptr);
+ 			goto fail_dma_mapping;
+@@ -3451,6 +3474,11 @@ static void ipa3_first_replenish_rx_cache(struct ipa3_sys_context *sys)
+ 
+ 		gsi_xfer_elem_array[idx].addr = rx_pkt->data.dma_addr;
+ 		gsi_xfer_elem_array[idx].len = sys->rx_buff_sz;
++#ifdef CONFIG_MARBLE_BOOT_TRACE
++		marble_ipa_check(__func__, "RX-TRE", sys->ep->gsi_chan_hdl,
++				 gsi_xfer_elem_array[idx].addr,
++				 gsi_xfer_elem_array[idx].len, true, ipa3_ctx->pdev);
++#endif
+ 		gsi_xfer_elem_array[idx].flags = GSI_XFER_FLAG_EOT;
+ 		gsi_xfer_elem_array[idx].flags |= GSI_XFER_FLAG_EOB;
+ 		gsi_xfer_elem_array[idx].flags |= GSI_XFER_FLAG_BEI;
+@@ -3548,7 +3576,8 @@ static void ipa3_replenish_rx_cache(struct ipa3_sys_context *sys)
+ 		rx_pkt->data.dma_addr = dma_map_single(ipa3_ctx->pdev, ptr,
+ 						     sys->rx_buff_sz,
+ 						     DMA_FROM_DEVICE);
+-		if (dma_mapping_error(ipa3_ctx->pdev, rx_pkt->data.dma_addr)) {
++		if (ipa_map_error(rx_pkt->data.dma_addr, "rx-map",
++				  sys->ep->gsi_chan_hdl, sys->rx_buff_sz)) {
+ 			IPAERR("dma_map_single failure %pK for %pK\n",
+ 			       (void *)rx_pkt->data.dma_addr, ptr);
+ 			goto fail_dma_mapping;
+@@ -3556,6 +3585,11 @@ static void ipa3_replenish_rx_cache(struct ipa3_sys_context *sys)
+ 
+ 		gsi_xfer_elem_array[idx].addr = rx_pkt->data.dma_addr;
+ 		gsi_xfer_elem_array[idx].len = sys->rx_buff_sz;
++#ifdef CONFIG_MARBLE_BOOT_TRACE
++		marble_ipa_check(__func__, "RX-TRE", sys->ep->gsi_chan_hdl,
++				 gsi_xfer_elem_array[idx].addr,
++				 gsi_xfer_elem_array[idx].len, true, ipa3_ctx->pdev);
++#endif
+ 		gsi_xfer_elem_array[idx].flags = GSI_XFER_FLAG_EOT;
+ 		gsi_xfer_elem_array[idx].flags |= GSI_XFER_FLAG_EOB;
+ 		gsi_xfer_elem_array[idx].flags |= GSI_XFER_FLAG_BEI;
+@@ -3656,7 +3690,8 @@ static void ipa3_replenish_rx_cache_recycle(struct ipa3_sys_context *sys)
+ 		rx_pkt->data.dma_addr = dma_map_single(
+ 			ipa3_ctx->pdev, ptr, sys->rx_buff_sz, DMA_FROM_DEVICE);
+ 
+-		if (dma_mapping_error( ipa3_ctx->pdev, rx_pkt->data.dma_addr)) {
++		if (ipa_map_error(rx_pkt->data.dma_addr, "rx-recycle",
++				  sys->ep->gsi_chan_hdl, sys->rx_buff_sz)) {
+ 			IPAERR("dma_map_single failure %pK for %pK\n",
+ 				   (void *)rx_pkt->data.dma_addr, ptr);
+ 			goto fail_dma_mapping;
+@@ -3664,6 +3699,11 @@ static void ipa3_replenish_rx_cache_recycle(struct ipa3_sys_context *sys)
+ 
+ 		gsi_xfer_elem_array[idx].addr = rx_pkt->data.dma_addr;
+ 		gsi_xfer_elem_array[idx].len = sys->rx_buff_sz;
++#ifdef CONFIG_MARBLE_BOOT_TRACE
++		marble_ipa_check(__func__, "RX-TRE", sys->ep->gsi_chan_hdl,
++				 gsi_xfer_elem_array[idx].addr,
++				 gsi_xfer_elem_array[idx].len, true, ipa3_ctx->pdev);
++#endif
+ 		gsi_xfer_elem_array[idx].flags = GSI_XFER_FLAG_EOT;
+ 		gsi_xfer_elem_array[idx].flags |= GSI_XFER_FLAG_EOB;
+ 		gsi_xfer_elem_array[idx].flags |= GSI_XFER_FLAG_BEI;
+@@ -3737,6 +3777,11 @@ static void ipa3_fast_replenish_rx_cache(struct ipa3_sys_context *sys)
+ 		rx_pkt = sys->repl->cache[curr];
+ 		gsi_xfer_elem_array[idx].addr = rx_pkt->data.dma_addr;
+ 		gsi_xfer_elem_array[idx].len = sys->rx_buff_sz;
++#ifdef CONFIG_MARBLE_BOOT_TRACE
++		marble_ipa_check(__func__, "RX-TRE", sys->ep->gsi_chan_hdl,
++				 gsi_xfer_elem_array[idx].addr,
++				 gsi_xfer_elem_array[idx].len, true, ipa3_ctx->pdev);
++#endif
+ 		gsi_xfer_elem_array[idx].flags = GSI_XFER_FLAG_EOT;
+ 		gsi_xfer_elem_array[idx].flags |= GSI_XFER_FLAG_EOB;
+ 		gsi_xfer_elem_array[idx].flags |= GSI_XFER_FLAG_BEI;
+@@ -6681,8 +6726,8 @@ int ipa3_alloc_common_event_ring(void)
+ 	gsi_evt_ring_props.ring_len = IPA_COMMON_EVENT_RING_SIZE;
+ 
+ 	gsi_evt_ring_props.ring_base_vaddr =
+-		dma_alloc_coherent(ipa3_ctx->pdev,
+-		gsi_evt_ring_props.ring_len, &evt_dma_addr, GFP_KERNEL);
++		ipa_trace_coherent(ipa3_ctx->pdev, gsi_evt_ring_props.ring_len, &evt_dma_addr,
++				   GFP_KERNEL);
+ 	if (!gsi_evt_ring_props.ring_base_vaddr) {
+ 		IPAERR("fail to dma alloc %u bytes\n",
+ 			gsi_evt_ring_props.ring_len);
+@@ -6694,9 +6739,8 @@ int ipa3_alloc_common_event_ring(void)
+ 
+ 	if (ipa3_ctx->ipa_gpi_event_rp_ddr) {
+ 		gsi_evt_ring_props.rp_update_vaddr =
+-			dma_alloc_coherent(ipa3_ctx->pdev,
+-					   IPA_GSI_EVENT_RP_SIZE,
+-					   &evt_rp_dma_addr, GFP_KERNEL);
++			ipa_trace_coherent(ipa3_ctx->pdev, IPA_GSI_EVENT_RP_SIZE, &evt_rp_dma_addr,
++					   GFP_KERNEL);
+ 		if (!gsi_evt_ring_props.rp_update_vaddr) {
+ 			IPAERR("fail to dma alloc %u bytes\n",
+ 			       IPA_GSI_EVENT_RP_SIZE);
+@@ -6838,7 +6882,7 @@ static void *ipa3_ring_alloc(struct device *dev, size_t size,
+ 	int retry_cnt = 0;
+ 
+ alloc:
+-	va_addr = dma_alloc_coherent(dev, size, dma_handle, gfp);
++	va_addr = ipa_trace_coherent(dev, size, dma_handle, gfp);
+ 	if (!va_addr) {
+ 		if (retry_cnt < IPA_MEM_ALLOC_RETRY) {
+ 			IPADBG("Fail to dma alloc retry cnt = %d\n",
+@@ -6915,9 +6959,8 @@ static int ipa_gsi_setup_event_ring(struct ipa3_ep_context *ep,
+ 		gsi_evt_ring_props.int_modc);
+ 	if (ipa3_ctx->ipa_gpi_event_rp_ddr) {
+ 		gsi_evt_ring_props.rp_update_vaddr =
+-			dma_alloc_coherent(ipa3_ctx->pdev,
+-					   IPA_GSI_EVENT_RP_SIZE,
+-					   &evt_rp_dma_addr, GFP_KERNEL);
++			ipa_trace_coherent(ipa3_ctx->pdev, IPA_GSI_EVENT_RP_SIZE, &evt_rp_dma_addr,
++					   GFP_KERNEL);
+ 		if (!gsi_evt_ring_props.rp_update_vaddr) {
+ 			IPAERR("fail to dma alloc %u bytes\n",
+ 				IPA_GSI_EVENT_RP_SIZE);
+@@ -7053,6 +7096,10 @@ static int ipa_gsi_setup_transfer_ring(struct ipa3_ep_context *ep,
+ 
+ 	result = gsi_alloc_channel(&gsi_channel_props, ipa3_ctx->gsi_dev_hdl,
+ 		&ep->gsi_chan_hdl);
++#ifdef CONFIG_MARBLE_BOOT_TRACE
++	if (!result)
++		marble_gsi_bind(ep->gsi_chan_hdl, ep->client);
++#endif
+ 	if (result != GSI_STATUS_SUCCESS) {
+ 		IPAERR("Failed to alloc GSI chan.\n");
+ 		goto fail_alloc_channel;
+@@ -7458,8 +7505,10 @@ int ipa_gsi_ch20_wa(void)
+ 	gsi_channel_props.re_size = GSI_CHAN_RE_SIZE_16B;
+ 	gsi_channel_props.ring_len = 4 * gsi_channel_props.re_size;
+ 	gsi_channel_props.ring_base_vaddr =
+-		dma_alloc_coherent(ipa3_ctx->pdev, gsi_channel_props.ring_len,
+-		&dma_addr, 0);
++		ipa_trace_coherent(ipa3_ctx->pdev, gsi_channel_props.ring_len, &dma_addr, 0);
++	if (!gsi_channel_props.ring_base_vaddr)
++		return -ENOMEM;
++
+ 	gsi_channel_props.ring_base_addr = dma_addr;
+ 
+ 	if (ipa3_ctx->ipa_hw_type >= IPA_HW_v4_0)
+diff --git a/qcom/opensource/dataipa/drivers/platform/msm/ipa/ipa_v3/ipa_eth_i.c b/qcom/opensource/dataipa/drivers/platform/msm/ipa/ipa_v3/ipa_eth_i.c
+index 26424bd70414df7ea40d0b835717b8d89c5b6bb1..a26534dd5912d4a35874bad5420fed2d9a17bdb2 100644
+--- a/qcom/opensource/dataipa/drivers/platform/msm/ipa/ipa_v3/ipa_eth_i.c
++++ b/qcom/opensource/dataipa/drivers/platform/msm/ipa/ipa_v3/ipa_eth_i.c
+@@ -4,6 +4,7 @@
+  * Copyright (c) 2024 Qualcomm Innovation Center, Inc. All rights reserved.
+  */
+ #include "ipa_i.h"
++#include "../../marble_ipa.h"
+ #include <linux/if_vlan.h>
+ #include "ipa_eth.h"
+ #include <linux/log2.h>
+@@ -386,6 +387,10 @@ static int ipa_eth_setup_rtk_gsi_channel(
+ 		(u64)pipe->info.transfer_ring_base;
+ 	result = gsi_alloc_channel(&gsi_channel_props, ipa3_ctx->gsi_dev_hdl,
+ 		&ep->gsi_chan_hdl);
++#ifdef CONFIG_MARBLE_BOOT_TRACE
++	if (!result)
++		marble_gsi_bind(ep->gsi_chan_hdl, ep->client);
++#endif
+ 	if (result != GSI_STATUS_SUCCESS)
+ 		goto fail_get_gsi_ep_info;
+ 	ep->gsi_mem_info.chan_ring_len = gsi_channel_props.ring_len;
+@@ -677,6 +682,10 @@ static int ipa_eth_setup_aqc_gsi_channel(
+ 	result = gsi_alloc_channel(&gsi_channel_props,
+ 		ipa3_ctx->gsi_dev_hdl,
+ 		&ep->gsi_chan_hdl);
++#ifdef CONFIG_MARBLE_BOOT_TRACE
++	if (!result)
++		marble_gsi_bind(ep->gsi_chan_hdl, ep->client);
++#endif
+ 	if (result != GSI_STATUS_SUCCESS)
+ 		goto fail_get_gsi_ep_info;
+ 	ep->gsi_mem_info.chan_ring_len = gsi_channel_props.ring_len;
+@@ -807,6 +816,10 @@ static int ipa_eth_setup_ntn_gsi_channel(
+ 		(u64)pipe->info.transfer_ring_base;
+ 	result = gsi_alloc_channel(&gsi_channel_props, ipa3_ctx->gsi_dev_hdl,
+ 		&ep->gsi_chan_hdl);
++#ifdef CONFIG_MARBLE_BOOT_TRACE
++	if (!result)
++		marble_gsi_bind(ep->gsi_chan_hdl, ep->client);
++#endif
+ 	if (result != GSI_STATUS_SUCCESS)
+ 		goto fail_get_gsi_ep_info;
+ 	ep->gsi_mem_info.chan_ring_len = gsi_channel_props.ring_len;
+@@ -1065,6 +1078,9 @@ int ipa3_eth_connect(
+ 				db_val = (u32)ep->gsi_mem_info.chan_ring_base_addr;
+ 				db_val += (u32)ep->gsi_mem_info.chan_ring_len;
+ 				iowrite32(db_val, db_addr);
++#ifdef CONFIG_MARBLE_BOOT_TRACE
++				marble_gsi_direct(ep->gsi_chan_hdl, false, db_val);
++#endif
+ 				iounmap(db_addr);
+ 			}
+ 			break;
+@@ -1139,6 +1155,9 @@ int ipa3_eth_connect(
+ 			/* Rx: Initialize to ring base (i.e point 6) */
+ 			db_val = (u32)ep->gsi_mem_info.chan_ring_base_addr;
+ 			iowrite32(db_val, db_addr);
++#ifdef CONFIG_MARBLE_BOOT_TRACE
++			marble_gsi_direct(ep->gsi_chan_hdl, false, db_val);
++#endif
+ 			iounmap(db_addr);
+ 		} else {
+ 			/* TX mailbox */
+@@ -1164,6 +1183,9 @@ int ipa3_eth_connect(
+ 			db_val = (u32)ep->gsi_mem_info.chan_ring_base_addr;
+ 			db_val += (u32)ep->gsi_mem_info.chan_ring_len;
+ 			iowrite32(db_val, db_addr);
++#ifdef CONFIG_MARBLE_BOOT_TRACE
++			marble_gsi_direct(ep->gsi_chan_hdl, false, db_val);
++#endif
+ 			iounmap(db_addr);
+ 		}
+ 	}
+@@ -1196,6 +1218,9 @@ int ipa3_eth_connect(
+ 		db_val += GSI_EVT_RING_RE_SIZE_16B;
+ 	}
+ 	iowrite32(db_val, db_addr);
++#ifdef CONFIG_MARBLE_BOOT_TRACE
++	marble_gsi_direct(ep->gsi_evt_ring_hdl, true, db_val);
++#endif
+ 	iounmap(db_addr);
+ 
+ 	/* enable data path */
+diff --git a/qcom/opensource/dataipa/drivers/platform/msm/ipa/ipa_v3/ipa_hdr.c b/qcom/opensource/dataipa/drivers/platform/msm/ipa/ipa_v3/ipa_hdr.c
+index 2f9bc0643bbd24a85dde9c6edc90bab3674c9d1f..1318ce0ad2439adb78da7f3aec1bfafa54566301 100644
+--- a/qcom/opensource/dataipa/drivers/platform/msm/ipa/ipa_v3/ipa_hdr.c
++++ b/qcom/opensource/dataipa/drivers/platform/msm/ipa/ipa_v3/ipa_hdr.c
+@@ -961,7 +961,7 @@ bail:
+  *
+  * Note:	Should not be called from atomic context
+  */
+-int ipa3_del_hdr_hpc_usr(struct ipa_ioc_del_hdr *hdls, bool by_user)
++static int ipa3_del_hdr_hpc_usr(struct ipa_ioc_del_hdr *hdls, bool by_user)
+ {
+ 	int i;
+ 	int result = 0;
+diff --git a/qcom/opensource/dataipa/drivers/platform/msm/ipa/ipa_v3/ipa_hw_stats.c b/qcom/opensource/dataipa/drivers/platform/msm/ipa/ipa_v3/ipa_hw_stats.c
+index 5283322cd93d0b7008fab30720f0c296ab6421e9..1bc7621ca91891d007e08868161a059e7752f090 100644
+--- a/qcom/opensource/dataipa/drivers/platform/msm/ipa/ipa_v3/ipa_hw_stats.c
++++ b/qcom/opensource/dataipa/drivers/platform/msm/ipa/ipa_v3/ipa_hw_stats.c
+@@ -4,10 +4,12 @@
+  * Copyright (c) 2022-2024 Qualcomm Innovation Center, Inc. All rights reserved.
+  */
+ 
++#include <linux/vmalloc.h>
+ #include <linux/debugfs.h>
+ #include <linux/kernel.h>
+ #include <linux/delay.h>
+ #include "ipa_i.h"
++#include "../../marble_ipa.h"
+ #include "ipahal.h"
+ #include "ipahal_hw_stats.h"
+ 
+@@ -539,7 +541,7 @@ int ipa_init_quota_stats(u32 *pipe_bitmask)
+ 		pyld->data,
+ 		pyld->len,
+ 		DMA_TO_DEVICE);
+-	if (dma_mapping_error(ipa3_ctx->pdev, dma_address)) {
++	if (ipa_map_error(dma_address, "stats-tx", -1, pyld->len)) {
+ 		IPAERR("failed to DMA map\n");
+ 		ret = -EPERM;
+ 		goto destroy_init_pyld;
+@@ -941,7 +943,7 @@ int ipa_init_teth_stats(struct ipa_teth_stats_endpoints *in)
+ 		pyld->data,
+ 		pyld->len,
+ 		DMA_TO_DEVICE);
+-	if (dma_mapping_error(ipa3_ctx->pdev, dma_address)) {
++	if (ipa_map_error(dma_address, "stats-tx", -1, pyld->len)) {
+ 		IPAERR("failed to DMA map\n");
+ 		ret = -EPERM;
+ 		goto destroy_init_pyld;
+@@ -1450,7 +1452,7 @@ int ipa_init_flt_rt_stats(void)
+ 		pyld->data,
+ 		pyld->len,
+ 		DMA_TO_DEVICE);
+-	if (dma_mapping_error(ipa3_ctx->pdev, dma_address)) {
++	if (ipa_map_error(dma_address, "stats-tx", -1, pyld->len)) {
+ 		IPAERR("failed to DMA map\n");
+ 		ret = -EPERM;
+ 		goto destroy_init_pyld;
+@@ -2000,7 +2002,7 @@ int ipa_init_drop_stats(u32 *pipe_bitmask)
+ 		pyld->data,
+ 		pyld->len,
+ 		DMA_TO_DEVICE);
+-	if (dma_mapping_error(ipa3_ctx->pdev, dma_address)) {
++	if (ipa_map_error(dma_address, "stats-tx", -1, pyld->len)) {
+ 		IPAERR("failed to DMA map\n");
+ 		ret = -EPERM;
+ 		goto destroy_init_pyld;
+diff --git a/qcom/opensource/dataipa/drivers/platform/msm/ipa/ipa_v3/ipa_i.h b/qcom/opensource/dataipa/drivers/platform/msm/ipa/ipa_v3/ipa_i.h
+index 917dbc129291082f45b6635067134a23c7726dec..a63d3a84ddc49ceffb4be5405ee251b230880c1f 100644
+--- a/qcom/opensource/dataipa/drivers/platform/msm/ipa/ipa_v3/ipa_i.h
++++ b/qcom/opensource/dataipa/drivers/platform/msm/ipa/ipa_v3/ipa_i.h
+@@ -2550,7 +2550,7 @@ struct ipa3_context {
+ 	bool lan_rx_napi_enable;
+ 	bool tx_napi_enable;
+ 	bool tx_poll;
+-	struct net_device generic_ndev;
++	struct net_device *generic_ndev;
+ 	struct napi_struct napi_lan_rx;
+ 	u32 icc_num_cases;
+ 	u32 icc_num_paths;
+@@ -3568,8 +3568,14 @@ struct iommu_domain *ipa3_get_eth_smmu_domain(void);
+ struct iommu_domain *ipa3_get_eth1_smmu_domain(void);
+ struct iommu_domain *ipa3_get_smmu_domain_by_type
+ 	(enum ipa_smmu_cb_type cb_type);
++#ifdef CONFIG_MARBLE_BOOT_TRACE
++int marble_ipa_iommu_map(const char *caller, struct iommu_domain *domain,
++			 unsigned long iova, phys_addr_t paddr, size_t size, int prot);
++#define ipa3_iommu_map(...) marble_ipa_iommu_map(__func__, __VA_ARGS__)
++#else
+ int ipa3_iommu_map(struct iommu_domain *domain, unsigned long iova,
+ 	phys_addr_t paddr, size_t size, int prot);
++#endif
+ int ipa3_ap_suspend(struct device *dev);
+ int ipa3_ap_freeze(struct device *dev);
+ int ipa3_ap_resume(struct device *dev);
+diff --git a/qcom/opensource/dataipa/drivers/platform/msm/ipa/ipa_v3/ipa_intf.c b/qcom/opensource/dataipa/drivers/platform/msm/ipa/ipa_v3/ipa_intf.c
+index 2bdd5cc2eed097744569537db9b65cb876fcf211..4dc4dd4866f20b33b783fdcd652cdfb0edc48d52 100644
+--- a/qcom/opensource/dataipa/drivers/platform/msm/ipa/ipa_v3/ipa_intf.c
++++ b/qcom/opensource/dataipa/drivers/platform/msm/ipa/ipa_v3/ipa_intf.c
+@@ -739,7 +739,6 @@ ssize_t ipa3_read(struct file *filp, char __user *buf, size_t count,
+ 				break;
+ 			}
+ 			buf += sizeof(struct ipa_msg_meta);
+-			count -= sizeof(struct ipa_msg_meta);
+ 			if (msg->buff) {
+ 				if (copy_to_user(buf, msg->buff,
+ 						  msg->meta.msg_len)) {
+@@ -749,7 +748,6 @@ ssize_t ipa3_read(struct file *filp, char __user *buf, size_t count,
+ 					break;
+ 				}
+ 				buf += msg->meta.msg_len;
+-				count -= msg->meta.msg_len;
+ 				msg->callback(msg->buff, msg->meta.msg_len,
+ 					       msg->meta.msg_type);
+ 			}
+diff --git a/qcom/opensource/dataipa/drivers/platform/msm/ipa/ipa_v3/ipa_mhi.c b/qcom/opensource/dataipa/drivers/platform/msm/ipa/ipa_v3/ipa_mhi.c
+index d2ad9367333e4a0dab8addbe66752666171ef3ca..765904e1405c352a2e2992611024d4f5df31c390 100644
+--- a/qcom/opensource/dataipa/drivers/platform/msm/ipa/ipa_v3/ipa_mhi.c
++++ b/qcom/opensource/dataipa/drivers/platform/msm/ipa/ipa_v3/ipa_mhi.c
+@@ -14,6 +14,7 @@
+ #include "gsi.h"
+ #include "ipa_common_i.h"
+ #include "ipa_i.h"
++#include "../../marble_ipa.h"
+ 
+ #define IPA_MHI_DRV_NAME "ipa_mhi"
+ 
+@@ -313,6 +314,10 @@ static int ipa_mhi_start_gsi_channel(enum ipa_client_type client,
+ 	ch_props.chan_user_data = params->channel;
+ 	res = gsi_alloc_channel(&ch_props, ipa3_ctx->gsi_dev_hdl,
+ 		&ep->gsi_chan_hdl);
++#ifdef CONFIG_MARBLE_BOOT_TRACE
++	if (!res)
++		marble_gsi_bind(ep->gsi_chan_hdl, ep->client);
++#endif
+ 	if (res) {
+ 		IPA_MHI_ERR("gsi_alloc_channel failed %d\n",
+ 			res);
+diff --git a/qcom/opensource/dataipa/drivers/platform/msm/ipa/ipa_v3/ipa_odl.c b/qcom/opensource/dataipa/drivers/platform/msm/ipa/ipa_v3/ipa_odl.c
+index a94352288240153b43a909eb3e559dd2996b56d4..89e03d05fd7df92556ddfb8da2d44e673a01d6dd 100644
+--- a/qcom/opensource/dataipa/drivers/platform/msm/ipa/ipa_v3/ipa_odl.c
++++ b/qcom/opensource/dataipa/drivers/platform/msm/ipa/ipa_v3/ipa_odl.c
+@@ -223,7 +223,7 @@ static void delete_first_node(void)
+ 	}
+ }
+ 
+-int ipa3_send_adpl_msg(unsigned long skb_data)
++static int ipa3_send_adpl_msg(unsigned long skb_data)
+ {
+ 	struct ipa3_push_msg_odl *msg;
+ 	struct sk_buff *skb = (struct sk_buff *)skb_data;
+@@ -277,7 +277,7 @@ static void odl_ipa_packet_receive_notify(void *priv,
+ 		IPAERR("Invalid evt %d received in wan_ipa_receive\n", evt);
+ }
+ 
+-int ipa_setup_odl_pipe(void)
++static int ipa_setup_odl_pipe(void)
+ {
+ 	struct ipa_sys_connect_params *ipa_odl_ep_cfg;
+ 	int ret;
+diff --git a/qcom/opensource/dataipa/drivers/platform/msm/ipa/ipa_v3/ipa_qdss.c b/qcom/opensource/dataipa/drivers/platform/msm/ipa/ipa_v3/ipa_qdss.c
+index b38154facae4a92baf7bcbb9b1a161f016ae1e02..f9634cf27cd746d89dcced08375d96c46e2425c5 100644
+--- a/qcom/opensource/dataipa/drivers/platform/msm/ipa/ipa_v3/ipa_qdss.c
++++ b/qcom/opensource/dataipa/drivers/platform/msm/ipa/ipa_v3/ipa_qdss.c
+@@ -6,6 +6,7 @@
+ #include <linux/msm_ipa.h>
+ #include <linux/string.h>
+ #include "ipa_i.h"
++#include "../../marble_ipa.h"
+ 
+ #define IPA_HOLB_TMR_VALUE 0
+ #define OFFLOAD_DRV_NAME "ipa_qdss"
+@@ -129,6 +130,10 @@ int ipa_qdss_conn_pipes(struct ipa_qdss_conn_in_params *in,
+ 	gsi_channel_props.low_latency_en = 0;
+ 	result = gsi_alloc_channel(&gsi_channel_props, ipa3_ctx->gsi_dev_hdl,
+ 				&ep_rx->gsi_chan_hdl);
++#ifdef CONFIG_MARBLE_BOOT_TRACE
++	if (!result)
++		marble_gsi_bind(ep_rx->gsi_chan_hdl, ep_rx->client);
++#endif
+ 	if (result != GSI_STATUS_SUCCESS) {
+ 		IPA_QDSS_ERR("Failed allocating gsi_chan_hdl=%p\n",
+ 				&ep_rx->gsi_chan_hdl);
+diff --git a/qcom/opensource/dataipa/drivers/platform/msm/ipa/ipa_v3/ipa_trace.h b/qcom/opensource/dataipa/drivers/platform/msm/ipa/ipa_v3/ipa_trace.h
+index 10566b2073ffda2cb4da1af285f94b7b355fd700..d4f611e32bfb062e9b2b15a61668bddc3c9480a0 100644
+--- a/qcom/opensource/dataipa/drivers/platform/msm/ipa/ipa_v3/ipa_trace.h
++++ b/qcom/opensource/dataipa/drivers/platform/msm/ipa/ipa_v3/ipa_trace.h
+@@ -138,7 +138,7 @@ TRACE_EVENT(
+ 	),
+ 
+ 	TP_fast_assign(
+-		__assign_str(name, skb->dev->name);
++		__assign_str(name);
+ 		__entry->skbaddr = skb;
+ 		__entry->protocol = ntohs(skb->protocol);
+ 		__entry->len = skb->len;
+@@ -271,7 +271,7 @@ TRACE_EVENT(
+ 	),
+ 
+ 	TP_fast_assign(
+-		__assign_str(name, skb->dev->name);
++		__assign_str(name);
+ 		__entry->skbaddr = skb;
+ 		__entry->protocol = ntohs(skb->protocol);
+ 		__entry->len = skb->len;
+diff --git a/qcom/opensource/dataipa/drivers/platform/msm/ipa/ipa_v3/ipa_uc.c b/qcom/opensource/dataipa/drivers/platform/msm/ipa/ipa_v3/ipa_uc.c
+index 732ddc882cab3ab10dc60fdf65c748e95bfeaa60..38906e89b98b05f7267213b89ece4800686748a7 100644
+--- a/qcom/opensource/dataipa/drivers/platform/msm/ipa/ipa_v3/ipa_uc.c
++++ b/qcom/opensource/dataipa/drivers/platform/msm/ipa/ipa_v3/ipa_uc.c
+@@ -6,6 +6,7 @@
+  */
+ 
+ #include "ipa_i.h"
++#include "../../marble_ipa.h"
+ #include <linux/delay.h>
+ 
+ #define IPA_HW_INTERFACE_VERSION     0x2000
+@@ -1518,8 +1519,7 @@ int ipa3_uc_memcpy(phys_addr_t dest, phys_addr_t src, int len)
+ 
+ 	IPADBG("dest 0x%pa src 0x%pa len %d\n", &dest, &src, len);
+ 	mem.size = sizeof(*cmd);
+-	mem.base = dma_alloc_coherent(ipa3_ctx->pdev, mem.size, &mem.phys_base,
+-		GFP_KERNEL);
++	mem.base = ipa_trace_coherent(ipa3_ctx->pdev, mem.size, &mem.phys_base, GFP_KERNEL);
+ 	if (!mem.base) {
+ 		IPAERR("fail to alloc DMA buff of size %d\n", mem.size);
+ 		return -ENOMEM;
+@@ -1550,8 +1550,7 @@ int ipa3_uc_send_remote_ipa_info(u32 remote_addr, uint32_t mbox_n)
+ 	struct IpaHwDbAddrInfo_t *uc_info;
+ 
+ 	cmd.size = sizeof(*uc_info);
+-	cmd.base = dma_alloc_coherent(ipa3_ctx->uc_pdev, cmd.size,
+-		&cmd.phys_base, GFP_KERNEL);
++	cmd.base = ipa_trace_coherent(ipa3_ctx->uc_pdev, cmd.size, &cmd.phys_base, GFP_KERNEL);
+ 	if (cmd.base == NULL)
+ 		return -ENOMEM;
+ 
+@@ -1585,8 +1584,7 @@ int ipa3_uc_debug_stats_alloc(
+ 	struct IpaHwOffloadStatsAllocCmdData_t *cmd_data;
+ 
+ 	cmd.size = sizeof(*cmd_data);
+-	cmd.base = dma_alloc_coherent(ipa3_ctx->uc_pdev, cmd.size,
+-		&cmd.phys_base, GFP_KERNEL);
++	cmd.base = ipa_trace_coherent(ipa3_ctx->uc_pdev, cmd.size, &cmd.phys_base, GFP_KERNEL);
+ 	if (cmd.base == NULL) {
+ 		result = -ENOMEM;
+ 		return result;
+@@ -1675,14 +1673,13 @@ int ipa3_uc_setup_event_ring(void)
+ 	ring = &ipa3_ctx->uc_ctx.event_ring;
+ 	/* Allocate event ring */
+ 	ring->size = sizeof(struct eventElement_t) * IPA_UC_EVENT_RING_SIZE;
+-	ring->base = dma_alloc_coherent(ipa3_ctx->uc_pdev, ring->size,
+-		&ring->phys_base, GFP_KERNEL);
++	ring->base = ipa_trace_coherent(ipa3_ctx->uc_pdev, ring->size, &ring->phys_base,
++					GFP_KERNEL);
+ 	if (ring->base == NULL)
+ 		return -ENOMEM;
+ 
+ 	cmd.size = sizeof(*ring_info);
+-	cmd.base = dma_alloc_coherent(ipa3_ctx->uc_pdev, cmd.size,
+-		&cmd.phys_base, GFP_KERNEL);
++	cmd.base = ipa_trace_coherent(ipa3_ctx->uc_pdev, cmd.size, &cmd.phys_base, GFP_KERNEL);
+ 	if (cmd.base == NULL) {
+ 		dma_free_coherent(ipa3_ctx->uc_pdev, ring->size,
+ 			ring->base, ring->phys_base);
+@@ -1742,8 +1739,7 @@ int ipa3_uc_quota_monitor(uint64_t quota)
+ 	}
+ 
+ 	cmd.size = sizeof(*quota_info);
+-	cmd.base = dma_alloc_coherent(ipa3_ctx->uc_pdev, cmd.size,
+-		&cmd.phys_base, GFP_KERNEL);
++	cmd.base = ipa_trace_coherent(ipa3_ctx->uc_pdev, cmd.size, &cmd.phys_base, GFP_KERNEL);
+ 	if (cmd.base == NULL)
+ 		return -ENOMEM;
+ 
+@@ -1822,8 +1818,7 @@ int ipa_uc_bw_monitor(struct ipa_wdi_bw_info *info)
+ 	}
+ 
+ 	cmd.size = sizeof(*bw_info);
+-	cmd.base = dma_alloc_coherent(ipa3_ctx->uc_pdev, cmd.size,
+-		&cmd.phys_base, GFP_KERNEL);
++	cmd.base = ipa_trace_coherent(ipa3_ctx->uc_pdev, cmd.size, &cmd.phys_base, GFP_KERNEL);
+ 	if (cmd.base == NULL)
+ 		return -ENOMEM;
+ 
+@@ -2021,9 +2016,7 @@ int ipa3_add_dscp_vlan_pcp_map(
+ 
+ 	mem.size = sizeof(struct IpaDscpVlanPcpMap_t);
+ 
+-	mem.base = dma_alloc_coherent(
+-		ipa3_ctx->uc_pdev, mem.size,
+-		&mem.phys_base, GFP_KERNEL);
++	mem.base = ipa_trace_coherent(ipa3_ctx->uc_pdev, mem.size, &mem.phys_base, GFP_KERNEL);
+ 
+ 	if (!mem.base) {
+ 		IPAERR("Fail to alloc DMA buff of size %d\n", mem.size);
+diff --git a/qcom/opensource/dataipa/drivers/platform/msm/ipa/ipa_v3/ipa_uc_mhi.c b/qcom/opensource/dataipa/drivers/platform/msm/ipa/ipa_v3/ipa_uc_mhi.c
+index 054cffef997af9dd8dc55789ddca87f9cbc845b5..dfdf3b679e926845a9be197c776b3c67590a58eb 100644
+--- a/qcom/opensource/dataipa/drivers/platform/msm/ipa/ipa_v3/ipa_uc_mhi.c
++++ b/qcom/opensource/dataipa/drivers/platform/msm/ipa/ipa_v3/ipa_uc_mhi.c
+@@ -613,6 +613,11 @@ void ipa3_uc_mhi_cleanup(void)
+ 	IPADBG("Done\n");
+ }
+ 
++
++int ipa3_uc_mhi_init_engine(struct ipa_mhi_msi_info *msi, u32 mmio_addr,
++	u32 host_ctrl_addr, u32 host_data_addr, u32 first_ch_idx,
++	u32 first_evt_idx);
++
+ int ipa3_uc_mhi_init_engine(struct ipa_mhi_msi_info *msi, u32 mmio_addr,
+ 	u32 host_ctrl_addr, u32 host_data_addr, u32 first_ch_idx,
+ 	u32 first_evt_idx)
+diff --git a/qcom/opensource/dataipa/drivers/platform/msm/ipa/ipa_v3/ipa_uc_wdi.c b/qcom/opensource/dataipa/drivers/platform/msm/ipa/ipa_v3/ipa_uc_wdi.c
+index 4bf7643f15681c0112497964fa5c5a04f81022e4..d0ba9582937e4b46570790ba85126e0d0011b8e1 100644
+--- a/qcom/opensource/dataipa/drivers/platform/msm/ipa/ipa_v3/ipa_uc_wdi.c
++++ b/qcom/opensource/dataipa/drivers/platform/msm/ipa/ipa_v3/ipa_uc_wdi.c
+@@ -5,6 +5,7 @@
+  */
+ 
+ #include "ipa_i.h"
++#include "../../marble_ipa.h"
+ #include <linux/dmapool.h>
+ #include <linux/delay.h>
+ #include <linux/mm.h>
+@@ -1204,6 +1205,10 @@ static int ipa3_wdi2_gsi_alloc_channel_ring(
+ 	result =  gsi_alloc_channel(channel_props,
+ 			ipa3_ctx->gsi_dev_hdl,
+ 			chan_hdl);
++#ifdef CONFIG_MARBLE_BOOT_TRACE
++	if (!result)
++		marble_gsi_bind(*chan_hdl, client);
++#endif
+ 	if (result != GSI_STATUS_SUCCESS)
+ 		goto fail_alloc_channel;
+ 
+@@ -1214,7 +1219,7 @@ fail_alloc_channel:
+ }
+ 
+ 
+-int ipa3_connect_gsi_wdi_pipe(struct ipa_wdi_in_params *in,
++static int ipa3_connect_gsi_wdi_pipe(struct ipa_wdi_in_params *in,
+ 	struct ipa_wdi_out_params *out)
+ {
+ 	u32 len;
+@@ -2833,7 +2838,7 @@ uc_timeout:
+ }
+ EXPORT_SYMBOL(ipa_resume_wdi_pipe);
+ 
+-int ipa3_suspend_gsi_wdi_pipe(u32 clnt_hdl)
++static int ipa3_suspend_gsi_wdi_pipe(u32 clnt_hdl)
+ {
+ 	int ipa_ep_idx;
+ 	struct ipa3_ep_context *ep;
+diff --git a/qcom/opensource/dataipa/drivers/platform/msm/ipa/ipa_v3/ipa_utils.c b/qcom/opensource/dataipa/drivers/platform/msm/ipa/ipa_v3/ipa_utils.c
+index 015cd7768bccd39c591895f49a329bbe49543b74..f619bc6946531ba74b80c8412b1d449b48e1ee58 100644
+--- a/qcom/opensource/dataipa/drivers/platform/msm/ipa/ipa_v3/ipa_utils.c
++++ b/qcom/opensource/dataipa/drivers/platform/msm/ipa/ipa_v3/ipa_utils.c
+@@ -13,6 +13,7 @@
+ #include <linux/msm_gsi.h>
+ #include <linux/elf.h>
+ #include "ipa_i.h"
++#include "../../marble_ipa.h"
+ #include "ipahal.h"
+ #include "ipahal_nat.h"
+ #include "ipahal_fltrt.h"
+@@ -7101,7 +7102,7 @@ EXPORT_SYMBOL(ipa_get_version_string);
+  *
+  * Return codes: 0 on success, negative on failure.
+  */
+-int ipa3_get_clients_from_rm_resource(
++static int ipa3_get_clients_from_rm_resource(
+ 	enum ipa_rm_resource_name resource,
+ 	struct ipa3_client_names *clients)
+ {
+@@ -7548,7 +7549,7 @@ u8 ipa3_get_hw_type_index(void)
+  *
+  * Returns:	None
+  */
+-void _ipa_sram_settings_read_v3_0(void)
++static void _ipa_sram_settings_read_v3_0(void)
+ {
+ 	struct ipahal_reg_shared_mem_size smem_sz;
+ 
+@@ -8628,7 +8629,7 @@ int ipa3_cfg_ep_status(u32 clnt_hdl,
+  *
+  * Return value: none
+  */
+-void ipa3_cfg_ep_cfg_pipe_replicate(u32 clnt_hdl)
++static void ipa3_cfg_ep_cfg_pipe_replicate(u32 clnt_hdl)
+ {
+ 	/* Enable ADPL v6 Feature for certain IPA clients */
+ 	if (ipa3_ctx->ipa_hw_type >= IPA_HW_v5_5) {
+@@ -9030,7 +9031,7 @@ int ipa_cfg_ep_ctrl(u32 clnt_hdl, const struct ipa_ep_cfg_ctrl *ep_ctrl)
+ }
+ EXPORT_SYMBOL(ipa_cfg_ep_ctrl);
+ 
+-const char *ipa3_get_mode_type_str(enum ipa_mode_type mode)
++const static char *ipa3_get_mode_type_str(enum ipa_mode_type mode)
+ {
+ 	switch (mode) {
+ 	case (IPA_BASIC):
+@@ -9123,7 +9124,7 @@ int ipa3_cfg_ep_mode(u32 clnt_hdl, const struct ipa_ep_cfg_mode *ep_mode)
+ 	return 0;
+ }
+ 
+-const char *ipa3_get_aggr_enable_str(enum ipa_aggr_en_type aggr_en)
++const static char *ipa3_get_aggr_enable_str(enum ipa_aggr_en_type aggr_en)
+ {
+ 	switch (aggr_en) {
+ 	case (IPA_BYPASS_AGGR):
+@@ -9137,7 +9138,7 @@ const char *ipa3_get_aggr_enable_str(enum ipa_aggr_en_type aggr_en)
+ 	return "undefined";
+ }
+ 
+-const char *ipa3_get_aggr_type_str(enum ipa_aggr_type aggr_type)
++const static char *ipa3_get_aggr_type_str(enum ipa_aggr_type aggr_type)
+ {
+ 	switch (aggr_type) {
+ 	case (IPA_MBIM_16):
+@@ -9674,7 +9675,7 @@ int ipa3_cfg_ep_deaggr(u32 clnt_hdl,
+  *
+  * Note:	Should not be called from atomic context
+  */
+-int ipa3_cfg_ep_metadata(u32 clnt_hdl, const struct ipa_ep_cfg_metadata *ep_md)
++static int ipa3_cfg_ep_metadata(u32 clnt_hdl, const struct ipa_ep_cfg_metadata *ep_md)
+ {
+ 	u32 qmap_id = 0;
+ 	struct ipa_ep_cfg_metadata ep_md_reg_wrt;
+@@ -10790,8 +10791,8 @@ int ipa3_tag_process(struct ipa3_desc desc[],
+ 		/* dummary regsiter read IC with HPS clear*/
+ 		cmd.size = 4;
+ 		for (retry_count = 0; retry_count < MAX_RETRY_ALLOC; retry_count++) {
+-			cmd.base = dma_alloc_coherent(ipa3_ctx->pdev, cmd.size,
+-				&cmd.phys_base, GFP_KERNEL);
++			cmd.base = ipa_trace_coherent(ipa3_ctx->pdev, cmd.size, &cmd.phys_base,
++						      GFP_KERNEL);
+ 			if (cmd.base)
+ 				break;
+ 			usleep_range(ALLOC_MIN_SLEEP_RX, ALLOC_MAX_SLEEP_RX);
+@@ -11237,6 +11238,9 @@ bool ipa3_get_modem_cfg_emb_pipe_flt(void)
+  *
+  * Return value: enum ipa_transport_type
+  */
++
++enum ipa_transport_type ipa3_get_transport_type(void);
++
+ enum ipa_transport_type ipa3_get_transport_type(void)
+ {
+ 	return IPA_TRANSPORT_TYPE_GSI;
+@@ -12645,10 +12649,9 @@ int ipa3_allocate_dma_task_for_gsi(void)
+ 
+ 	IPADBG("Allocate mem\n");
+ 	ipa3_ctx->dma_task_info.mem.size = IPA_GSI_CHANNEL_STOP_PKT_SIZE;
+-	ipa3_ctx->dma_task_info.mem.base = dma_alloc_coherent(ipa3_ctx->pdev,
+-		ipa3_ctx->dma_task_info.mem.size,
+-		&ipa3_ctx->dma_task_info.mem.phys_base,
+-		GFP_KERNEL);
++	ipa3_ctx->dma_task_info.mem.base =
++		ipa_trace_coherent(ipa3_ctx->pdev, ipa3_ctx->dma_task_info.mem.size,
++				   &ipa3_ctx->dma_task_info.mem.phys_base, GFP_KERNEL);
+ 	if (!ipa3_ctx->dma_task_info.mem.base) {
+ 		IPAERR("no mem\n");
+ 		return -EFAULT;
+@@ -12762,10 +12765,8 @@ int ipa3_allocate_coal_close_frame(void)
+ 		 */
+ 		ipa3_ctx->ulso_wa_cmd.size = 4;
+ 		ipa3_ctx->ulso_wa_cmd.base =
+-			dma_alloc_coherent(
+-				ipa3_ctx->pdev,
+-				ipa3_ctx->ulso_wa_cmd.size,
+-				&ipa3_ctx->ulso_wa_cmd.phys_base, GFP_KERNEL);
++			ipa_trace_coherent(ipa3_ctx->pdev, ipa3_ctx->ulso_wa_cmd.size,
++					   &ipa3_ctx->ulso_wa_cmd.phys_base, GFP_KERNEL);
+ 		if (ipa3_ctx->ulso_wa_cmd.base == NULL) {
+ 			ipa_assert();
+ 		}
+@@ -13706,7 +13707,7 @@ int ipa3_get_prot_id(enum ipa_client_type client)
+ 	return prot_id;
+ }
+ 
+-void __ipa_ntn3_prod_stats_get(struct ipa_ntn3_stats_rx *stats, enum ipa_client_type client)
++static void __ipa_ntn3_prod_stats_get(struct ipa_ntn3_stats_rx *stats, enum ipa_client_type client)
+ {
+ 	int ch_id, ipa_ep_idx;
+ 
+@@ -13731,7 +13732,7 @@ void __ipa_ntn3_prod_stats_get(struct ipa_ntn3_stats_rx *stats, enum ipa_client_
+ 
+ }
+ 
+-void __ipa_ntn3_cons_stats_get(struct ipa_ntn3_stats_tx *stats, enum ipa_client_type client)
++static void __ipa_ntn3_cons_stats_get(struct ipa_ntn3_stats_tx *stats, enum ipa_client_type client)
+ {
+ 	int ch_id, ipa_ep_idx;
+ 
+@@ -14182,8 +14183,7 @@ int ipa3_setup_uc_act_tbl(void)
+ 	tbl = &ipa3_ctx->uc_act_tbl;
+ 	/* Allocate uc act tbl */
+ 	tbl->size = sizeof(struct ipa_socksv5_uc_tmpl) * IPA_UC_ACT_TBL_SIZE;
+-	tbl->base = dma_alloc_coherent(ipa3_ctx->pdev, tbl->size,
+-		&tbl->phys_base, GFP_KERNEL);
++	tbl->base = ipa_trace_coherent(ipa3_ctx->pdev, tbl->size, &tbl->phys_base, GFP_KERNEL);
+ 	if (tbl->base == NULL)
+ 		return -ENOMEM;
+ 	memset(tbl->base, 0, tbl->size);
+diff --git a/qcom/opensource/dataipa/drivers/platform/msm/ipa/ipa_v3/ipa_wdi3_i.c b/qcom/opensource/dataipa/drivers/platform/msm/ipa/ipa_v3/ipa_wdi3_i.c
+index 48761894a6621485d6fb41044ddce88f4013409e..4d47614577342667dd95860e9c4c0895ae930d07 100644
+--- a/qcom/opensource/dataipa/drivers/platform/msm/ipa/ipa_v3/ipa_wdi3_i.c
++++ b/qcom/opensource/dataipa/drivers/platform/msm/ipa/ipa_v3/ipa_wdi3_i.c
+@@ -6,6 +6,7 @@
+  */
+ 
+ #include "ipa_i.h"
++#include "../../marble_ipa.h"
+ #include "ipa_wdi3.h"
+ 
+ #define UPDATE_RP_MODERATION_CONFIG 1
+@@ -278,6 +279,10 @@ static int ipa3_setup_wdi3_gsi_channel(u8 is_smmu_enabled,
+ 
+ 	result = gsi_alloc_channel(&gsi_channel_props, ipa3_ctx->gsi_dev_hdl,
+ 		&ep->gsi_chan_hdl);
++#ifdef CONFIG_MARBLE_BOOT_TRACE
++	if (!result)
++		marble_gsi_bind(ep->gsi_chan_hdl, ep->client);
++#endif
+ 	if (result != GSI_STATUS_SUCCESS)
+ 		goto fail_get_gsi_ep_info;
+ 
+@@ -871,6 +876,9 @@ int ipa3_conn_wdi3_pipes(struct ipa_wdi_conn_in_params *in,
+ 		in->u_rx.rx.event_ring_size);
+ 	db_val += GSI_EVT_RING_RE_SIZE_8B;
+ 	iowrite32(db_val, db_addr);
++#ifdef CONFIG_MARBLE_BOOT_TRACE
++	marble_gsi_direct(ep_rx->gsi_evt_ring_hdl, true, db_val);
++#endif
+ 	IPADBG("RX base_addr 0x%llx evt wp val: 0x%x\n",
+ 		ep_rx->gsi_mem_info.evt_ring_base_addr, db_val);
+ 
+@@ -893,6 +901,9 @@ int ipa3_conn_wdi3_pipes(struct ipa_wdi_conn_in_params *in,
+ 	db_val += ((ipa3_ctx->ipa_hw_type >= IPA_HW_v4_9) ?
+ 		GSI_EVT_RING_RE_SIZE_32B : GSI_EVT_RING_RE_SIZE_16B);
+ 	iowrite32(db_val, db_addr);
++#ifdef CONFIG_MARBLE_BOOT_TRACE
++	marble_gsi_direct(ep_tx->gsi_evt_ring_hdl, true, db_val);
++#endif
+ 	IPADBG("db_addr %u  TX base_addr 0x%llx evt wp val: 0x%x\n",
+ 		evt_ring_db_addr_low,
+ 		ep_tx->gsi_mem_info.evt_ring_base_addr, db_val);
+@@ -986,6 +997,9 @@ int ipa3_conn_wdi3_pipes(struct ipa_wdi_conn_in_params *in,
+ 					in->u_tx1.tx.event_ring_size);
+ 		db_val += GSI_EVT_RING_RE_SIZE_16B;
+ 		iowrite32(db_val, db_addr);
++#ifdef CONFIG_MARBLE_BOOT_TRACE
++		marble_gsi_direct(ep_tx1->gsi_evt_ring_hdl, true, db_val);
++#endif
+ 		IPADBG("db_addr %u  TX1 base_addr 0x%llx evt wp val: 0x%x\n",
+ 			evt_ring_db_addr_low,
+ 			ep_tx1->gsi_mem_info.evt_ring_base_addr, db_val);
+diff --git a/qcom/opensource/dataipa/drivers/platform/msm/ipa/ipa_v3/ipa_wigig_i.c b/qcom/opensource/dataipa/drivers/platform/msm/ipa/ipa_v3/ipa_wigig_i.c
+index 181622f492de383b491589ba1c33c869a1afe830..2cfdb558274e76ea5312d462f988056b6bb5a131 100644
+--- a/qcom/opensource/dataipa/drivers/platform/msm/ipa/ipa_v3/ipa_wigig_i.c
++++ b/qcom/opensource/dataipa/drivers/platform/msm/ipa/ipa_v3/ipa_wigig_i.c
+@@ -6,6 +6,7 @@
+  */
+ 
+ #include "ipa_i.h"
++#include "../../marble_ipa.h"
+ #include <linux/if_ether.h>
+ #include <linux/log2.h>
+ #include <linux/debugfs.h>
+@@ -845,6 +846,10 @@ static int ipa3_wigig_config_gsi(bool Rx,
+ 	gsi_res = gsi_alloc_channel(&channel_props,
+ 		ipa3_ctx->gsi_dev_hdl,
+ 		&ep->gsi_chan_hdl);
++#ifdef CONFIG_MARBLE_BOOT_TRACE
++	if (!gsi_res)
++		marble_gsi_bind(ep->gsi_chan_hdl, ep->client);
++#endif
+ 	if (gsi_res != GSI_STATUS_SUCCESS) {
+ 		IPAERR("gsi_alloc_channel failed %d\n", gsi_res);
+ 		goto fail_alloc_channel;
+diff --git a/qcom/opensource/dataipa/drivers/platform/msm/ipa/ipa_v3/ipahal/ipahal.c b/qcom/opensource/dataipa/drivers/platform/msm/ipa/ipa_v3/ipahal/ipahal.c
+index 0ee7d2497278bc569876ef6d322fd7794d97cb1d..fc2bc76f5a271d41f63a4f2dc01c8f7fd8d6775c 100644
+--- a/qcom/opensource/dataipa/drivers/platform/msm/ipa/ipa_v3/ipahal/ipahal.c
++++ b/qcom/opensource/dataipa/drivers/platform/msm/ipa/ipa_v3/ipahal/ipahal.c
+@@ -540,7 +540,7 @@ static struct ipahal_imm_cmd_pyld *ipa_imm_cmd_construct_ip_packet_init_ex_v5_5(
+ 	return pyld;
+ }
+ 
+-int ipa_imm_cmd_modify_ip_packet_init_ex(
++static int ipa_imm_cmd_modify_ip_packet_init_ex(
+ 	enum ipahal_imm_cmd_name cmd,
+ 	const void *cmd_data,
+ 	const void *params,
+@@ -2657,7 +2657,7 @@ void ipahal_free_dma_mem(struct ipa_mem_buffer *mem)
+  *
+  * ***************************************************************
+  */
+-void ipa_qmap_hdr_parse_v4_5(
++static void ipa_qmap_hdr_parse_v4_5(
+ 	union qmap_hdr_u*     qmap_hdr,
+ 	struct qmap_hdr_data* qmap_data_rslt )
+ {
+@@ -2672,7 +2672,7 @@ void ipa_qmap_hdr_parse_v4_5(
+ 	qmap_data_rslt->zero_checksum = qmap_hdr->qmap5_0.zero_checksum;
+ }
+ 
+-void ipa_qmap_hdr_parse_v5_0(
++static void ipa_qmap_hdr_parse_v5_0(
+ 	union qmap_hdr_u*     qmap_hdr,
+ 	struct qmap_hdr_data* qmap_data_rslt )
+ {
+@@ -2690,7 +2690,7 @@ void ipa_qmap_hdr_parse_v5_0(
+ 	qmap_data_rslt->segment_size = qmap_hdr->qmap5_0.segment_size;
+ }
+ 
+-void ipa_qmap_hdr_parse_v5_5(
++static void ipa_qmap_hdr_parse_v5_5(
+ 	union qmap_hdr_u*     qmap_hdr,
+ 	struct qmap_hdr_data* qmap_data_rslt )
+ {
+diff --git a/qcom/opensource/dataipa/drivers/platform/msm/ipa/ipa_v3/ipahal/ipahal_reg.c b/qcom/opensource/dataipa/drivers/platform/msm/ipa/ipa_v3/ipahal/ipahal_reg.c
+index 55094494cb51dd0d0985687515547a9bb2ca71d8..f874c9670fabfae11502c042f613c758469f731f 100644
+--- a/qcom/opensource/dataipa/drivers/platform/msm/ipa/ipa_v3/ipahal/ipahal_reg.c
++++ b/qcom/opensource/dataipa/drivers/platform/msm/ipa/ipa_v3/ipahal/ipahal_reg.c
+@@ -9,6 +9,7 @@
+ #include <linux/kernel.h>
+ #include <linux/msm_ipa.h>
+ #include "ipahal_i.h"
++#include "ipahal.h"
+ #include "ipahal_reg.h"
+ #include "ipahal_reg_i.h"
+ 
+diff --git a/qcom/opensource/dataipa/drivers/platform/msm/ipa/ipa_v3/marble_imm.h b/qcom/opensource/dataipa/drivers/platform/msm/ipa/ipa_v3/marble_imm.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..47e8e14751e2fb748b764239139c28002b8843a4
+--- /dev/null
++++ b/qcom/opensource/dataipa/drivers/platform/msm/ipa/ipa_v3/marble_imm.h
+@@ -0,0 +1,90 @@
++/* SPDX-License-Identifier: GPL-2.0-only */
++#ifndef _MARBLE_IMM_H
++#define _MARBLE_IMM_H
++#ifdef CONFIG_MARBLE_BOOT_TRACE
++
++/* Ukee IPA 5.1. The high opcode byte carries pipeline/command options.
++ * Inspect CPU-owned command bytes before dma_map_single(). Never translate
++ * a DMA address back to a CPU pointer. Keep the wire format unchanged.
++ */
++static inline bool marble_bad_imm(u64 addr, u32 size)
++{
++	return size && (addr < 0x20000000ULL || addr >= 0x40000000ULL ||
++		       size > 0x40000000ULL - addr);
++}
++
++static noinline void marble_imm_decode(const struct ipa3_desc *d, u32 ch,
++				      u32 index, u32 count, unsigned long caller)
++{
++	u64 w[5] = {};
++	u32 op = d->opcode & 0xff;
++	u32 n = d->len;
++	u32 i, tables, bytes;
++	u64 addr;
++
++	if (!d->pyld || !n)
++		return;
++	memcpy(w, d->pyld, min_t(size_t, n, sizeof(w)));
++
++#define CHECK_DST(base, length) do {					\
++	addr = (base);							\
++	bytes = (length);						\
++	if (unlikely(marble_bad_imm(addr, bytes)))			\
++		goto bad;						\
++} while (0)
++	switch (op) {
++	case 12: /* REGISTER_WRITE contains a register offset/value/mask.
++		  * Neither the offset nor an arbitrary value is an IOVA.
++		  */
++		if (n >= 16)
++			pr_debug_ratelimited("IPA REG ch=%u i=%u/%u op=%x w=%016llx,%016llx\n",
++					     ch, index, count, d->opcode, w[0], w[1]);
++		break;
++	case 13: /* REGISTER_READ writes four bytes to sys_addr. */
++		if (n >= 8)
++			CHECK_DST(w[0] >> 32, 4);
++		break;
++	case 19: /* DMA_SHARED_MEM, system pointer in word 1, both directions. */
++		if (n >= 16)
++			CHECK_DST(w[1], (w[0] >> 16) & 0xffff);
++		break;
++	case 17: /* DMA_TASK_32B_ADDR */
++		if (n >= 8)
++			CHECK_DST(w[0] >> 32, (w[0] >> 16) & 0xffff);
++		break;
++	case 3: case 4: case 7: case 8: /* FILTER / ROUTING INIT */
++		if (n >= 24) {
++			CHECK_DST(w[0], w[1] & 0xfff);
++			CHECK_DST(w[2], (w[1] >> 28) & 0xfff);
++		}
++		break;
++	case 9: /* HDR_INIT_LOCAL */
++		if (n >= 12)
++			CHECK_DST(w[0], w[1] & 0xfff);
++		break;
++	case 10: /* HDR_INIT_SYSTEM */
++		if (n >= 8)
++			CHECK_DST(w[0], 1);
++		break;
++	case 5: case 23: /* NAT/CT: exclude local SRAM and disabled tables. */
++		tables = op == 5 ? 4 : 2;
++		if (n < (tables + 1) * 8)
++			break;
++		for (i = 0; i < tables; i++) {
++			u64 flags = w[tables];
++			u32 used = i & 1 ? (flags >> 20) & 0x3ff : (flags >> 8) & 0xfff;
++
++			if (used && !(flags & (1ULL << (4 + i))))
++				CHECK_DST(w[i], 1);
++		}
++		break;
++	default:
++		break;
++	}
++#undef CHECK_DST
++	return;
++bad:
++	marble_imm_record(caller, ch, index, count, d->opcode, addr, bytes, w, n);
++}
++#endif
++#endif
+diff --git a/qcom/opensource/dataipa/drivers/platform/msm/ipa/ipa_v3/rmnet_ipa.c b/qcom/opensource/dataipa/drivers/platform/msm/ipa/ipa_v3/rmnet_ipa.c
+index 0d310949e24844a9a9ac9eddbd7223d2e8aa9404..e40bfcdbf2aa287d353ebbd261d5f2039d67a5bd 100644
+--- a/qcom/opensource/dataipa/drivers/platform/msm/ipa/ipa_v3/rmnet_ipa.c
++++ b/qcom/opensource/dataipa/drivers/platform/msm/ipa/ipa_v3/rmnet_ipa.c
+@@ -3730,7 +3730,7 @@ wan_ioctl_init_err:
+ 	return ret;
+ }
+ 
+-static int ipa3_wwan_remove(struct platform_device *pdev)
++static void ipa3_wwan_remove(struct platform_device *pdev)
+ {
+ 	int ret, j;
+ 
+@@ -3803,7 +3803,6 @@ static int ipa3_wwan_remove(struct platform_device *pdev)
+ 	rmnet_ipa3_ctx->dl_csum_offload_enabled = false;
+ 	atomic_set(&rmnet_ipa3_ctx->is_initialized, 0);
+ 	IPAWANINFO("rmnet_ipa completed deinitialization\n");
+-	return 0;
+ }
+ 
+ /**
+diff --git a/qcom/opensource/dataipa/drivers/platform/msm/ipa/ipa_v3/rmnet_ipa_fd_ioctl.c b/qcom/opensource/dataipa/drivers/platform/msm/ipa/ipa_v3/rmnet_ipa_fd_ioctl.c
+index 5918757ba181b4f8c32cf5d04d0b6d6e6529db86..735ecce05b4041494e856c338ac001b5f34aae95 100644
+--- a/qcom/opensource/dataipa/drivers/platform/msm/ipa/ipa_v3/rmnet_ipa_fd_ioctl.c
++++ b/qcom/opensource/dataipa/drivers/platform/msm/ipa/ipa_v3/rmnet_ipa_fd_ioctl.c
+@@ -550,7 +550,7 @@ static long ipa3_wan_ioctl(struct file *filp,
+ }
+ 
+ #ifdef CONFIG_COMPAT
+-long ipa3_compat_wan_ioctl(struct file *file,
++static long ipa3_compat_wan_ioctl(struct file *file,
+ 		unsigned int cmd,
+ 		unsigned long arg)
+ {
+diff --git a/qcom/opensource/dataipa/drivers/platform/msm/marble_ipa.h b/qcom/opensource/dataipa/drivers/platform/msm/marble_ipa.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..7497fc70e2e72c3ded7651e2ec6208c29851ca28
+--- /dev/null
++++ b/qcom/opensource/dataipa/drivers/platform/msm/marble_ipa.h
+@@ -0,0 +1,68 @@
++/* SPDX-License-Identifier: GPL-2.0-only */
++#ifndef MARBLE_IPA_H
++#define MARBLE_IPA_H
++
++#ifdef CONFIG_MARBLE_BOOT_TRACE
++#include <linux/dma-mapping.h>
++#include <linux/marble_splash.h>
++
++void marble_gsi_bind(unsigned long ch, int client);
++void marble_gsi_direct(unsigned long handle, bool event, u32 wp);
++
++/* Only dynamic AP and uC DMA allocations use this Marble window. */
++static inline void marble_ipa_check(const char *caller, const char *kind, int id,
++				    u64 addr, u64 bytes, bool pool, struct device *dev)
++{
++	int rc;
++
++	if (unlikely(!addr))
++		rc = -EFAULT;
++	else if (pool && unlikely(addr < 0x20000000ULL || addr >= 0x40000000ULL ||
++				  bytes > 0x40000000ULL - addr))
++		rc = -ERANGE;
++	else
++		return;
++
++	marble_ipa_dma(caller, kind, id, addr, bytes, rc, dev ? dev_name(dev) : "-");
++	/* Preserve the hardware ID even if the earlier allocation won the latch. */
++	if (id >= 0)
++		pr_err_ratelimited("IPA %s %s id=%d rc=%d a=%llx n=%llx\n",
++				   caller, kind, id, rc, addr, bytes);
++}
++
++static inline void *marble_ipa_alloc(const char *caller, struct device *uc,
++				     struct device *dev, size_t size,
++				     dma_addr_t *handle, gfp_t flags)
++{
++	void *ptr = dma_alloc_coherent(dev, size, handle, flags);
++
++	if (ptr)
++		marble_ipa_check(caller, dev == uc ? "UC-alloc" : "AP-alloc",
++				 -1, *handle, size, true, dev);
++	else
++		pr_err_ratelimited("IPA %s coherent size=%zu rc=%d\n", caller, size, -ENOMEM);
++	return ptr;
++}
++
++/* Use the existing DMA API check exactly once, including DMA API debugging. */
++static inline int marble_stream_error(const char *caller, const char *kind, int id,
++				      struct device *dev, dma_addr_t addr, size_t len)
++{
++	int rc = dma_mapping_error(dev, addr);
++
++	if (unlikely(rc))
++		marble_ipa_dma(caller, kind, id, addr, len, rc, dev_name(dev));
++	else
++		marble_ipa_check(caller, kind, id, addr, len, true, dev);
++	return rc;
++}
++
++#define ipa_map_error(addr, kind, id, len) \
++	marble_stream_error(__func__, kind, id, ipa3_ctx->pdev, addr, len)
++#define ipa_trace_coherent(...) marble_ipa_alloc(__func__, ipa3_ctx->uc_pdev, __VA_ARGS__)
++#else
++#define ipa_map_error(addr, ...) dma_mapping_error(ipa3_ctx->pdev, addr)
++#define ipa_trace_coherent dma_alloc_coherent
++#endif
++
++#endif

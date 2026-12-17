@@ -1,0 +1,1067 @@
+diff --git a/drivers/power/reset/Kconfig b/drivers/power/reset/Kconfig
+index 8248895ca90389c1db33c7b09e5f5925a9034cee..6a4fcb10e92f20d3777fe49b4f6d925dca83a415 100644
+--- a/drivers/power/reset/Kconfig
++++ b/drivers/power/reset/Kconfig
+@@ -346,3 +346,21 @@ config POWER_MLXBF
+ 	  This driver supports reset or low power mode handling for Mellanox BlueField.
+ 
+ endif
++
++config POWER_RESET_QCOM_DOWNLOAD_MODE
++        tristate "MSM download mode driver"
++        depends on ARCH_QCOM
++        help
++          MSM boards support booting to special download modes after a restart.
++          These modes could be a normal restart, restarting into a
++          ramdump collection mode (CrashDump), or restarting into "emergency
++          download mode".
++
++config POWER_RESET_QCOM_REBOOT_REASON
++        tristate "MSM reboot mode driver"
++        depends on ARCH_QCOM
++        help
++          Support for setting reboot reason on MSM boards.
++          This feature supports commands such as "reboot bootloader"
++          to boot the MSM board to fastboot mode.
++          If unsure, say Y.
+diff --git a/drivers/power/reset/Makefile b/drivers/power/reset/Makefile
+index 51da87e05ce76bc608d961485063555c3ba5d96c..23433d3056af032916dc29bb221dcb3b613521e5 100644
+--- a/drivers/power/reset/Makefile
++++ b/drivers/power/reset/Makefile
+@@ -40,3 +40,7 @@ obj-$(CONFIG_SYSCON_REBOOT_MODE) += syscon-reboot-mode.o
+ obj-$(CONFIG_POWER_RESET_SC27XX) += sc27xx-poweroff.o
+ obj-$(CONFIG_NVMEM_REBOOT_MODE) += nvmem-reboot-mode.o
+ obj-$(CONFIG_POWER_MLXBF) += pwr-mlxbf.o
++
++obj-$(CONFIG_POWER_RESET_QCOM_DOWNLOAD_MODE) += qcom-dload-mode.o
++
++obj-$(CONFIG_POWER_RESET_QCOM_REBOOT_REASON) += qcom-reboot-reason.o
+diff --git a/drivers/power/reset/qcom-dload-mode.c b/drivers/power/reset/qcom-dload-mode.c
+index 067039196052e331c32399635c86ff06152e1f21..3551f91b42cdf957831ac2122f80a1843332c19c 100644
+--- a/drivers/power/reset/qcom-dload-mode.c
++++ b/drivers/power/reset/qcom-dload-mode.c
+@@ -37,6 +37,13 @@ struct qcom_dload {
+ 
+ #define to_qcom_dload(o) container_of(o, struct qcom_dload, kobj)
+ 
++/* The ACK SCM driver packs these values into bits 5:4. */
++enum qcom_download_mode {
++	QCOM_DOWNLOAD_NODUMP = 0,
++	QCOM_DOWNLOAD_FULLDUMP = BIT(0),
++	QCOM_DOWNLOAD_MINIDUMP = BIT(1),
++};
++
+ #define QCOM_DOWNLOAD_BOTHDUMP (QCOM_DOWNLOAD_FULLDUMP | QCOM_DOWNLOAD_MINIDUMP)
+ 
+ static int enable_dump =
+@@ -59,7 +66,8 @@ static int set_download_mode(enum qcom_download_mode mode)
+ 
+ static int set_dump_mode(enum qcom_download_mode mode)
+ {
+-	int ret = 0, temp;
++	int ret = 0;
++	u32 temp;
+ 
+ 	if (enable_dump) {
+ 		ret = set_download_mode(mode);
+@@ -313,7 +321,8 @@ static void __iomem *map_prop_mem(const char *propname)
+ static int qcom_dload_probe(struct platform_device *pdev)
+ {
+ 	struct qcom_dload *poweroff;
+-	int ret, temp;
++	int ret;
++	u32 temp;
+ 
+ 	if (IS_ENABLED(CONFIG_QCOM_MINIDUMP) && !msm_minidump_enabled())
+ 		return -EPROBE_DEFER;
+@@ -363,7 +372,7 @@ static int qcom_dload_probe(struct platform_device *pdev)
+ 	return 0;
+ }
+ 
+-static int qcom_dload_remove(struct platform_device *pdev)
++static void qcom_dload_remove(struct platform_device *pdev)
+ {
+ 	struct qcom_dload *poweroff = platform_get_drvdata(pdev);
+ 
+@@ -375,8 +384,6 @@ static int qcom_dload_remove(struct platform_device *pdev)
+ 
+ 	if (poweroff->dload_dest_addr)
+ 		iounmap(poweroff->dload_dest_addr);
+-
+-	return 0;
+ }
+ 
+ static const struct platform_device_id qcom_dload_id_match[] = {
+diff --git a/drivers/power/reset/qcom-reboot-reason.c b/drivers/power/reset/qcom-reboot-reason.c
+index 015ace57bd9e5b0b382af849c5044410cac8dffe..c59c0814f8c7fde512fefa0c9bb53b10d848fa03 100644
+--- a/drivers/power/reset/qcom-reboot-reason.c
++++ b/drivers/power/reset/qcom-reboot-reason.c
+@@ -39,7 +39,7 @@ static struct poweroff_reason reasons[] = {
+ 	{ "keys clear",			0x06 },
+ 	{ "ffu",				0x41 },
+ 	{ "panic",			0x21 },
+-	{ NULL,				0x20 },	
++	{ NULL,				0x20 },
+ 	{}
+ };
+ 
+@@ -48,6 +48,8 @@ static struct poweroff_reason reasons[] = {
+ 
+ static struct qcom_reboot_reason *ffu_reboot = NULL;
+ 
++int ufs_ffu_reboot_reason_reboot(void *ptr);
++
+ int ufs_ffu_reboot_reason_reboot(void *ptr)
+ {
+ 	char *cmd = ptr;
+@@ -82,7 +84,7 @@ int ufs_ffu_reboot_reason_reboot(void *ptr)
+ 	return NOTIFY_OK;
+ }
+ EXPORT_SYMBOL(ufs_ffu_reboot_reason_reboot);
+- 
++
+ static int qcom_reboot_reason_reboot(struct notifier_block *this,
+ 				     unsigned long event, void *ptr)
+ {
+@@ -162,14 +164,12 @@ static int qcom_reboot_reason_probe(struct platform_device *pdev)
+ 	return 0;
+ }
+ 
+-static int qcom_reboot_reason_remove(struct platform_device *pdev)
++static void qcom_reboot_reason_remove(struct platform_device *pdev)
+ {
+ 	struct qcom_reboot_reason *reboot = platform_get_drvdata(pdev);
+ 
+ 	atomic_notifier_chain_unregister(&panic_notifier_list, &reboot->panic_nb);
+ 	unregister_reboot_notifier(&reboot->reboot_nb);
+-
+-	return 0;
+ }
+ 
+ static const struct of_device_id of_qcom_reboot_reason_match[] = {
+diff --git a/drivers/power/supply/Kconfig b/drivers/power/supply/Kconfig
+index dca4be23ee709581ff8ef68addd8ca2513f7ac93..bc120ddb35d6fca352e9f6a0a4f100e08dcea5cc 100644
+--- a/drivers/power/supply/Kconfig
++++ b/drivers/power/supply/Kconfig
+@@ -1098,3 +1098,16 @@ config FUEL_GAUGE_MM8013
+ 	  capacity, etc.
+ 
+ endif # POWER_SUPPLY
++
++config QTI_BATTERY_CHARGER
++	tristate "QTI Glink battery charger"
++	depends on QTI_PMIC_GLINK && POWER_SUPPLY && QCOM_PANEL_EVENT_NOTIFIER
++	help
++	  Say Y here to enable Qualcomm Technologies, Inc. battery charger
++	  driver which interfaces with the charger firmware running on the
++	  remote subsystem (e.g. DSP) by communicating over PMIC Glink channel
++	  and provides information about the battery, USB and wireless charging
++	  by exposing them as power supply devices.
++
++	  To compile the driver as a module, choose M here: the module will be
++	  called qti_battery_charger_main.
+diff --git a/drivers/power/supply/Makefile b/drivers/power/supply/Makefile
+index 99a820d38197cd00d40ab8a87dfd4f9c0d3f9e7b..c3aa58822f311a32ba4708d6decc94b2e9796e29 100644
+--- a/drivers/power/supply/Makefile
++++ b/drivers/power/supply/Makefile
+@@ -125,3 +125,5 @@ obj-$(CONFIG_CHARGER_SURFACE)	+= surface_charger.o
+ obj-$(CONFIG_BATTERY_UG3105)	+= ug3105_battery.o
+ obj-$(CONFIG_CHARGER_QCOM_SMB2)	+= qcom_smbx.o
+ obj-$(CONFIG_FUEL_GAUGE_MM8013)	+= mm8013.o
++obj-$(CONFIG_QTI_BATTERY_CHARGER)	+= qti_battery_charger_main.o
++qti_battery_charger_main-y += qti_battery_charger.o qti_battery_charger_xiaomi.o
+diff --git a/drivers/power/supply/qti_battery_charger.c b/drivers/power/supply/qti_battery_charger.c
+index dc7d1cb7002b28bf155b3d755b9be69b997e508e..d0f6046b09a30e7fa6471a5eeff84dba4d9d4422 100644
+--- a/drivers/power/supply/qti_battery_charger.c
++++ b/drivers/power/supply/qti_battery_charger.c
+@@ -30,7 +30,7 @@
+ #if defined(CONFIG_DRM_PANEL)
+ static struct drm_panel *active_panel,*active_panel_sec;
+ static void *cookie = NULL, *cookie1=NULL;
+-static int blank_state = 0, sec_blank_state = 1;
++static int blank_state = 1, sec_blank_state = 1;
+ #endif
+ 
+ #include "qti_battery_charger.h"
+@@ -67,6 +67,7 @@ static const int battery_prop_map[BATT_PROP_MAX] = {
+ 	[BATT_PRESENT]		= POWER_SUPPLY_PROP_PRESENT,
+ 	[BATT_CHG_TYPE]		= POWER_SUPPLY_PROP_CHARGE_TYPE,
+ 	[BATT_CAPACITY]		= POWER_SUPPLY_PROP_CAPACITY,
++	[BATT_SOH]		= POWER_SUPPLY_PROP_STATE_OF_HEALTH,
+ 	[BATT_VOLT_OCV]		= POWER_SUPPLY_PROP_VOLTAGE_OCV,
+ 	[BATT_VOLT_NOW]		= POWER_SUPPLY_PROP_VOLTAGE_NOW,
+ 	[BATT_VOLT_MAX]		= POWER_SUPPLY_PROP_VOLTAGE_MAX,
+@@ -1196,19 +1197,6 @@ static enum power_supply_property usb_props[] = {
+ 	POWER_SUPPLY_PROP_TEMP,
+ };
+ 
+-static enum power_supply_usb_type usb_psy_supported_types[] = {
+-	POWER_SUPPLY_USB_TYPE_UNKNOWN,
+-	POWER_SUPPLY_USB_TYPE_SDP,
+-	POWER_SUPPLY_USB_TYPE_DCP,
+-	POWER_SUPPLY_USB_TYPE_CDP,
+-	POWER_SUPPLY_USB_TYPE_ACA,
+-	POWER_SUPPLY_USB_TYPE_C,
+-	POWER_SUPPLY_USB_TYPE_PD,
+-	POWER_SUPPLY_USB_TYPE_PD_DRP,
+-	POWER_SUPPLY_USB_TYPE_PD_PPS,
+-	POWER_SUPPLY_USB_TYPE_APPLE_BRICK_ID,
+-};
+-
+ static struct power_supply_desc usb_psy_desc = {
+ 	.name			= "usb",
+ 	.type			= POWER_SUPPLY_TYPE_USB,
+@@ -1216,8 +1204,16 @@ static struct power_supply_desc usb_psy_desc = {
+ 	.num_properties		= ARRAY_SIZE(usb_props),
+ 	.get_property		= usb_psy_get_prop,
+ 	.set_property		= usb_psy_set_prop,
+-	.usb_types		= usb_psy_supported_types,
+-	.num_usb_types		= ARRAY_SIZE(usb_psy_supported_types),
++	.usb_types = BIT(POWER_SUPPLY_USB_TYPE_UNKNOWN) |
++		     BIT(POWER_SUPPLY_USB_TYPE_SDP) |
++		     BIT(POWER_SUPPLY_USB_TYPE_DCP) |
++		     BIT(POWER_SUPPLY_USB_TYPE_CDP) |
++		     BIT(POWER_SUPPLY_USB_TYPE_ACA) |
++		     BIT(POWER_SUPPLY_USB_TYPE_C) |
++		     BIT(POWER_SUPPLY_USB_TYPE_PD) |
++		     BIT(POWER_SUPPLY_USB_TYPE_PD_DRP) |
++		     BIT(POWER_SUPPLY_USB_TYPE_PD_PPS) |
++		     BIT(POWER_SUPPLY_USB_TYPE_APPLE_BRICK_ID),
+ 	.property_is_writeable	= usb_psy_prop_is_writeable,
+ };
+ 
+@@ -1334,6 +1330,10 @@ static int __battery_psy_set_charge_current(struct battery_chg_dev *bcdev,
+ {
+ 	int rc;
+ 
++	/* Waipio interprets this property as a thermal level, not microamps. */
++	if (bcdev->match_data->use_xm_charging)
++		return -EOPNOTSUPP;
++
+ 	if (bcdev->restrict_chg_en) {
+ 		fcc_ua = min_t(u32, fcc_ua, bcdev->restrict_fcc_ua);
+ 		fcc_ua = min_t(u32, fcc_ua, bcdev->thermal_fcc_ua);
+@@ -1351,21 +1351,45 @@ static int __battery_psy_set_charge_current(struct battery_chg_dev *bcdev,
+ 	return rc;
+ }
+ 
+-#ifndef CONFIG_MI_CHARGER_M81
+-static int battery_psy_apply_thermal_limit_locked(struct battery_chg_dev *bcdev)
++static int xm_apply_thermal_limit_locked(struct battery_chg_dev *bcdev, int user)
+ {
+-	int effective = bcdev->curr_thermal_level > bcdev->user_thermal_level ?
+-			bcdev->curr_thermal_level : bcdev->user_thermal_level;
+-	int rc;
++	int level = max(bcdev->cooling_request, user);
++	int ret;
+ 
+-	rc = write_property_id(bcdev, &bcdev->psy_list[PSY_TYPE_BATTERY],
+-				BATT_CHG_CTRL_LIM, effective);
+-	if (rc < 0)
+-		pr_err("Failed to set ccl:%d, rc=%d\n", effective, rc);
++	lockdep_assert_held(&bcdev->thermal_lock);
+ 
+-	return rc;
++	if (level < 0 || level >= bcdev->num_thermal_levels || level >= MAX_THERMAL_LEVEL)
++		return -EINVAL;
++	if (atomic_read(&bcdev->state) == PMIC_GLINK_STATE_DOWN)
++		return -ENOTCONN;
++
++	ret = write_property_id(bcdev, &bcdev->psy_list[PSY_TYPE_BATTERY],
++				BATT_CHG_CTRL_LIM, level);
++	if (!ret)
++		WRITE_ONCE(bcdev->curr_thermal_level, bcdev->cooling_request);
++
++	return ret;
++}
++
++static int xm_set_cooling_level(struct battery_chg_dev *bcdev, unsigned long level)
++{
++	int prev, ret;
++
++	if (bcdev->num_thermal_levels <= 0 || level >= bcdev->num_thermal_levels ||
++	    level >= MAX_THERMAL_LEVEL)
++		return -EINVAL;
++
++	mutex_lock(&bcdev->thermal_lock);
++	prev = bcdev->cooling_request;
++	bcdev->cooling_request = level;
++	ret = xm_apply_thermal_limit_locked(bcdev, bcdev->user_thermal_level);
++	/* A failed vote must not relax the limit on the next write. */
++	if (ret < 0)
++		bcdev->cooling_request = max(prev, bcdev->cooling_request);
++	mutex_unlock(&bcdev->thermal_lock);
++
++	return ret;
+ }
+-#endif
+ 
+ static int battery_psy_set_charge_current(struct battery_chg_dev *bcdev,
+ 					int val)
+@@ -1389,19 +1413,12 @@ static int battery_psy_set_charge_current(struct battery_chg_dev *bcdev,
+ 	if (val < 0 || val >= bcdev->num_thermal_levels)
+ 		return -EINVAL;
+ 
+-#ifndef CONFIG_MI_CHARGER_M81
+-	mutex_lock(&bcdev->thermal_lock);
+-	bcdev->curr_thermal_level = val;
+-	rc = battery_psy_apply_thermal_limit_locked(bcdev);
+-	mutex_unlock(&bcdev->thermal_lock);
+-#else
+ 	rc = write_property_id(bcdev, &bcdev->psy_list[PSY_TYPE_BATTERY],
+ 				BATT_CHG_CTRL_LIM, val);
+ 	if (rc < 0)
+ 		pr_err("Failed to set ccl:%d, rc=%d\n", val, rc);
+ 
+ 	bcdev->curr_thermal_level = val;
+-#endif
+ 
+ 	pr_err("chg_type=%s tl:=%d  ffc:=%d, pd_verifed:=%d\n",get_usb_type_name(pst->prop[XM_PROP_REAL_TYPE]),
+ 			bcdev->curr_thermal_level, pst->prop[XM_PROP_FASTCHGMODE], pst->prop[XM_PROP_PD_VERIFED]);
+@@ -1426,81 +1443,71 @@ static int battery_psy_set_charge_current(struct battery_chg_dev *bcdev,
+ 	return rc;
+ }
+ 
+-#ifndef CONFIG_MI_CHARGER_M81
+-static bool battery_chg_is_bypass_active(struct battery_chg_dev *bcdev)
++/* The Xiaomi ADSP reports navigation mode in bit 1 of the status. */
++#define XM_SMART_CHG_NAVIGATION BIT(1)
++#define XM_SMART_CHG_ENABLE BIT(0)
++
++static int xm_navigation_mode(struct battery_chg_dev *bcdev)
+ {
+-	struct psy_state *xm_pst = &bcdev->psy_list[PSY_TYPE_XM];
+-	struct psy_state *usb_pst = &bcdev->psy_list[PSY_TYPE_USB];
+-#if IS_ENABLED(CONFIG_MI_WIRELESS)
+-	struct psy_state *wls_pst = &bcdev->psy_list[PSY_TYPE_WLS];
+-#endif
+-	int rc;
++	struct psy_state *pst = &bcdev->psy_list[PSY_TYPE_XM];
++	int ret;
+ 
+-	rc = read_property_id(bcdev, xm_pst, XM_PROP_SMART_CHG);
+-	if (rc < 0 || !(xm_pst->prop[XM_PROP_SMART_CHG] & BIT(1)))
+-		return false;
++	if (atomic_read(&bcdev->state) == PMIC_GLINK_STATE_DOWN)
++		return -ENODATA;
+ 
+-	if (!read_property_id(bcdev, usb_pst, USB_ONLINE) &&
+-	    usb_pst->prop[USB_ONLINE])
+-		return true;
++	ret = read_property_id(bcdev, pst, XM_PROP_SMART_CHG);
++	if (ret < 0)
++		return ret;
+ 
+-#if IS_ENABLED(CONFIG_MI_WIRELESS)
+-	if (!read_property_id(bcdev, wls_pst, WLS_ONLINE) &&
+-	    wls_pst->prop[WLS_ONLINE])
+-		return true;
+-#endif
+-
+-	return false;
++	return !!(pst->prop[XM_PROP_SMART_CHG] & XM_SMART_CHG_NAVIGATION);
+ }
+ 
+-static ssize_t charging_state_show(struct device *dev,
+-				   struct device_attribute *attr, char *buf)
++static int xm_bypass_active(struct battery_chg_dev *bcdev)
+ {
+-	struct power_supply *psy = to_power_supply(dev);
+-	struct battery_chg_dev *bcdev = power_supply_get_drvdata(psy);
+-	/*
+-	 * Matches android.hardware.health.BatteryChargingState:
+-	 * 1 = NORMAL, 4 = LONG_LIFE (triggers Battery Defender shield UI).
+-	 */
+-	int state = battery_chg_is_bypass_active(bcdev) ? 4 : 1;
++	struct psy_state *pst = &bcdev->psy_list[PSY_TYPE_USB];
++	int ret;
++
++	ret = xm_navigation_mode(bcdev);
++	if (ret <= 0)
++		return ret;
++
++	ret = read_property_id(bcdev, pst, USB_ONLINE);
++	if (ret < 0)
++		return ret;
++	if (pst->prop[USB_ONLINE])
++		return 1;
+ 
+-	return sysfs_emit(buf, "%d\n", state);
++	if (!IS_ENABLED(CONFIG_MI_WIRELESS))
++		return 0;
++
++	pst = &bcdev->psy_list[PSY_TYPE_WLS];
++	ret = read_property_id(bcdev, pst, WLS_ONLINE);
++	if (ret < 0)
++		return ret;
++
++	return !!pst->prop[WLS_ONLINE];
+ }
+-static DEVICE_ATTR_RO(charging_state);
+-#endif
+ 
+-static ssize_t state_of_health_show(struct device *dev,
+-				    struct device_attribute *attr, char *buf)
++static ssize_t charging_state_show(struct device *dev,
++				   struct device_attribute *attr, char *buf)
+ {
+-	struct power_supply *psy = to_power_supply(dev);
+-	struct battery_chg_dev *bcdev = power_supply_get_drvdata(psy);
+-	struct psy_state *pst = &bcdev->psy_list[PSY_TYPE_BATTERY];
+-	int rc;
++	struct battery_chg_dev *bcdev = power_supply_get_drvdata(to_power_supply(dev));
++	int active;
+ 
+-	rc = read_property_id(bcdev, pst, BATT_SOH);
+-	if (rc < 0)
+-		return rc;
++	active = xm_bypass_active(bcdev);
++	if (active < 0)
++		return active;
+ 
+-	return sysfs_emit(buf, "%d\n", pst->prop[BATT_SOH]);
++	/* Android BatteryChargingState: LONG_LIFE (4) or NORMAL (1). */
++	return sysfs_emit(buf, "%d\n", active ? 4 : 1);
+ }
+-static DEVICE_ATTR_RO(state_of_health);
++static DEVICE_ATTR_RO(charging_state);
+ 
+-static struct attribute *battery_psy_attrs[] = {
+-#ifndef CONFIG_MI_CHARGER_M81
++static struct attribute *waipio_battery_attrs[] = {
+ 	&dev_attr_charging_state.attr,
+-#endif
+-	&dev_attr_state_of_health.attr,
+-	NULL,
+-};
+-
+-static const struct attribute_group battery_psy_attr_group = {
+-	.attrs = battery_psy_attrs,
+-};
+-
+-static const struct attribute_group *battery_psy_attr_groups[] = {
+-	&battery_psy_attr_group,
+ 	NULL,
+ };
++ATTRIBUTE_GROUPS(waipio_battery);
+ 
+ static int battery_psy_get_prop(struct power_supply *psy,
+ 		enum power_supply_property prop,
+@@ -1553,11 +1560,10 @@ static int battery_psy_get_prop(struct power_supply *psy,
+ 		if (pval->intval == POWER_SUPPLY_STATUS_CHARGING &&
+ 			bcdev->report_power_absent)
+ 			pval->intval = POWER_SUPPLY_STATUS_DISCHARGING;
+-#ifndef CONFIG_MI_CHARGER_M81
+-		else if (pval->intval == POWER_SUPPLY_STATUS_CHARGING &&
+-			battery_chg_is_bypass_active(bcdev))
++		else if (bcdev->match_data->use_xm_charging &&
++			 pval->intval == POWER_SUPPLY_STATUS_CHARGING &&
++			 xm_bypass_active(bcdev) > 0)
+ 			pval->intval = POWER_SUPPLY_STATUS_NOT_CHARGING;
+-#endif
+ 		break;
+ 	case POWER_SUPPLY_PROP_CHARGE_COUNTER:
+ 		pval->intval = pst->prop[prop_id] * 1000;
+@@ -1604,7 +1610,7 @@ static int battery_psy_set_prop(struct power_supply *psy,
+         prop_id = get_property_id(pst, prop);
+         if (prop_id < 0)
+             return prop_id;
+-  
++
+ 	switch (prop) {
+ 	case POWER_SUPPLY_PROP_CHARGE_CONTROL_START_THRESHOLD:
+ 		return battery_psy_set_charge_start_threshold(bcdev,
+@@ -1683,6 +1689,7 @@ static const struct power_supply_desc batt_psy_desc = {
+ static enum power_supply_property battery_props_waipio[] = {
+ 	POWER_SUPPLY_PROP_STATUS,
+ 	POWER_SUPPLY_PROP_HEALTH,
++	POWER_SUPPLY_PROP_STATE_OF_HEALTH,
+ 	POWER_SUPPLY_PROP_PRESENT,
+ 	POWER_SUPPLY_PROP_CHARGE_TYPE,
+ 	POWER_SUPPLY_PROP_CAPACITY,
+@@ -1728,6 +1735,7 @@ static const struct battery_chg_match_data battery_chg_match_data_waipio = {
+ 	.wls_psy_desc		= &wls_psy_desc_waipio,
+ 	/* The Xiaomi ADSP firmware asserts on the charge control and later properties */
+ 	.batt_prop_count	= BATT_CHG_CTRL_EN,
++	.use_xm_charging	= true,
+ };
+ 
+ #if defined(CONFIG_BQ_FUEL_GAUGE)
+@@ -1779,14 +1787,14 @@ static int battery_chg_init_psy(struct battery_chg_dev *bcdev)
+ 	int rc;
+ 
+ 	psy_cfg.drv_data = bcdev;
+-	psy_cfg.of_node = bcdev->dev->of_node;
+-	psy_cfg.attr_grp = battery_psy_attr_groups;
++	psy_cfg.fwnode = dev_fwnode(bcdev->dev);
++	if (bcdev->match_data->use_xm_charging)
++		psy_cfg.attr_grp = waipio_battery_groups;
+ 
+ 	bcdev->psy_list[PSY_TYPE_BATTERY].psy =
+ 		devm_power_supply_register(bcdev->dev,
+ 						bcdev->match_data->batt_psy_desc,
+ 						&psy_cfg);
+-	psy_cfg.attr_grp = NULL;
+ 	if (IS_ERR(bcdev->psy_list[PSY_TYPE_BATTERY].psy)) {
+ 		rc = PTR_ERR(bcdev->psy_list[PSY_TYPE_BATTERY].psy);
+ 		bcdev->psy_list[PSY_TYPE_BATTERY].psy = NULL;
+@@ -1799,6 +1807,7 @@ static int battery_chg_init_psy(struct battery_chg_dev *bcdev)
+ 					psy, &psy_tzd_ops, NULL);
+ #endif
+ 
++	psy_cfg.attr_grp = NULL;
+ 	bcdev->psy_list[PSY_TYPE_USB].psy =
+ 		devm_power_supply_register(bcdev->dev, &usb_psy_desc, &psy_cfg);
+ 	if (IS_ERR(bcdev->psy_list[PSY_TYPE_USB].psy)) {
+@@ -1837,7 +1846,15 @@ static void battery_chg_subsys_up_work(struct work_struct *work)
+ 	 */
+ 	msleep(200);
+ 
+-	if (bcdev->last_fcc_ua) {
++	if (bcdev->match_data->use_xm_charging) {
++		mutex_lock(&bcdev->thermal_lock);
++		if (bcdev->cooling_request || bcdev->user_thermal_level) {
++			rc = xm_apply_thermal_limit_locked(bcdev, bcdev->user_thermal_level);
++			if (rc < 0)
++				dev_err(bcdev->dev, "Failed to restore charge level: %d\n", rc);
++		}
++		mutex_unlock(&bcdev->thermal_lock);
++	} else if (bcdev->last_fcc_ua) {
+ 		rc = __battery_psy_set_charge_current(bcdev,
+ 				bcdev->last_fcc_ua);
+ 		if (rc < 0)
+@@ -1852,13 +1869,6 @@ static void battery_chg_subsys_up_work(struct work_struct *work)
+ 			pr_err("Failed to set ICL(%u uA), rc=%d\n",
+ 				bcdev->usb_icl_ua, rc);
+ 	}
+-
+-#ifndef CONFIG_MI_CHARGER_M81
+-	mutex_lock(&bcdev->thermal_lock);
+-	if (bcdev->curr_thermal_level > 0 || bcdev->user_thermal_level > 0)
+-		battery_psy_apply_thermal_limit_locked(bcdev);
+-	mutex_unlock(&bcdev->thermal_lock);
+-#endif
+ }
+ 
+ static int wireless_fw_send_firmware(struct battery_chg_dev *bcdev,
+@@ -2246,14 +2256,8 @@ static ssize_t restrict_cur_store(const struct class *c,
+ 	int rc;
+ 	u32 fcc_ua, prev_fcc_ua;
+ 
+-#ifndef CONFIG_MI_CHARGER_M81
+-	/*
+-	 * The Xiaomi ADSP firmware takes a thermal level index on
+-	 * BATT_CHG_CTRL_LIM, not a current in uA (see
+-	 * battery_psy_set_charge_current()), and does not bound check it.
+-	 */
+-	return -EOPNOTSUPP;
+-#endif
++	if (bcdev->match_data->use_xm_charging)
++		return -EOPNOTSUPP;
+ 
+ 	if (kstrtou32(buf, 0, &fcc_ua) || fcc_ua > bcdev->thermal_fcc_ua)
+ 		return -EINVAL;
+@@ -2291,10 +2295,8 @@ static ssize_t restrict_chg_store(const struct class *c,
+ 	int rc;
+ 	bool val;
+ 
+-#ifndef CONFIG_MI_CHARGER_M81
+-	/* Same as restrict_cur: BATT_CHG_CTRL_LIM is a thermal level index */
+-	return -EOPNOTSUPP;
+-#endif
++	if (bcdev->match_data->use_xm_charging)
++		return -EOPNOTSUPP;
+ 
+ 	if (kstrtobool(buf, &val))
+ 		return -EINVAL;
+@@ -2572,24 +2574,25 @@ static ssize_t charging_enabled_store(const struct class *c,
+ 	if (kstrtobool(buf, &val))
+ 		return -EINVAL;
+ 
+-#ifndef CONFIG_MI_CHARGER_M81
+-	/*
+-	 * Use the firmware "smart charging" navigation mode: bit 1 selects
+-	 * the mode, bit 0 enables it and bits 23:16 hold the SoC threshold
+-	 * (0 = stop right away). While it is active the firmware votes the
+-	 * battery charge current to 0 and leaves the USB input alone, so the
+-	 * device runs from the charger (bypass charging).
+-	 */
+-	rc = write_property_id(bcdev, &bcdev->psy_list[PSY_TYPE_XM],
+-				XM_PROP_SMART_CHG, val ? 0x2 : 0x3);
+-	if (rc < 0)
+-		return rc;
++	if (bcdev->match_data->use_xm_charging) {
++		u32 mode = XM_SMART_CHG_NAVIGATION;
+ 
+-	if (bcdev->psy_list[PSY_TYPE_BATTERY].psy)
+-		power_supply_changed(bcdev->psy_list[PSY_TYPE_BATTERY].psy);
++		if (atomic_read(&bcdev->state) == PMIC_GLINK_STATE_DOWN)
++			return -ENOTCONN;
+ 
+-	return count;
+-#endif
++		/* Enabling charging clears navigation mode at the ADSP. */
++		if (!val)
++			mode |= XM_SMART_CHG_ENABLE;
++
++		rc = write_property_id(bcdev, &bcdev->psy_list[PSY_TYPE_XM],
++				       XM_PROP_SMART_CHG, mode);
++		if (rc < 0)
++			return rc;
++
++		if (bcdev->psy_list[PSY_TYPE_BATTERY].psy)
++			power_supply_changed(bcdev->psy_list[PSY_TYPE_BATTERY].psy);
++		return count;
++	}
+ 
+ 	if (val) {
+ 		/*
+@@ -2624,68 +2627,69 @@ static ssize_t charging_enabled_show(const struct class *c,
+ 	struct battery_chg_dev *bcdev = container_of(c, struct battery_chg_dev,
+ 						battery_class);
+ 	bool val;
+-#ifndef CONFIG_MI_CHARGER_M81
+-	struct psy_state *pst = &bcdev->psy_list[PSY_TYPE_XM];
+-	int rc;
+ 
+-	/* Reads back a status mask: bit 1 = navigation mode active */
+-	rc = read_property_id(bcdev, pst, XM_PROP_SMART_CHG);
+-	if (rc < 0)
+-		return rc;
++	if (bcdev->match_data->use_xm_charging) {
++		int active = xm_navigation_mode(bcdev);
++
++		if (active < 0)
++			return active;
++
++		return sysfs_emit(buf, "%d\n", !active);
++	}
+ 
+-	val = !(pst->prop[XM_PROP_SMART_CHG] & BIT(1));
+-#else
+ 	val = !bcdev->restrict_chg_en && bcdev->restrict_fcc_ua;
+-#endif
+ 
+ 	return scnprintf(buf, PAGE_SIZE, "%d\n", val);
+ }
+ static CLASS_ATTR_RW(charging_enabled);
+ 
+-#ifndef CONFIG_MI_CHARGER_M81
+ static ssize_t charge_thermal_limit_store(const struct class *c,
+ 					  const struct class_attribute *attr,
+ 					  const char *buf, size_t count)
+ {
+-	struct battery_chg_dev *bcdev = container_of(c, struct battery_chg_dev,
+-						battery_class);
+-	int max_levels = bcdev->num_thermal_levels > 0 ?
+-			 bcdev->num_thermal_levels : MAX_THERMAL_LEVEL;
+-	int val, prev, rc;
+-
+-	if (kstrtoint(buf, 0, &val))
+-		return -EINVAL;
++	struct battery_chg_dev *bcdev = container_of(c, struct battery_chg_dev, battery_class);
++	int val, ret;
+ 
+-	if (val < 0 || val >= max_levels)
++	ret = kstrtoint(buf, 0, &val);
++	if (ret < 0)
++		return ret;
++	if (val < 0 || val >= bcdev->num_thermal_levels || val >= MAX_THERMAL_LEVEL)
+ 		return -EINVAL;
+ 
+ 	mutex_lock(&bcdev->thermal_lock);
+-	prev = bcdev->user_thermal_level;
+-	bcdev->user_thermal_level = val;
+-	rc = battery_psy_apply_thermal_limit_locked(bcdev);
+-	if (rc < 0)
+-		bcdev->user_thermal_level = prev;
++	ret = xm_apply_thermal_limit_locked(bcdev, val);
++	if (!ret)
++		bcdev->user_thermal_level = val;
+ 	mutex_unlock(&bcdev->thermal_lock);
+ 
+-	return rc < 0 ? rc : count;
++	if (ret < 0)
++		return ret;
++
++	return count;
+ }
+ 
+ static ssize_t charge_thermal_limit_show(const struct class *c,
+-					 const struct class_attribute *attr,
+-					 char *buf)
++					 const struct class_attribute *attr, char *buf)
+ {
+-	struct battery_chg_dev *bcdev = container_of(c, struct battery_chg_dev,
+-						battery_class);
++	struct battery_chg_dev *bcdev = container_of(c, struct battery_chg_dev, battery_class);
+ 	int val;
+ 
+ 	mutex_lock(&bcdev->thermal_lock);
+ 	val = bcdev->user_thermal_level;
+ 	mutex_unlock(&bcdev->thermal_lock);
+ 
+-	return scnprintf(buf, PAGE_SIZE, "%d\n", val);
++	return sysfs_emit(buf, "%d\n", val);
+ }
+ static CLASS_ATTR_RW(charge_thermal_limit);
+-#endif
++
++static struct attribute *waipio_charger_attrs[] = {
++	&class_attr_charge_thermal_limit.attr,
++	NULL,
++};
++
++static const struct attribute_group waipio_charger_group = {
++	.attrs = waipio_charger_attrs,
++};
+ 
+ static struct attribute *battery_class_attrs[] = {
+ 	&class_attr_soh.attr,
+@@ -2709,9 +2713,6 @@ static struct attribute *battery_class_attrs[] = {
+ 	&class_attr_charge_control_en.attr,
+ 	&class_attr_battery_parallel_cell_count.attr,
+ 	&class_attr_charging_enabled.attr,
+-#ifndef CONFIG_MI_CHARGER_M81
+-	&class_attr_charge_thermal_limit.attr,
+-#endif
+ 	NULL,
+ };
+ 
+@@ -2721,6 +2722,13 @@ static const struct attribute_group battery_class_group = {
+ 
+ extern const struct attribute_group xiaomi_battery_class_group;
+ 
++static const struct attribute_group *waipio_charger_groups[] = {
++	&battery_class_group,
++	&xiaomi_battery_class_group,
++	&waipio_charger_group,
++	NULL,
++};
++
+ static const struct attribute_group *battery_class_groups[] = {
+ 	&battery_class_group,
+ 	&xiaomi_battery_class_group,
+@@ -2941,7 +2949,13 @@ battery_chg_get_max_charge_cntl_limit(struct thermal_cooling_device *tcd,
+ {
+ 	struct battery_chg_dev *bcdev = tcd->devdata;
+ 
+-	*state = bcdev->num_thermal_levels;
++	if (bcdev->match_data->use_xm_charging) {
++		if (bcdev->num_thermal_levels <= 0)
++			return -EINVAL;
++		*state = min(bcdev->num_thermal_levels, MAX_THERMAL_LEVEL) - 1;
++	} else {
++		*state = bcdev->num_thermal_levels;
++	}
+ 
+ 	return 0;
+ }
+@@ -2952,7 +2966,7 @@ battery_chg_get_cur_charge_cntl_limit(struct thermal_cooling_device *tcd,
+ {
+ 	struct battery_chg_dev *bcdev = tcd->devdata;
+ 
+-	*state = bcdev->curr_thermal_level;
++	*state = READ_ONCE(bcdev->curr_thermal_level);
+ 
+ 	return 0;
+ }
+@@ -2973,7 +2987,7 @@ static void xm_batt_update_work(struct work_struct *work)
+ 	if (state)
+ 		interval = BATT_UPDATE_PERIOD_20S;
+ 
+-	pr_debug("batt_update_work: batt_temp:%d blank_state:%d\n",
++	pr_err("batt_update_work: batt_temp:%d blank_state:%d\n",
+ 		pst->prop[XM_PROP_THERMAL_TEMP] * 100, state);
+ 	schedule_delayed_work(&bcdev->batt_update_work, interval * HZ);
+ }
+@@ -3202,8 +3216,6 @@ static int charger_notifier_event(struct notifier_block *notifier,
+ }
+ #endif /* !CONFIG_MI_CHARGER_M81 */
+ 
+-extern void generate_xm_charge_uvent(struct work_struct *work);
+-extern void xm_charger_debug_info_print_work(struct work_struct *work);
+ extern struct device_type dev_type_xiaomi_uevent;
+ 
+ static int battery_chg_shutdown(struct notifier_block *nb, unsigned long code,
+@@ -3234,6 +3246,9 @@ battery_chg_set_cur_charge_cntl_limit(struct thermal_cooling_device *tcd,
+ {
+ 	struct battery_chg_dev *bcdev = tcd->devdata;
+ 
++	if (bcdev->match_data->use_xm_charging)
++		return xm_set_cooling_level(bcdev, state);
++
+ 	return battery_psy_set_charge_current(bcdev, (int)state);
+ }
+ 
+@@ -3304,10 +3319,8 @@ static int battery_chg_probe(struct platform_device *pdev)
+ 	bcdev->psy_list[PSY_TYPE_XM].version =
+ 		devm_kzalloc(&pdev->dev, MAX_STR_LEN, GFP_KERNEL);
+ 
+-	mutex_init(&bcdev->rw_lock);
+-#ifndef CONFIG_MI_CHARGER_M81
+ 	mutex_init(&bcdev->thermal_lock);
+-#endif
++	mutex_init(&bcdev->rw_lock);
+ 	init_rwsem(&bcdev->state_sem);
+ 	init_completion(&bcdev->ack);
+ 	init_completion(&bcdev->fw_buf_ack);
+@@ -3381,7 +3394,10 @@ static int battery_chg_probe(struct platform_device *pdev)
+ 		goto error;
+ 
+ 	bcdev->battery_class.name = "qcom-battery";
+-	bcdev->battery_class.class_groups = battery_class_groups;
++	if (bcdev->match_data->use_xm_charging)
++		bcdev->battery_class.class_groups = waipio_charger_groups;
++	else
++		bcdev->battery_class.class_groups = battery_class_groups;
+ 	rc = class_register(&bcdev->battery_class);
+ 	if (rc < 0) {
+ 		dev_err(dev, "Failed to create battery_class rc=%d\n", rc);
+@@ -3458,7 +3474,7 @@ reg_error:
+ 	return rc;
+ }
+ 
+-static int battery_chg_remove(struct platform_device *pdev)
++static void battery_chg_remove(struct platform_device *pdev)
+ {
+ 	struct battery_chg_dev *bcdev = platform_get_drvdata(pdev);
+ 
+@@ -3494,8 +3510,6 @@ static int battery_chg_remove(struct platform_device *pdev)
+ 		}
+ 	}
+ #endif
+-
+-	return 0;
+ }
+ 
+ static const struct of_device_id battery_chg_match_table[] = {
+diff --git a/drivers/power/supply/qti_battery_charger.h b/drivers/power/supply/qti_battery_charger.h
+index cb2a130fb712c1ee09ca5aa7c8dc8a1a3ba2b3a8..f7777b415f048f67493364806ce059e3b2f36c78 100644
+--- a/drivers/power/supply/qti_battery_charger.h
++++ b/drivers/power/supply/qti_battery_charger.h
+@@ -581,6 +581,7 @@ struct battery_chg_match_data {
+ 	const struct power_supply_desc	*batt_psy_desc;
+ 	const struct power_supply_desc	*wls_psy_desc;
+ 	u32				batt_prop_count;
++	bool				use_xm_charging;
+ };
+ 
+ struct battery_chg_dev {
+@@ -597,6 +598,10 @@ struct battery_chg_dev {
+ 	void				*notifier_cookie;
+ 	u32				*thermal_levels;
+ 	const char			*wls_fw_name;
++	/* Serialize cooling and user votes, including ADSP restart replay. */
++	struct mutex			thermal_lock;
++	int				cooling_request;
++	int				user_thermal_level;
+ 	int				curr_thermal_level;
+ 	int				curr_wlsthermal_level;
+ 	int				num_thermal_levels;
+@@ -667,8 +672,6 @@ struct battery_chg_dev {
+ #ifndef CONFIG_MI_CHARGER_M81
+ 	int thermal_board_temp;
+ 	struct notifier_block chg_nb;
+-	struct mutex thermal_lock;
+-	int user_thermal_level;
+ #endif /* !#ifndef CONFIG_MI_CHARGER_M81 */
+ };
+ 
+@@ -681,3 +684,26 @@ extern struct srcu_notifier_head charger_notifier;
+ extern int charger_reg_notifier(struct notifier_block *nb);
+ extern int charger_unreg_notifier(struct notifier_block *nb);
+ extern int charger_notifier_call_cnain(unsigned long event,int val);
++
++extern int battery_chg_write(struct battery_chg_dev *bcdev, void *data,
++			     int len);
++extern int write_property_id(struct battery_chg_dev *bcdev,
++			     struct psy_state *pst, u32 prop_id, u32 val);
++extern int read_property_id(struct battery_chg_dev *bcdev,
++			    struct psy_state *pst, u32 prop_id);
++extern int usb_psy_get_prop(struct power_supply *psy,
++			    enum power_supply_property prop,
++			    union power_supply_propval *pval);
++extern const char *get_usb_type_name(u32 usb_type);
++extern int get_property_id(struct psy_state *pst,
++			    enum power_supply_property prop);
++extern int wls_psy_get_prop(struct power_supply *psy,
++		        enum power_supply_property prop,
++		        union power_supply_propval *pval);
++
++extern void generate_xm_charge_uvent(struct work_struct *work);
++extern void xm_charger_debug_info_print_work(struct work_struct *work);
++int pen_charge_state_notifier_register_client(struct notifier_block *nb);
++int pen_charge_state_notifier_unregister_client(struct notifier_block *nb);
++int current_battery_level_notifier_register_client(struct notifier_block *nb);
++int current_battery_level_notifier_unregister_client(struct notifier_block *nb);
+diff --git a/drivers/power/supply/qti_battery_charger_xiaomi.c b/drivers/power/supply/qti_battery_charger_xiaomi.c
+index a46ce047a724a5e9d7f733ac73606664c08c281c..03486253b29c279556e60531f4e934ce4cda019b 100644
+--- a/drivers/power/supply/qti_battery_charger_xiaomi.c
++++ b/drivers/power/supply/qti_battery_charger_xiaomi.c
+@@ -16,22 +16,6 @@
+ 
+ #include "qti_battery_charger.h"
+ 
+-extern int battery_chg_write(struct battery_chg_dev *bcdev, void *data,
+-			     int len);
+-extern int write_property_id(struct battery_chg_dev *bcdev,
+-			     struct psy_state *pst, u32 prop_id, u32 val);
+-extern int read_property_id(struct battery_chg_dev *bcdev,
+-			    struct psy_state *pst, u32 prop_id);
+-extern int usb_psy_get_prop(struct power_supply *psy,
+-			    enum power_supply_property prop,
+-			    union power_supply_propval *pval);
+-extern const char *get_usb_type_name(u32 usb_type);
+-extern int get_property_id(struct psy_state *pst,
+-			    enum power_supply_property prop);
+-extern int wls_psy_get_prop(struct power_supply *psy,
+-		        enum power_supply_property prop,
+-		        union power_supply_propval *pval);
+-
+ extern const char *const power_supply_usb_type_text[];
+ 
+ static const char * const power_supply_usbc_text[] = {
+@@ -47,7 +31,7 @@ static const char * const power_supply_usbc_text[] = {
+ 	"Powered cable w/o sink",
+ };
+ 
+-int StringToHex(char *str, unsigned char *out, unsigned int *outlen)
++static int StringToHex(char *str, unsigned char *out, unsigned int *outlen)
+ {
+ 	char *p = str;
+ 	char high = 0, low = 0;
+@@ -262,7 +246,7 @@ static ssize_t quick_charge_type_show(const struct class *c,
+ 	if (rc < 0)
+ 		return rc;
+ 	batt_health = pst->prop[BATT_HEALTH];
+-	if ((batt_health == POWER_SUPPLY_HEALTH_COLD) || (batt_health == POWER_SUPPLY_HEALTH_WARM) 
++	if ((batt_health == POWER_SUPPLY_HEALTH_COLD) || (batt_health == POWER_SUPPLY_HEALTH_WARM)
+ 		|| (batt_health == POWER_SUPPLY_HEALTH_OVERHEAT) || (batt_health == POWER_SUPPLY_HEALTH_OVERVOLTAGE))
+ 		return scnprintf(buf, PAGE_SIZE, "%u", result);
+ 
+@@ -382,9 +366,9 @@ static ssize_t wls_debug_store(const struct class *c,
+ 	req_msg.hdr.owner = MSG_OWNER_BC;
+ 	req_msg.hdr.type = MSG_TYPE_REQ_RESP;
+ 	req_msg.hdr.opcode = pst->opcode_set;
+-	
++
+ 	memset(req_msg.data, '\0', sizeof(req_msg.data));
+-	memcpy(req_msg.data, buf, min(count, sizeof(req_msg.data) - 1));
++	strncpy(req_msg.data, buf, count);
+ 
+ 	rc = battery_chg_write(bcdev, &req_msg, sizeof(req_msg));
+ 	if (rc < 0)
+@@ -530,29 +514,21 @@ static ssize_t verify_digest_store(const struct class *c,
+ 	struct battery_chg_dev *bcdev = container_of(c, struct battery_chg_dev,
+ 						battery_class);
+ 	u8 random_1s[BATTERY_DIGEST_LEN + 1] = {0};
+-	char kbuf_1s[2 * BATTERY_DIGEST_LEN + 1] = {0};
++	char kbuf_1s[70] = {0};
+ 	u8 random_2s[BATTERY_DIGEST_LEN + 1] = {0};
+ 	char kbuf_2s[2 * BATTERY_DIGEST_LEN + 1] = {0};
+ 	int rc;
+ 	int i;
+-	size_t copy_len;
+-
+-	if (!count)
+-		return -EINVAL;
+ 
+ 	if (bcdev->support_2s_charging) {
+ 		memset(kbuf_2s, 0, sizeof(kbuf_2s));
+-		strscpy(kbuf_2s, buf, sizeof(kbuf_2s));
++		strscpy(kbuf_2s, buf, 2 * BATTERY_DIGEST_LEN + 1);
+ 		StringToHex(kbuf_2s, random_2s, &i);
+ 		rc = write_verify_digest_prop_id(bcdev, &bcdev->psy_list[PSY_TYPE_XM],
+ 				XM_PROP_VERIFY_DIGEST, random_2s);
+ 	} else {
+-		copy_len = count;
+-		if (buf[copy_len - 1] == '\n')
+-			copy_len--;
+-		copy_len = min(copy_len, sizeof(kbuf_1s) - 1);
+ 		memset(kbuf_1s, 0, sizeof(kbuf_1s));
+-		memcpy(kbuf_1s, buf, copy_len);
++		strncpy(kbuf_1s, buf, count - 1);
+ 		StringToHex(kbuf_1s, random_1s, &i);
+ 		rc = write_verify_digest_prop_id(bcdev, &bcdev->psy_list[PSY_TYPE_XM],
+ 				XM_PROP_VERIFY_DIGEST, random_1s);
+@@ -1463,16 +1439,13 @@ static ssize_t request_vdm_cmd_store(const struct class *c,
+ 	struct battery_chg_dev *bcdev = container_of(c, struct battery_chg_dev,
+ 						battery_class);
+ 	int cmd, ret;
+-	unsigned char buffer[64] = {0};
+-	unsigned char data[32] = {0};
+-	int ccount = 0;
++	unsigned char buffer[64];
++	unsigned char data[32];
++	int ccount;
+ 
+-	ret = sscanf(buf, "%d,%63s", &cmd, buffer);
+-	if (ret < 1)
+-		return -EINVAL;
++	ret = sscanf(buf, "%d,%s\n", &cmd, buffer);
+ 
+-	if (ret == 2)
+-		StringToHex(buffer, data, &ccount);
++	StringToHex(buffer, data, &ccount);
+ 	usbpd_request_vdm_cmd(bcdev, cmd, (unsigned int *)data);
+ 	return count;
+ }
+@@ -1497,30 +1470,30 @@ static ssize_t request_vdm_cmd_show(const struct class *c,
+ 
+ 	switch (cmd){
+ 	  case USBPD_UVDM_CHARGER_VERSION:
+-	  	prop_id = XM_PROP_VDM_CMD_CHARGER_VERSION;
++		prop_id = XM_PROP_VDM_CMD_CHARGER_VERSION;
+ 		rc = read_property_id(bcdev, pst, prop_id);
+ 		return snprintf(buf, PAGE_SIZE, "%d,%d", cmd, pst->prop[prop_id]);
+-	  	break;
++		break;
+ 	  case USBPD_UVDM_CHARGER_TEMP:
+-	  	prop_id = XM_PROP_VDM_CMD_CHARGER_TEMP;
++		prop_id = XM_PROP_VDM_CMD_CHARGER_TEMP;
+ 		rc = read_property_id(bcdev, pst, prop_id);
+ 		return snprintf(buf, PAGE_SIZE, "%d,%d", cmd, pst->prop[prop_id]);
+-	  	break;
++		break;
+ 	  case USBPD_UVDM_CHARGER_VOLTAGE:
+-	  	prop_id = XM_PROP_VDM_CMD_CHARGER_VOLTAGE;
++		prop_id = XM_PROP_VDM_CMD_CHARGER_VOLTAGE;
+ 		rc = read_property_id(bcdev, pst, prop_id);
+ 		return snprintf(buf, PAGE_SIZE, "%d,%d", cmd, pst->prop[prop_id]);
+-	  	break;
++		break;
+ 	  case USBPD_UVDM_CONNECT:
+ 	  case USBPD_UVDM_DISCONNECT:
+ 	  case USBPD_UVDM_SESSION_SEED:
+ 	  case USBPD_UVDM_VERIFIED:
+ 	  case USBPD_UVDM_REMOVE_COMPENSATION:
+ 	  case USBPD_UVDM_REVERSE_AUTHEN:
+-	  	return snprintf(buf, PAGE_SIZE, "%d,Null", cmd);
+-	  	break;
++		return snprintf(buf, PAGE_SIZE, "%d,Null", cmd);
++		break;
+ 	  case USBPD_UVDM_AUTHENTICATION:
+-	  	prop_id = XM_PROP_VDM_CMD_AUTHENTICATION;
++		prop_id = XM_PROP_VDM_CMD_AUTHENTICATION;
+ 		rc = read_ss_auth_property_id(bcdev, pst, prop_id);
+ 		if (rc < 0)
+ 			return rc;
+@@ -1530,7 +1503,7 @@ static ssize_t request_vdm_cmd_show(const struct class *c,
+ 			strlcat(str_buf, data, sizeof(str_buf));
+ 		}
+ 		return snprintf(buf, PAGE_SIZE, "%d,%s", cmd, str_buf);
+-	  	break;
++		break;
+ 	  default:
+ 		break;
+ 	}
+@@ -2765,7 +2738,7 @@ static ssize_t server_sn_show(const struct class *c,
+ 			return rc;
+ 		test[i] = pst->prop[XM_PROP_SERVER_SN];
+ 	}
+-	return scnprintf(buf, PAGE_SIZE, "0x%0x 0x%0x 0x%0x 0x%0x 0x%0x 0x%0x 0x%0x 0x%0x 0x%0x 0x%0x 0x%0x 0x%0x 0x%0x 0x%0x 0x%0x 0x%0x 0x%0x 0x%0x 0x%0x 0x%0x 0x%0x 0x%0x 0x%0x 0x%0x 0x%0x 0x%0x 0x%0x 0x%0x 0x%0x 0x%0x 0x%0x 0x%0x\n", 
++	return scnprintf(buf, PAGE_SIZE, "0x%0x 0x%0x 0x%0x 0x%0x 0x%0x 0x%0x 0x%0x 0x%0x 0x%0x 0x%0x 0x%0x 0x%0x 0x%0x 0x%0x 0x%0x 0x%0x 0x%0x 0x%0x 0x%0x 0x%0x 0x%0x 0x%0x 0x%0x 0x%0x 0x%0x 0x%0x 0x%0x 0x%0x 0x%0x 0x%0x 0x%0x 0x%0x\n",
+ 		(test[0]>>24)&0xff, (test[0]>>16)&0xff, (test[0]>>8)&0xff, (test[0]>>0)&0xff,
+ 		(test[1]>>24)&0xff, (test[1]>>16)&0xff, (test[1]>>8)&0xff, (test[1]>>0)&0xff,
+ 		(test[2]>>24)&0xff, (test[2]>>16)&0xff, (test[2]>>8)&0xff, (test[2]>>0)&0xff,

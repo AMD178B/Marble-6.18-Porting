@@ -1,0 +1,67 @@
+diff --git a/qcom/opensource/synx-kernel-v1/msm/Kbuild b/qcom/opensource/synx-kernel-v1/msm/Kbuild
+index e4a76173e529a8f7751c48f88519831cfcbb2a55..de44f8116c48c61b513f2a98563cad67a6f43fd3 100644
+--- a/qcom/opensource/synx-kernel-v1/msm/Kbuild
++++ b/qcom/opensource/synx-kernel-v1/msm/Kbuild
+@@ -33,7 +33,10 @@ obj-m += synx/ipclite.o
+ obj-m += synx-driver.o
+ synx-driver-objs := synx/synx_v2.o synx/synx_global_v2.o synx/synx_util_v2.o synx/synx_debugfs_v2.o
+ else
++# Match official waipio.bzl: legacy ipclite is not a waipio target.
++ifneq ($(CONFIG_ARCH_WAIPIO), y)
+ obj-m += synx/ipclite.o
++endif
+ obj-m += synx/qcom_ipc_lite.o
+ obj-m += synx-driver.o
+ synx-driver-objs := synx/synx.o synx/synx_util.o synx/synx_debugfs.o
+diff --git a/qcom/opensource/synx-kernel-v1/msm/synx/qcom_ipc_lite.c b/qcom/opensource/synx-kernel-v1/msm/synx/qcom_ipc_lite.c
+index 6645fd99b4fae076cf00d4f8d0599bb434ec728e..8b4ec70f89e520317597713b37afdd58374fd113 100644
+--- a/qcom/opensource/synx-kernel-v1/msm/synx/qcom_ipc_lite.c
++++ b/qcom/opensource/synx-kernel-v1/msm/synx/qcom_ipc_lite.c
+@@ -107,4 +107,5 @@ static struct rpmsg_driver ipc_lite_rpmsg_client = {
+ 
+ module_rpmsg_driver(ipc_lite_rpmsg_client);
+ 
++MODULE_DESCRIPTION("Qualcomm IPC Lite for Waipio Synx v1");
+ MODULE_LICENSE("GPL");
+diff --git a/qcom/opensource/synx-kernel-v1/msm/synx/synx.c b/qcom/opensource/synx-kernel-v1/msm/synx/synx.c
+index 3a68582208b35c96dbf941a18b09acd7db856811..747c1861296c9161161ddad7529582c38e7b3d50 100644
+--- a/qcom/opensource/synx-kernel-v1/msm/synx/synx.c
++++ b/qcom/opensource/synx-kernel-v1/msm/synx/synx.c
+@@ -21,6 +21,9 @@
+ 
+ struct synx_device *synx_dev;
+ 
++void synx_external_callback(s32 sync_obj, int status, void *data);
++void synx_fence_release(struct dma_fence *fence);
++
+ void synx_external_callback(s32 sync_obj, int status, void *data)
+ {
+ 	int rc;
+@@ -93,12 +96,12 @@ fail:
+ }
+ EXPORT_SYMBOL_GPL(synx_external_callback);
+ 
+-bool synx_fence_enable_signaling(struct dma_fence *fence)
++static bool synx_fence_enable_signaling(struct dma_fence *fence)
+ {
+ 	return true;
+ }
+ 
+-const char *synx_fence_driver_name(struct dma_fence *fence)
++static const char *synx_fence_driver_name(struct dma_fence *fence)
+ {
+ 	return "Global Synx driver";
+ }
+diff --git a/qcom/opensource/synx-kernel-v1/msm/synx/synx_debugfs.c b/qcom/opensource/synx-kernel-v1/msm/synx/synx_debugfs.c
+index 7d9e6be87bf79111f88d1e1e2e112b96bd209984..6e80982c73b6ff9403a62a3f262752327cf737ed 100644
+--- a/qcom/opensource/synx-kernel-v1/msm/synx/synx_debugfs.c
++++ b/qcom/opensource/synx-kernel-v1/msm/synx/synx_debugfs.c
+@@ -22,7 +22,7 @@ static const char delim[] = ",";
+ int columns = NAME_COLUMN | ID_COLUMN |
+ 	BOUND_COLUMN | STATE_COLUMN | ERROR_CODES;
+ 
+-void populate_bound_rows(
++static void populate_bound_rows(
+ 	struct synx_coredata *row,
+ 	char *cur,
+ 	char *end)

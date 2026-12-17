@@ -1,0 +1,81 @@
+diff --git a/qcom/opensource/mmrm-driver/driver/src/mmrm_clk_rsrc_mgr_sw.c b/qcom/opensource/mmrm-driver/driver/src/mmrm_clk_rsrc_mgr_sw.c
+index 26717f6b32f83daeade9401e74d787128a857c23..d4aaa2ff9023416e11dcc36d1a65bb13d294d89d 100644
+--- a/qcom/opensource/mmrm-driver/driver/src/mmrm_clk_rsrc_mgr_sw.c
++++ b/qcom/opensource/mmrm-driver/driver/src/mmrm_clk_rsrc_mgr_sw.c
+@@ -250,7 +250,7 @@ static struct mmrm_client *mmrm_sw_clk_client_register(
+ 
+ 	/* copy the entries provided by client */
+ 	tbl_entry->client = clk_client;
+-	strlcpy(tbl_entry->name, clk_desc.name, MMRM_CLK_CLIENT_NAME_SIZE);
++	strscpy(tbl_entry->name, clk_desc.name, MMRM_CLK_CLIENT_NAME_SIZE);
+ 	tbl_entry->clk = clk_desc.clk;
+ 	tbl_entry->pri = priority;
+ 	tbl_entry->pvt_data = pvt_data;
+diff --git a/qcom/opensource/mmrm-driver/driver/src/mmrm_internal.c b/qcom/opensource/mmrm-driver/driver/src/mmrm_internal.c
+index 630ff6b61de0a544fb432812def8e3a9579b25c0..ddf860a8dac9eb7534348a196c3f77ff8f677457 100644
+--- a/qcom/opensource/mmrm-driver/driver/src/mmrm_internal.c
++++ b/qcom/opensource/mmrm-driver/driver/src/mmrm_internal.c
+@@ -3,6 +3,7 @@
+  * Copyright (c) 2020-2021, The Linux Foundation. All rights reserved.
+  */
+ 
++#include <linux/of.h>
+ #include <linux/types.h>
+ #include <linux/of_platform.h>
+ 
+diff --git a/qcom/opensource/mmrm-driver/driver/src/mmrm_res_parse.c b/qcom/opensource/mmrm-driver/driver/src/mmrm_res_parse.c
+index 8d6736a91e0b638c59ce3b9f7ba931f4e0ae5e5b..7bb851969f187a2bd5c2540ea16e29ae15a9c32a 100644
+--- a/qcom/opensource/mmrm-driver/driver/src/mmrm_res_parse.c
++++ b/qcom/opensource/mmrm-driver/driver/src/mmrm_res_parse.c
+@@ -3,6 +3,7 @@
+  * Copyright (c) 2020-2021, The Linux Foundation. All rights reserved.
+  */
+ 
++#include <linux/of.h>
+ #include <linux/types.h>
+ #include <linux/of_platform.h>
+ 
+diff --git a/qcom/opensource/mmrm-driver/driver/src/msm_mmrm.c b/qcom/opensource/mmrm-driver/driver/src/msm_mmrm.c
+index d54c9ea63b956dd3b29cce0f0438b7e9f69c6349..2c697742d72f643c85ecb4ed2753ea3447533165 100644
+--- a/qcom/opensource/mmrm-driver/driver/src/msm_mmrm.c
++++ b/qcom/opensource/mmrm-driver/driver/src/msm_mmrm.c
+@@ -3,6 +3,7 @@
+  * Copyright (c) 2020-2021, The Linux Foundation. All rights reserved.
+  */
+ 
++#include <linux/of.h>
+ #include <linux/module.h>
+ #include <linux/of_platform.h>
+ #include <linux/platform_device.h>
+@@ -523,7 +524,7 @@ err_exit:
+ 	return rc;
+ }
+ 
+-static int msm_mmrm_remove(struct platform_device *pdev)
++static void msm_mmrm_remove(struct platform_device *pdev)
+ {
+ 	int rc = 0;
+ 
+@@ -532,7 +533,7 @@ static int msm_mmrm_remove(struct platform_device *pdev)
+ 	drv_data = dev_get_drvdata(&pdev->dev);
+ 	if (!drv_data) {
+ 		d_mpr_e("%s: null driver data\n", __func__);
+-		return -EINVAL;
++		return;
+ 	}
+ 
+ 	if (drv_data->is_clk_scaling_supported) {
+@@ -545,11 +546,11 @@ static int msm_mmrm_remove(struct platform_device *pdev)
+ 	dev_set_drvdata(&pdev->dev, NULL);
+ 	RESET_DRV_DATA(drv_data);
+ 
+-	return rc;
++	return;
+ 
+ err_exit:
+ 	d_mpr_e("%s: error = %d\n", __func__, rc);
+-	return rc;
++	return;
+ }
+ 
+ static const struct of_device_id msm_mmrm_dt_match[] = {

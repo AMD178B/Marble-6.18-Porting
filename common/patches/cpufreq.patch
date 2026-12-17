@@ -1,0 +1,52 @@
+diff --git a/drivers/cpufreq/Kconfig b/drivers/cpufreq/Kconfig
+index e6e5b299cd3c2bc763529a0cc8571bc981bf4449..88c2fb123f88ac95f5264a2ae4be75bac531f6cf 100644
+--- a/drivers/cpufreq/Kconfig
++++ b/drivers/cpufreq/Kconfig
+@@ -384,3 +384,12 @@ config ACPI_CPPC_CPUFREQ_FIE
+ endif
+ 
+ endmenu
++
++config ARM_QCOM_CPUFREQ_HW_DEBUG
++	tristate "QCOM CPUFreq HW debug"
++	depends on ARM_QCOM_CPUFREQ_HW
++	help
++	  Support for the CPUFreq HW debug.
++	  CPUFreq HW debug provide the support to print the CPUFreq HW debug
++	  registers.
++	  Say Y if you want to support CPUFreq HW Debug.
+diff --git a/drivers/cpufreq/Makefile b/drivers/cpufreq/Makefile
+index d87b40018c9b8d8ab8156a0c80a41aba471d830b..9d6cddd0558049100512e7d837290c009ac065f1 100644
+--- a/drivers/cpufreq/Makefile
++++ b/drivers/cpufreq/Makefile
+@@ -112,3 +112,5 @@ obj-$(CONFIG_LOONGSON3_CPUFREQ)		+= loongson3_cpufreq.o
+ obj-$(CONFIG_SH_CPU_FREQ)		+= sh-cpufreq.o
+ obj-$(CONFIG_SPARC_US2E_CPUFREQ)	+= sparc-us2e-cpufreq.o
+ obj-$(CONFIG_SPARC_US3_CPUFREQ)		+= sparc-us3-cpufreq.o
++
++obj-$(CONFIG_ARM_QCOM_CPUFREQ_HW_DEBUG)	+= qcom-cpufreq-hw-debug.o
+diff --git a/drivers/cpufreq/qcom-cpufreq-hw-debug.c b/drivers/cpufreq/qcom-cpufreq-hw-debug.c
+index a2c36b50c3f775f6eeffcbd0365c7dff44e14580..d077785152649ba1a3639931df8c689e545cc4e0 100644
+--- a/drivers/cpufreq/qcom-cpufreq-hw-debug.c
++++ b/drivers/cpufreq/qcom-cpufreq-hw-debug.c
+@@ -11,6 +11,7 @@
+ #include <linux/panic_notifier.h>
+ #include <linux/mfd/syscon.h>
+ #include <linux/module.h>
++#include <linux/platform_device.h>
+ #include <linux/of_address.h>
+ #include <linux/of_platform.h>
+ 
+@@ -202,11 +203,10 @@ static int qcom_cpufreq_hw_debug_probe(struct platform_device *pdev)
+ 	return enable_cpufreq_hw_debug(pdev);
+ }
+ 
+-static int qcom_cpufreq_hw_debug_remove(struct platform_device *pdev)
++static void qcom_cpufreq_hw_debug_remove(struct platform_device *pdev)
+ {
+ 	sysfs_remove_file(kernel_kobj, &cpufreq_hwregs_attr.attr);
+ 	kobject_put(cpufreqhw_kobj);
+-	return 0;
+ }
+ 
+ static const struct of_device_id qcom_cpufreq_hw_debug_match[] = {

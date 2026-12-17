@@ -1,0 +1,506 @@
+diff --git a/drivers/dma-buf/heaps/Kconfig b/drivers/dma-buf/heaps/Kconfig
+index d025ae2bd0ffa3b3e45a95486a2679930a64f5c8..7841db0ff4ffa4eaef3dc475551b1abdfffefc1b 100644
+--- a/drivers/dma-buf/heaps/Kconfig
++++ b/drivers/dma-buf/heaps/Kconfig
+@@ -22,3 +22,64 @@ config DMABUF_HEAPS_CMA_LEGACY
+ 	  from the CMA area's devicetree node, or "reserved" if the area is not
+ 	  defined in the devicetree. This uses the same underlying allocator as
+ 	  CONFIG_DMABUF_HEAPS_CMA.
++
++if ARCH_WAIPIO
++config QCOM_DMABUF_HEAPS
++	tristate "Qualcomm DMA-BUF heaps for Marble"
++	depends on DMABUF_HEAPS && QCOM_MEM_BUF_DEV && QCOM_LAZY_MAPPING
++config QCOM_DMABUF_HEAPS_SYSTEM
++	bool "QCOM DMA-BUF System Heap"
++	depends on QCOM_DMABUF_HEAPS
++	help
++	  Choose this option to build the QCOM DMA-BUF system
++	  heap. This heap combines the built-in system heap
++	  along with other optimizatons. If in doubt, say Y
++	  here.
++
++config QCOM_DMABUF_HEAPS_PAGE_POOL_REFILL
++	bool "QCOM DMA-BUF Page Pool Refill"
++	depends on QCOM_DMABUF_HEAPS_SYSTEM
++	help
++	  Choose this option to enable the page pool auto refill
++	  feature for the system heap's page pools. When enabled,
++	  a thread is created which wakes up to refill the page pools
++	  when they fall below a particular threshold, which in turn
++	  results in smaller allocation latencies. If in doubt, say Y
++	  here.
++
++config QCOM_DMABUF_HEAPS_SYSTEM_SECURE
++	bool "QCOM DMA-BUF System Secure Heap"
++	depends on QCOM_DMABUF_HEAPS && QCOM_SECURE_BUFFER
++	depends on QCOM_DMABUF_HEAPS_SYSTEM
++	help
++	  Choose this option to build the QCOM DMA-BUF system
++	  secure heap. This heap, which combines the built-in
++	  system heap along with other optimizations, assigns
++	  memory that is secure by default. If in doubt, say Y
++	  here.
++
++config QCOM_DMABUF_HEAPS_SYSTEM_UNCACHED
++	bool "QCOM DMA-BUF Uncached System Heap"
++	depends on QCOM_DMABUF_HEAPS && QCOM_DMABUF_HEAPS_SYSTEM
++	help
++	  Choose this option to create an uncached QCOM DMA-BUF
++	  system heap. This heap is equivalent to our system heap,
++	  such that the memory is mapped as uncached. If in doubt,
++	  say Y here.
++
++config QCOM_DMABUF_HEAPS_CMA
++	bool "QCOM DMA-BUF CMA Heap"
++	depends on QCOM_DMABUF_HEAPS && DMA_CMA
++	help
++	  Choose this option to build the QCOM DMA-BUF CMA heap.
++	  If in doubt, say Y here.
++
++config QCOM_DMABUF_HEAPS_CARVEOUT
++	bool "QCOM dma-buf Carveout Heap"
++	depends on QCOM_DMABUF_HEAPS
++	depends on ARCH_SPARSEMEM_ENABLE
++	help
++	  Choose this option to build the QCOM DMA-BUF Carveout heap.
++	  If in doubt, say Y here.
++
++endif
+diff --git a/drivers/dma-buf/heaps/Makefile b/drivers/dma-buf/heaps/Makefile
+index 974467791032ffb8a7aba17b1407d9a19b3f3b44..4811a20e97f33a4b04f1f67775d61ef3fb1ee1a3 100644
+--- a/drivers/dma-buf/heaps/Makefile
++++ b/drivers/dma-buf/heaps/Makefile
+@@ -1,3 +1,14 @@
+ # SPDX-License-Identifier: GPL-2.0
+ obj-$(CONFIG_DMABUF_HEAPS_SYSTEM)	+= system_heap.o
+ obj-$(CONFIG_DMABUF_HEAPS_CMA)		+= cma_heap.o
++obj-$(CONFIG_QCOM_DMABUF_HEAPS)		+= qcom_dma_heaps.o
++qcom_dma_heaps-y			:= qcom_dma_heap.o qcom_dt_parser.o qcom_sg_ops.o
++qcom_dma_heaps-$(CONFIG_QCOM_DMABUF_HEAPS_SYSTEM) += qcom_system_heap.o \
++						     qcom_dynamic_page_pool.o
++qcom_dma_heaps-$(CONFIG_QCOM_DMABUF_HEAPS_SYSTEM_SECURE) += qcom_secure_system_heap.o \
++							    qcom_dynamic_page_pool.o \
++							    qcom_dma_heap_secure_utils.o
++qcom_dma_heaps-$(CONFIG_QCOM_DMABUF_HEAPS_CMA)	+= qcom_cma_heap.o
++qcom_dma_heaps-$(CONFIG_QCOM_DMABUF_HEAPS_CARVEOUT) += qcom_carveout_heap.o \
++						       qcom_dma_heap_secure_utils.o
++obj-$(CONFIG_QCOM_DMABUF_HEAPS) += deferred-free-helper.o
+diff --git a/drivers/dma-buf/heaps/deferred-free-helper.c b/drivers/dma-buf/heaps/deferred-free-helper.c
+index bc42a1c9769ee3507f8e43c217524c281dbe07f9..f98e4b439eb91068d58cf427d54752e993324137 100644
+--- a/drivers/dma-buf/heaps/deferred-free-helper.c
++++ b/drivers/dma-buf/heaps/deferred-free-helper.c
+@@ -101,13 +101,6 @@ static unsigned long freelist_shrink_scan(struct shrinker *shrinker,
+ 	return total_freed;
+ }
+ 
+-static struct shrinker freelist_shrinker = {
+-	.count_objects = freelist_shrink_count,
+-	.scan_objects = freelist_shrink_scan,
+-	.seeks = DEFAULT_SEEKS,
+-	.batch = 0,
+-};
+-
+ static int deferred_free_thread(void *data)
+ {
+ 	while (true) {
+@@ -122,6 +115,14 @@ static int deferred_free_thread(void *data)
+ 
+ static int deferred_freelist_init(void)
+ {
++	struct shrinker *shrinker;
++
++	shrinker = shrinker_alloc(0, "dmabuf-deferred-free-shrinker");
++	if (!shrinker)
++		return -ENOMEM;
++	shrinker->count_objects = freelist_shrink_count;
++	shrinker->scan_objects = freelist_shrink_scan;
++	shrinker->seeks = DEFAULT_SEEKS;
+ 	list_nr_pages = 0;
+ 
+ 	init_waitqueue_head(&freelist_waitqueue);
+@@ -129,12 +130,14 @@ static int deferred_freelist_init(void)
+ 				    "%s", "dmabuf-deferred-free-worker");
+ 	if (IS_ERR(freelist_task)) {
+ 		pr_err("Creating thread for deferred free failed\n");
+-		return -1;
++		shrinker_free(shrinker);
++		return PTR_ERR(freelist_task);
+ 	}
+ 	sched_set_normal(freelist_task, 19);
+ 
+-	return register_shrinker(&freelist_shrinker, "dmabuf-deferred-free-shrinker");
++	shrinker_register(shrinker);
++	return 0;
+ }
+ module_init(deferred_freelist_init);
++MODULE_DESCRIPTION("Qualcomm DMA-BUF deferred free worker");
+ MODULE_LICENSE("GPL v2");
+-
+diff --git a/drivers/dma-buf/heaps/qcom_carveout_heap.c b/drivers/dma-buf/heaps/qcom_carveout_heap.c
+index eed8bf1224583250f40cfac2fd9877cbd2b78afe..7e2afd9820c1ba893ae1fa55812a82cd521525be 100644
+--- a/drivers/dma-buf/heaps/qcom_carveout_heap.c
++++ b/drivers/dma-buf/heaps/qcom_carveout_heap.c
+@@ -59,7 +59,7 @@ struct secure_carveout_heap {
+ 
+ static void sc_heap_free(struct qcom_sg_buffer *buffer);
+ 
+-void __maybe_unused pages_sync_for_device(struct device *dev, struct page *page,
++static void __maybe_unused pages_sync_for_device(struct device *dev, struct page *page,
+ 			       size_t size, enum dma_data_direction dir)
+ {
+ 	struct scatterlist sg;
+@@ -106,7 +106,7 @@ static void carveout_free(struct carveout_heap *carveout_heap,
+ 	up_read(&carveout_heap->mem_sem);
+ }
+ 
+-struct mem_buf_vmperm *
++static struct mem_buf_vmperm *
+ carveout_setup_vmperm(struct carveout_heap *carveout_heap,
+ 			struct sg_table *sgt)
+ {
+diff --git a/drivers/dma-buf/heaps/qcom_cma_heap.c b/drivers/dma-buf/heaps/qcom_cma_heap.c
+index f4e743f99d1a69ddd5c13506606ccace2d0860b6..c924d7da5ed7e7756920f220a3e2554faeff4283 100644
+--- a/drivers/dma-buf/heaps/qcom_cma_heap.c
++++ b/drivers/dma-buf/heaps/qcom_cma_heap.c
+@@ -50,7 +50,7 @@ static void cma_heap_free(struct qcom_sg_buffer *buffer)
+ }
+ 
+ /* dmabuf heap CMA operations functions */
+-struct dma_buf *cma_heap_allocate(struct dma_heap *heap,
++static struct dma_buf *cma_heap_allocate(struct dma_heap *heap,
+ 				  unsigned long len,
+ 				  u32 fd_flags,
+ 				  u64 heap_flags)
+diff --git a/drivers/dma-buf/heaps/qcom_dma_heap.c b/drivers/dma-buf/heaps/qcom_dma_heap.c
+index ede3b7b9696002491732c18b0509d8de10b6794c..aa2e269cc425ce94b8daa63f26263c8767e72734 100644
+--- a/drivers/dma-buf/heaps/qcom_dma_heap.c
++++ b/drivers/dma-buf/heaps/qcom_dma_heap.c
+@@ -111,8 +111,21 @@ static struct platform_driver qcom_dma_heap_driver = {
+ 
+ static int __init init_heap_driver(void)
+ {
+-	return platform_driver_register(&qcom_dma_heap_driver);
++	struct kobject *stats = NULL;
++	int ret;
++
++	if (IS_ENABLED(CONFIG_QCOM_DMABUF_HEAPS_SYSTEM)) {
++		stats = qcom_heap_stats_init();
++		if (IS_ERR(stats))
++			return PTR_ERR(stats);
++	}
++	ret = platform_driver_register(&qcom_dma_heap_driver);
++	if (ret)
++		kobject_put(stats);
++	return ret;
+ }
+ module_init(init_heap_driver);
+ 
++MODULE_DESCRIPTION("Marble Qualcomm DMA-BUF heaps");
+ MODULE_LICENSE("GPL");
++MODULE_IMPORT_NS("DMA_BUF_HEAP");
+diff --git a/drivers/dma-buf/heaps/qcom_dma_heap_priv.h b/drivers/dma-buf/heaps/qcom_dma_heap_priv.h
+index fd2dd1b5d5e8e80ec42ab0aee7e7ba4f6070f280..d54ad9d6324a49b843dfee2d00c8bb3bd93796c9 100644
+--- a/drivers/dma-buf/heaps/qcom_dma_heap_priv.h
++++ b/drivers/dma-buf/heaps/qcom_dma_heap_priv.h
+@@ -15,6 +15,8 @@
+ 
+ #include <linux/mem-buf-exporter.h>
+ 
++long dma_heap_try_get_pool_size_kb(void);
++struct kobject *qcom_heap_stats_init(void);
+ void qcom_store_dma_buf_fops(struct file *file);
+ 
+ static inline struct dma_buf *qcom_dma_buf_export(struct dma_buf_export_info *exp_info,
+diff --git a/drivers/dma-buf/heaps/qcom_dma_heap_secure_utils.c b/drivers/dma-buf/heaps/qcom_dma_heap_secure_utils.c
+index cbe28c2ef53bf606f5aeb00bfed147a5e817fd2f..945330bdde7c8046c7683260f415300af09d8519 100644
+--- a/drivers/dma-buf/heaps/qcom_dma_heap_secure_utils.c
++++ b/drivers/dma-buf/heaps/qcom_dma_heap_secure_utils.c
+@@ -8,6 +8,7 @@
+ #include <soc/qcom/secure_buffer.h>
+ #include <linux/qcom_dma_heap.h>
+ #include <linux/firmware/qcom/qcom_scm.h>
++#include "qcom_dma_heap_secure_utils.h"
+ 
+ int get_secure_vmid(unsigned long flags)
+ {
+diff --git a/drivers/dma-buf/heaps/qcom_dt_parser.c b/drivers/dma-buf/heaps/qcom_dt_parser.c
+index f0e376d9cff93b0babbd438d00a46d355a3a0a8a..a44be5c49df8d020aa6d0b449d1ae423946df4b8 100644
+--- a/drivers/dma-buf/heaps/qcom_dt_parser.c
++++ b/drivers/dma-buf/heaps/qcom_dt_parser.c
+@@ -4,6 +4,7 @@
+  * Copyright (c) 2022-2023 Qualcomm Innovation Center, Inc. All rights reserved.
+  */
+ 
++#include <linux/of_device.h>
+ #include <linux/of.h>
+ #include <linux/platform_device.h>
+ #include <linux/slab.h>
+diff --git a/drivers/dma-buf/heaps/qcom_dynamic_page_pool.c b/drivers/dma-buf/heaps/qcom_dynamic_page_pool.c
+index 35f7f5c1ae8a22937bec114cb547ef288fef5ed1..14c2440d5a82c107230995921da57efca3c12b4d 100644
+--- a/drivers/dma-buf/heaps/qcom_dynamic_page_pool.c
++++ b/drivers/dma-buf/heaps/qcom_dynamic_page_pool.c
+@@ -16,6 +16,8 @@
+  */
+ 
+ #include <linux/list.h>
++#include <linux/kobject.h>
++#include "qcom_dma_heap_priv.h"
+ #include <linux/slab.h>
+ #include <linux/swap.h>
+ #include <linux/spinlock.h>
+@@ -84,7 +86,7 @@ int dynamic_page_pool_total(struct dynamic_page_pool *pool, bool high)
+ 	return count << pool->order;
+ }
+ 
+-struct dynamic_page_pool *dynamic_page_pool_create(gfp_t gfp_mask, unsigned int order)
++static struct dynamic_page_pool *dynamic_page_pool_create(gfp_t gfp_mask, unsigned int order)
+ {
+ 	struct dynamic_page_pool *pool = kmalloc(sizeof(*pool), GFP_KERNEL);
+ 
+@@ -98,14 +100,12 @@ struct dynamic_page_pool *dynamic_page_pool_create(gfp_t gfp_mask, unsigned int
+ 	pool->order = order;
+ 	spin_lock_init(&pool->lock);
+ 
+-	mutex_lock(&pool_list_lock);
+-	list_add(&pool->list, &pool_list);
+-	mutex_unlock(&pool_list_lock);
++
+ 
+ 	return pool;
+ }
+ 
+-void dynamic_page_pool_destroy(struct dynamic_page_pool *pool)
++static void dynamic_page_pool_destroy(struct dynamic_page_pool *pool)
+ {
+ 	struct page *page, *tmp;
+ 	LIST_HEAD(pages);
+@@ -268,39 +268,41 @@ static unsigned long dynamic_page_pool_shrink_scan(struct shrinker *shrinker,
+ struct dynamic_page_pool **dynamic_page_pool_create_pools(int vmid,
+ 							  prerelease_callback callback)
+ {
+-	struct dynamic_page_pool **pool_list;
++	struct dynamic_page_pool **pools;
+ 	int i;
+ 	int ret;
+ 
+-	pool_list = kmalloc_array(NUM_ORDERS, sizeof(*pool_list), GFP_KERNEL);
+-	if (!pool_list)
++	pools = kmalloc_array(NUM_ORDERS, sizeof(*pools), GFP_KERNEL);
++	if (!pools)
+ 		return ERR_PTR(-ENOMEM);
+ 
+ 	for (i = 0; i < NUM_ORDERS; i++) {
+-		pool_list[i] = dynamic_page_pool_create(order_flags[i],
++		pools[i] = dynamic_page_pool_create(order_flags[i],
+ 							orders[i]);
+-		pool_list[i]->vmid = vmid;
+-		pool_list[i]->prerelease_callback = callback;
+-		atomic_set(&pool_list[i]->count, 0);
+-		pool_list[i]->last_low_watermark_ktime = 0;
+-
+-		if (IS_ERR_OR_NULL(pool_list[i])) {
++		if (IS_ERR_OR_NULL(pools[i])) {
+ 			int j;
+ 
+ 			pr_err("%s: page pool creation failed for the order %u pool!\n",
+ 			       __func__, orders[i]);
+ 			for (j = 0; j < i; j++)
+-				dynamic_page_pool_destroy(pool_list[j]);
++				dynamic_page_pool_destroy(pools[j]);
+ 
+ 			ret = -ENOMEM;
+ 			goto free_pool_arr;
+ 		}
++		pools[i]->vmid = vmid;
++		pools[i]->prerelease_callback = callback;
++		atomic_set(&pools[i]->count, 0);
++		pools[i]->last_low_watermark_ktime = 0;
++		mutex_lock(&pool_list_lock);
++		list_add(&pools[i]->list, &pool_list);
++		mutex_unlock(&pool_list_lock);
+ 	}
+ 
+-	return pool_list;
++	return pools;
+ 
+ free_pool_arr:
+-	kfree(pool_list);
++	kfree(pools);
+ 
+ 	return ERR_PTR(ret);
+ }
+@@ -315,25 +317,66 @@ void dynamic_page_pool_release_pools(struct dynamic_page_pool **pool_list)
+ 	kfree(pool_list);
+ }
+ 
+-static struct shrinker pool_shrinker = {
+-	.count_objects = dynamic_page_pool_shrink_count,
+-	.scan_objects = dynamic_page_pool_shrink_scan,
+-	.seeks = DEFAULT_SEEKS,
+-	.batch = 0,
+-};
+-
+ int dynamic_page_pool_init_shrinker(void)
+ {
+-	int ret;
+-	static bool registered;
++	static DEFINE_MUTEX(init_lock);
++	static struct shrinker *pool_shrinker;
+ 
+-	if (registered)
++	guard(mutex)(&init_lock);
++	if (pool_shrinker)
+ 		return 0;
++	pool_shrinker = shrinker_alloc(0, "dynamic_page_pool");
++	if (!pool_shrinker)
++		return -ENOMEM;
++	pool_shrinker->count_objects = dynamic_page_pool_shrink_count;
++	pool_shrinker->scan_objects = dynamic_page_pool_shrink_scan;
++	pool_shrinker->seeks = DEFAULT_SEEKS;
++	shrinker_register(pool_shrinker);
++	return 0;
++}
+ 
+-	ret = register_shrinker(&pool_shrinker, "dynamic_page_pool");
+-	if (ret)
+-		return ret;
++static unsigned long pool_kb_locked(void)
++{
++	struct dynamic_page_pool *pool;
++	unsigned long pages = 0;
+ 
+-	registered = true;
+-	return 0;
++	lockdep_assert_held(&pool_list_lock);
++	list_for_each_entry(pool, &pool_list, list)
++		pages += (unsigned long)atomic_read(&pool->count) << pool->order;
++	return pages << (PAGE_SHIFT - 10);
++}
++
++long dma_heap_try_get_pool_size_kb(void)
++{
++	long kb;
++
++	if (!mutex_trylock(&pool_list_lock))
++		return -1;
++	kb = pool_kb_locked();
++	mutex_unlock(&pool_list_lock);
++	return kb;
++}
++EXPORT_SYMBOL_GPL(dma_heap_try_get_pool_size_kb);
++
++static ssize_t total_pools_kb_show(struct kobject *kobj,
++				   struct kobj_attribute *attr, char *buf)
++{
++	guard(mutex)(&pool_list_lock);
++	return sysfs_emit(buf, "%lu\n", pool_kb_locked());
++}
++static struct kobj_attribute total_pools_kb_attr = __ATTR_RO(total_pools_kb);
++
++struct kobject *qcom_heap_stats_init(void)
++{
++	struct kobject *obj = kobject_create_and_add("dma_heap", kernel_kobj);
++	int ret;
++
++	if (!obj)
++		return ERR_PTR(-ENOMEM);
++	ret = sysfs_create_file(obj, &total_pools_kb_attr.attr);
++	if (ret) {
++		kobject_put(obj);
++		return ERR_PTR(ret);
++	}
++	return obj;
+ }
+diff --git a/drivers/dma-buf/heaps/qcom_secure_system_heap.c b/drivers/dma-buf/heaps/qcom_secure_system_heap.c
+index 2900c4916c0a05966971940d741ac7e35e92bc02..cf1558bdc989394fc1cd759cbd96d4141b49f118 100644
+--- a/drivers/dma-buf/heaps/qcom_secure_system_heap.c
++++ b/drivers/dma-buf/heaps/qcom_secure_system_heap.c
+@@ -622,21 +622,9 @@ free_buffer:
+ 	return ERR_PTR(ret);
+ }
+ 
+-static long get_pool_size_bytes(struct dma_heap *heap)
+-{
+-	long total_size = 0;
+-	int i;
+-	struct qcom_secure_system_heap *sys_heap = dma_heap_get_drvdata(heap);
+-
+-	for (i = 0; i < NUM_ORDERS; i++)
+-		total_size += dynamic_page_pool_total(sys_heap->pool_list[i], true);
+-
+-	return total_size << PAGE_SHIFT;
+-}
+ 
+ static const struct dma_heap_ops system_heap_ops = {
+ 	.allocate = system_heap_allocate,
+-	.get_pool_size = get_pool_size_bytes,
+ };
+ 
+ static int create_prefetch_workqueue(void)
+diff --git a/drivers/dma-buf/heaps/qcom_sg_ops.c b/drivers/dma-buf/heaps/qcom_sg_ops.c
+index d9a8c472bbe68961d247a674839370099b87e6db..bd9bd2303a0ca4a49e8e1142c3c5a124fbbd9c04 100644
+--- a/drivers/dma-buf/heaps/qcom_sg_ops.c
++++ b/drivers/dma-buf/heaps/qcom_sg_ops.c
+@@ -35,14 +35,14 @@
+ 
+ #include "qcom_sg_ops.h"
+ 
+-int proxy_invalid_map(struct device *dev, struct sg_table *table,
++static int proxy_invalid_map(struct device *dev, struct sg_table *table,
+ 		      struct dma_buf *dmabuf)
+ {
+ 	WARN(1, "Trying to map with SMMU proxy driver when it has not fully probed!\n");
+ 	return -EINVAL;
+ }
+ 
+-void proxy_invalid_unmap(struct device *dev, struct sg_table *table,
++static void proxy_invalid_unmap(struct device *dev, struct sg_table *table,
+ 			 struct dma_buf *dmabuf)
+ {
+ 	WARN(1, "Trying to unmap with SMMU proxy driver when it has not fully probed!\n");
+diff --git a/drivers/dma-buf/heaps/qcom_system_heap.c b/drivers/dma-buf/heaps/qcom_system_heap.c
+index 9bc5f6f4e4b9be92aef9b555ba305edbbcaab97f..251ca07fbe587be61e65673a808e639b5c892760 100644
+--- a/drivers/dma-buf/heaps/qcom_system_heap.c
++++ b/drivers/dma-buf/heaps/qcom_system_heap.c
+@@ -148,7 +148,7 @@ static bool __dynamic_pool_zone_watermark_ok(struct zone *z, unsigned int order,
+ 		return true;
+ 
+ 	/* For a high-order request, check at least one suitable page is free */
+-	for (o = order; o < MAX_ORDER; o++) {
++	for (o = order; o < NR_PAGE_ORDERS; o++) {
+ 		struct free_area *area = &z->free_area[o];
+ 		int mt;
+ 
+@@ -562,21 +562,9 @@ free_buf_struct:
+ 	return ERR_PTR(ret);
+ }
+ 
+-static long get_pool_size_bytes(struct dma_heap *heap)
+-{
+-	long total_size = 0;
+-	int i;
+-	struct qcom_system_heap *sys_heap = dma_heap_get_drvdata(heap);
+-
+-	for (i = 0; i < NUM_ORDERS; i++)
+-		total_size += dynamic_page_pool_total(sys_heap->pool_list[i], true);
+-
+-	return total_size << PAGE_SHIFT;
+-}
+ 
+ static const struct dma_heap_ops system_heap_ops = {
+ 	.allocate = system_heap_allocate,
+-	.get_pool_size = get_pool_size_bytes,
+ };
+ 
+ void qcom_system_heap_create(const char *name, const char *system_alias, bool uncached)
+diff --git a/drivers/dma-buf/heaps/qcom_system_movable_heap.h b/drivers/dma-buf/heaps/qcom_system_movable_heap.h
+index 1c1cf6e76ef5dd9f686fc98a1e8d88f44ea3f54b..508ba4d45efb79970f76041b3a1f08ed733dc554 100644
+--- a/drivers/dma-buf/heaps/qcom_system_movable_heap.h
++++ b/drivers/dma-buf/heaps/qcom_system_movable_heap.h
+@@ -25,5 +25,3 @@ static inline struct page *qcom_movable_heap_alloc_pages(struct dynamic_page_poo
+ #endif
+ 
+ #endif /* _QCOM_SYSTEM_MOVABLE_HEAP_H */
+-
+-

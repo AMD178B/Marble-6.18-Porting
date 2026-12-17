@@ -1,0 +1,77 @@
+diff --git a/qcom/opensource/spu-kernel/drivers/spcom.c b/qcom/opensource/spu-kernel/drivers/spcom.c
+index bb785aafa4cb13286ee4e571b364cc4405b86430..94ca74b9d6d6d0f077d6241dcc69e2c299df4a98 100644
+--- a/qcom/opensource/spu-kernel/drivers/spcom.c
++++ b/qcom/opensource/spu-kernel/drivers/spcom.c
+@@ -1573,6 +1573,8 @@ static char *file_to_filename(struct file *filp)
+ 	return filename;
+ }
+ 
++bool is_proc_channel_owner(struct spcom_channel *ch, u32 pid);
++
+ bool is_proc_channel_owner(struct spcom_channel *ch, u32 pid)
+ {
+ 	int i = 0;
+@@ -3203,7 +3205,7 @@ static inline int spcom_ioctl_copy_user_arg(void *user_arg, void *arg_copy, uint
+ 	return 0;
+ }
+ 
+-bool is_arg_size_expected(unsigned int cmd, uint32_t arg_size)
++static bool is_arg_size_expected(unsigned int cmd, uint32_t arg_size)
+ {
+ 	uint32_t expected_size = 0;
+ 
+@@ -3955,7 +3957,7 @@ fail_while_chardev_reg:
+ 	return -ENODEV;
+ }
+ 
+-static int spcom_remove(struct platform_device *pdev)
++static void spcom_remove(struct platform_device *pdev)
+ {
+ 	int ret;
+ 	struct rx_buff_list *rx_item;
+@@ -3979,7 +3981,7 @@ static int spcom_remove(struct platform_device *pdev)
+ 		if (ret) {
+ 			spcom_pr_err("failed to destroy chardev [%s], ret [%d]\n",
+ 			       name, ret);
+-			return -EFAULT;
++			return;
+ 		}
+ 		spcom_pr_dbg("destroyed channel %s", name);
+ 	}
+@@ -4012,7 +4014,6 @@ static int spcom_remove(struct platform_device *pdev)
+ 	spcom_dev = NULL;
+ 	pr_info("successfully released all module resources\n");
+ 
+-	return 0;
+ }
+ 
+ static void spcom_release_all_channels_of_process(u32 pid)
+@@ -4135,6 +4136,6 @@ static struct platform_driver spcom_driver = {
+ 
+ module_platform_driver(spcom_driver);
+ MODULE_SOFTDEP("pre: spss_utils");
+-MODULE_IMPORT_NS(DMA_BUF);
++MODULE_IMPORT_NS("DMA_BUF");
+ MODULE_LICENSE("GPL v2");
+ MODULE_DESCRIPTION("Secure Processor Communication");
+diff --git a/qcom/opensource/spu-kernel/drivers/spss_utils.c b/qcom/opensource/spu-kernel/drivers/spss_utils.c
+index e1abd540ec2a0ee5d0a07f5afa5e8897b812e2c4..0c357719ccc4868c9f57faef1ffff40642620e6f 100644
+--- a/qcom/opensource/spu-kernel/drivers/spss_utils.c
++++ b/qcom/opensource/spu-kernel/drivers/spss_utils.c
+@@ -1284,7 +1284,7 @@ static int spss_probe(struct platform_device *pdev)
+ 	return 0;
+ }
+ 
+-static int spss_remove(struct platform_device *pdev)
++static void spss_remove(struct platform_device *pdev)
+ {
+ 	spss_utils_destroy_chardev();
+ 	spss_destroy_sysfs(spss_dev);
+@@ -1303,7 +1303,6 @@ static int spss_remove(struct platform_device *pdev)
+ 		cmac_mem = NULL;
+ 	}
+ 
+-	return 0;
+ }
+ 
+ static const struct of_device_id spss_match_table[] = {
