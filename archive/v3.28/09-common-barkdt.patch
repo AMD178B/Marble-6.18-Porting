@@ -1,0 +1,74 @@
+From 01d1b14d54520c760ba185e5334226d829fd0995 Mon Sep 17 00:00:00 2001
+From: Marble Offline Engineering <marble@localhost.invalid>
+Date: Sat, 26 Dec 2026 13:53:06 +0800
+Subject: [PATCH] dt-bindings: input: describe PMK8350 power warning interrupts
+
+Describe the power and combined resin warning lines present on
+Marble. These are warning signals, not additional press events.
+---
+ .../bindings/input/qcom,pm8941-pwrkey.yaml       | 14 ++++++++++++++
+ .../bindings/power/reset/qcom,pon.yaml           | 16 ++++++++++++++++
+ 2 files changed, 30 insertions(+)
+
+diff --git a/Documentation/devicetree/bindings/input/qcom,pm8941-pwrkey.yaml b/Documentation/devicetree/bindings/input/qcom,pm8941-pwrkey.yaml
+index f978cf965..bcd3c3d70 100644
+--- a/Documentation/devicetree/bindings/input/qcom,pm8941-pwrkey.yaml
++++ b/Documentation/devicetree/bindings/input/qcom,pm8941-pwrkey.yaml
+@@ -17,6 +17,8 @@ properties:
+       - qcom,pm8941-resin
+       - qcom,pmk8350-pwrkey
+       - qcom,pmk8350-resin
++      - qcom,pmk8350-pwrkey-bark
++      - qcom,pmk8350-pwrkey-resin-bark
+ 
+   interrupts:
+     maxItems: 1
+@@ -57,6 +59,18 @@ allOf:
+       properties:
+         wakeup-source: false
+ 
++  - if:
++      properties:
++        compatible:
++          enum:
++            - qcom,pmk8350-pwrkey-bark
++            - qcom,pmk8350-pwrkey-resin-bark
++    then:
++      properties:
++        wakeup-source: false
++        debounce: false
++        bias-pull-up: false
++
+ required:
+   - compatible
+   - interrupts
+diff --git a/Documentation/devicetree/bindings/power/reset/qcom,pon.yaml b/Documentation/devicetree/bindings/power/reset/qcom,pon.yaml
+index 979a377cb..032e6d23e 100644
+--- a/Documentation/devicetree/bindings/power/reset/qcom,pon.yaml
++++ b/Documentation/devicetree/bindings/power/reset/qcom,pon.yaml
+@@ -46,6 +46,22 @@ properties:
+     type: object
+     $ref: /schemas/input/qcom,pm8941-pwrkey.yaml#
+ 
++  pwrkey-bark:
++    type: object
++    description: Power button warning interrupt, separate from key events.
++    $ref: /schemas/input/qcom,pm8941-pwrkey.yaml#
++    properties:
++      compatible:
++        const: qcom,pmk8350-pwrkey-bark
++
++  pwrkey-resin-bark:
++    type: object
++    description: Combined power and reset button warning interrupt.
++    $ref: /schemas/input/qcom,pm8941-pwrkey.yaml#
++    properties:
++      compatible:
++        const: qcom,pmk8350-pwrkey-resin-bark
++
+   watchdog:
+     type: object
+     $ref: /schemas/watchdog/qcom,pm8916-wdt.yaml
+-- 
+2.53.0
+

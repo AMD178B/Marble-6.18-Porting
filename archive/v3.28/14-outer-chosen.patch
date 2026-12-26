@@ -1,0 +1,34 @@
+From 398cee77910e7525b0481eb277e4e31d4960a4ea Mon Sep 17 00:00:00 2001
+From: Marble Offline Engineering <marble@localhost.invalid>
+Date: Sat, 26 Dec 2026 13:57:42 +0800
+Subject: [PATCH] arm64: dts: qcom: separate Marble diagnostic boot arguments
+
+Carry the Ukee board parameters from the diagnostic overlay without
+forcing off address randomization or page table isolation. Keep
+clock and domain debug options local to the diagnostic boot header.
+---
+ devicetrees/qcom/ukee.dts | 11 +++++++++++
+ 1 file changed, 11 insertions(+)
+
+diff --git a/devicetrees/qcom/ukee.dts b/devicetrees/qcom/ukee.dts
+index 45859d71..f45c1b75 100644
+--- a/devicetrees/qcom/ukee.dts
++++ b/devicetrees/qcom/ukee.dts
+@@ -7,3 +7,14 @@
+ 	compatible = "qcom,ukee";
+ 	qcom,board-id = <0 0>;
+ };
++
++#ifdef MARBLE_DIAG_V31
++&chosen {
++	bootargs = "loglevel=6 log_buf_len=256K kernel.panic_on_rcu_stall=1 swiotlb=noforce \
++loop.max_part=7 cgroup.memory=nokmem,nosocket pcie_ports=compat msm_rtb.filter=0x237 \
++allow_mismatched_32bit_el0 kasan=off rcupdate.rcu_expedited=1 rcu_nocbs=0-7 \
++ftrace_dump_on_oops pstore.compress=none cpufreq.default_governor=performance \
++can.stats_timer=0 fsa4480_i2c.async_probe=1 slub_debug=- disable_dma32=on \
++reboot=panic_warm ramoops.console_first=1";
++};
++#endif
+-- 
+2.53.0
+

@@ -1,0 +1,395 @@
+From 3437bbf1f6621a3f9def1776077ae2fe86cc48c7 Mon Sep 17 00:00:00 2001
+From: Marble Offline Engineering <marble@localhost.invalid>
+Date: Sat, 26 Dec 2026 14:01:23 +0800
+Subject: [PATCH] usb: gadget: require explicit opt-in for Marble ACM boot logs
+
+Track the inherited Marble diagnostic gadget and scope its delayed
+registration to the diagnostic boot profile. The Android target must
+not claim the controller before configfs or stream early kernel logs.
+Keep the handover, descriptors and completion paths unchanged.
+---
+ .../admin-guide/kernel-parameters.txt         |   5 +
+ MAINTAINERS                                   |   1 +
+ drivers/usb/gadget/marble_usb_diag.c          | 316 ++++++++++++++++++
+ drivers/usb/gadget/marble_usb_diag.h          |  18 +
+ 4 files changed, 340 insertions(+)
+ create mode 100644 drivers/usb/gadget/marble_usb_diag.c
+ create mode 100644 drivers/usb/gadget/marble_usb_diag.h
+
+diff --git a/Documentation/admin-guide/kernel-parameters.txt b/Documentation/admin-guide/kernel-parameters.txt
+index 9766ec000..4276bdf9f 100644
+--- a/Documentation/admin-guide/kernel-parameters.txt
++++ b/Documentation/admin-guide/kernel-parameters.txt
+@@ -3608,6 +3608,11 @@
+ 			different yeeloong laptops.
+ 			Example: machtype=lemote-yeeloong-2f-7inch
+ 
++	marble_acm=	[USB] Opt in to the Marble early USB diagnostic port.
++			Set to 1 only in a diagnostic boot image on Ukee.
++			The port exposes kernel logs to the connected host
++			until configfs takes over. Disabled by default.
++
+ 	maxcpus=	[SMP,EARLY] Maximum number of processors that an SMP kernel
+ 			will bring up during bootup.  maxcpus=n : n >= 0 limits
+ 			the kernel to bring up 'n' processors. Surely after
+diff --git a/MAINTAINERS b/MAINTAINERS
+index fe1679b5b..8030f4851 100644
+--- a/MAINTAINERS
++++ b/MAINTAINERS
+@@ -15002,6 +15002,7 @@ F:	Documentation/devicetree/bindings/input/xiaomi-fingerprint.yaml
+ F:	drivers/android/marble_millet.c
+ F:	drivers/android/millet_wire.h
+ F:	drivers/input/fingerprint/xiaomi_fingerprint.c
++F:	drivers/usb/gadget/marble_usb_diag.*
+ F:	net/marble_flow.h
+ F:	net/marble_minet.c
+ F:	net/marble_miwill.c
+diff --git a/drivers/usb/gadget/marble_usb_diag.c b/drivers/usb/gadget/marble_usb_diag.c
+new file mode 100644
+index 000000000..9e6f8f57e
+--- /dev/null
++++ b/drivers/usb/gadget/marble_usb_diag.c
+@@ -0,0 +1,316 @@
++// SPDX-License-Identifier: GPL-2.0-only
++#include <linux/usb/composite.h>
++#include <linux/kmsg_dump.h>
++#include <linux/of.h>
++#include <linux/workqueue.h>
++#include "marble_usb_diag.h"
++
++#ifdef MARBLE_ACM_TRACE
++#include "function/u_serial.h"
++/*
++ * The ACM instance reserves a gserial line. Only its bulk IN endpoint
++ * is enabled. No OUT requests, tty consumer, console callback or shell.
++ */
++#define TX_SIZE 16384
++#define RECORD_SIZE (128 * 1024)
++
++static DEFINE_MUTEX(owner_lock);
++char *marble_udc_name;
++static bool yielded, registered;
++static struct usb_function_instance *instance;
++static struct usb_function *acm;
++static struct usb_ep *in_ep;
++static struct usb_request *tx;
++static char *record;
++static struct kmsg_dump_iter cursor;
++static size_t pos, used;
++static atomic_t epoch = ATOMIC_INIT(0);
++static unsigned int session;
++static DEFINE_SPINLOCK(endpoint_lock);
++static bool online;
++static bool busy;
++
++void marble_acm_online(bool ready)
++{
++	unsigned long flags;
++
++	spin_lock_irqsave(&endpoint_lock, flags);
++	WRITE_ONCE(online, ready);
++	spin_unlock_irqrestore(&endpoint_lock, flags);
++}
++
++static int result;
++
++bool marble_owns_acm(struct usb_function *f)
++{
++	return f == READ_ONCE(acm);
++}
++
++/* Odd epochs have DTR high. Reset on the next rising edge. */
++void marble_acm_dtr(bool on)
++{
++	int old;
++
++	do {
++		old = atomic_read(&epoch);
++		if (!!(old & 1) == on)
++			return;
++	} while (atomic_cmpxchg(&epoch, old, old + 1) != old);
++}
++
++static void marble_complete(struct usb_ep *ep, struct usb_request *req)
++{
++	result = req->status ?: (req->actual == req->length ? 0 : -EIO);
++	/* Publish the result before the worker reuses this request. */
++	smp_store_release(&busy, false);
++}
++
++static void marble_replay(void)
++{
++	kmsg_dump_rewind(&cursor);
++	cursor.cur_seq = 0;
++	pos = 0;
++	used = 0;
++	tx->length = 0;
++}
++
++/* Advance only into retained bytes. Retry the same batch on backpressure. */
++static void marble_fill(void)
++{
++	unsigned int i;
++	size_t len;
++
++	for (i = 0; i < 64 && tx->length < TX_SIZE; i++) {
++		if (pos == used) {
++			u64 seq = cursor.cur_seq;
++
++			pos = 0;
++			used = 0;
++			if (!kmsg_dump_get_line(&cursor, true, record + 80,
++						RECORD_SIZE - 80, &used))
++				break;
++			pos = 80;
++			used += 80;
++			if (cursor.cur_seq > seq + 1) {
++				char gap[80];
++
++				len = scnprintf(gap, sizeof(gap), "[marble] lost %llu records\n",
++						cursor.cur_seq - seq - 1);
++				pos -= len;
++				memcpy(record + pos, gap, len);
++			}
++		}
++		len = min_t(size_t, used - pos, TX_SIZE - tx->length);
++		memcpy(tx->buf + tx->length, record + pos, len);
++		pos += len;
++		tx->length += len;
++	}
++}
++
++static void marble_tx_work(struct work_struct *work);
++static DECLARE_DELAYED_WORK(pump, marble_tx_work);
++
++static void marble_tx_work(struct work_struct *work)
++{
++	unsigned int now = atomic_read(&epoch);
++	unsigned int delay = 25;
++	unsigned long flags;
++
++	if (!(now & 1) || !READ_ONCE(online))
++		goto out;
++	/* Pair with marble_complete() before consuming the result. */
++	if (smp_load_acquire(&busy)) {
++		delay = 5;
++		goto out;
++	}
++	if (now != session) {
++		session = now;
++		marble_replay();
++	} else if (!result) {
++		tx->length = 0;
++	}
++	if (!tx->length)
++		marble_fill();
++	if (!tx->length || now != atomic_read(&epoch))
++		goto out;
++	spin_lock_irqsave(&endpoint_lock, flags);
++	if (!online || now != atomic_read(&epoch)) {
++		spin_unlock_irqrestore(&endpoint_lock, flags);
++		goto out;
++	}
++	tx->zero = 1;
++	WRITE_ONCE(busy, true);
++	if (usb_ep_queue(in_ep, tx, GFP_ATOMIC)) {
++		result = -EAGAIN;
++		WRITE_ONCE(busy, false);
++	} else {
++		delay = 1;
++	}
++	spin_unlock_irqrestore(&endpoint_lock, flags);
++out:
++	schedule_delayed_work(&pump, msecs_to_jiffies(delay));
++}
++
++/* The composite core also uses the first language table on unbind. */
++static struct usb_string strings_dev[] = {
++	[USB_GADGET_MANUFACTURER_IDX].s = "Marble",
++	[USB_GADGET_PRODUCT_IDX].s = "Marble boot log",
++	[USB_GADGET_SERIAL_IDX].s = "0525A4A70001",
++	{ }
++};
++
++static struct usb_gadget_strings stringtab_dev = {
++	.language = 0x0409,
++	.strings = strings_dev,
++};
++
++static struct usb_gadget_strings *dev_strings[] = {
++	&stringtab_dev,
++	NULL,
++};
++
++static struct usb_device_descriptor device_desc = {
++	.bLength = sizeof(device_desc),
++	.bDescriptorType = USB_DT_DEVICE,
++	.bDeviceClass = USB_CLASS_COMM,
++	.idVendor = cpu_to_le16(0x0525),
++	.idProduct = cpu_to_le16(0xa4a7),
++	.bNumConfigurations = 1,
++};
++
++static struct usb_configuration config = {
++	.label = "Marble boot log",
++	.bConfigurationValue = 1,
++	.bmAttributes = USB_CONFIG_ATT_ONE,
++	.MaxPower = 100,
++};
++
++static int marble_add(struct usb_configuration *c)
++{
++	struct gserial *port;
++	int ret;
++
++	ret = usb_add_function(c, acm);
++	if (ret)
++		return ret;
++	port = container_of(acm, struct gserial, func);
++	in_ep = port->in;
++	tx = usb_ep_alloc_request(in_ep, GFP_KERNEL);
++	if (!tx)
++		return -ENOMEM;
++	tx->buf = kmalloc(TX_SIZE, GFP_KERNEL);
++	record = kvzalloc(RECORD_SIZE, GFP_KERNEL);
++	if (!tx->buf || !record)
++		return -ENOMEM;
++	tx->complete = marble_complete;
++	return 0;
++}
++
++static int marble_unbind(struct usb_composite_dev *cdev)
++{
++	/* The core disables endpoints and completes pending requests first. */
++	cancel_delayed_work_sync(&pump);
++	marble_acm_dtr(false);
++	if (tx) {
++		kfree(tx->buf);
++		usb_ep_free_request(in_ep, tx);
++		tx = NULL;
++	}
++	kvfree(record);
++	record = NULL;
++	usb_put_function(acm);
++	WRITE_ONCE(acm, NULL);
++	usb_put_function_instance(instance);
++	return 0;
++}
++
++static int marble_bind(struct usb_composite_dev *cdev)
++{
++	struct usb_function *f;
++	int ret;
++
++	ret = usb_string_ids_tab(cdev, strings_dev);
++	if (ret < 0)
++		return ret;
++	device_desc.iManufacturer = strings_dev[USB_GADGET_MANUFACTURER_IDX].id;
++	device_desc.iProduct = strings_dev[USB_GADGET_PRODUCT_IDX].id;
++	device_desc.iSerialNumber = strings_dev[USB_GADGET_SERIAL_IDX].id;
++
++	instance = usb_get_function_instance("acm");
++	if (IS_ERR(instance))
++		return PTR_ERR(instance);
++	f = usb_get_function(instance);
++	if (IS_ERR(f)) {
++		usb_put_function_instance(instance);
++		return PTR_ERR(f);
++	}
++	WRITE_ONCE(acm, f);
++	ret = usb_add_config(cdev, &config, marble_add);
++	if (ret)
++		goto fail;
++	busy = false;
++	session = 0;
++	schedule_delayed_work(&pump, msecs_to_jiffies(50));
++	return 0;
++fail:
++	marble_unbind(cdev);
++	return ret;
++}
++
++struct usb_composite_driver marble_driver = {
++	.name = "marble-kmsg",
++	.dev = &device_desc,
++	.strings = dev_strings,
++	.max_speed = USB_SPEED_HIGH,
++	.bind = marble_bind,
++	.unbind = marble_unbind,
++};
++
++void marble_usb_handover(const char *name)
++{
++	if (strcmp(name, MARBLE_UDC) && strcmp(name, MARBLE_DWC3))
++		return;
++	mutex_lock(&owner_lock);
++	yielded = true;
++	if (registered) {
++		usb_composite_unregister(&marble_driver);
++		registered = false;
++	}
++	mutex_unlock(&owner_lock);
++}
++
++static void marble_try_bind(struct work_struct *work);
++static DECLARE_DELAYED_WORK(bind_work, marble_try_bind);
++
++static void marble_try_bind(struct work_struct *work)
++{
++	mutex_lock(&owner_lock);
++	if (yielded || registered)
++		goto out;
++	marble_udc_name = marble_idle_udc();
++	if (marble_udc_name)
++		registered = !usb_composite_probe(&marble_driver);
++	if (!registered && !yielded)
++		schedule_delayed_work(&bind_work, msecs_to_jiffies(500));
++out:
++	mutex_unlock(&owner_lock);
++}
++
++/* Only the diagnostic boot header opts into early log streaming. */
++static bool marble_acm_requested __initdata;
++
++static int __init marble_acm_setup(char *arg)
++{
++	marble_acm_requested = arg && !strcmp(arg, "1");
++	return 1;
++}
++__setup("marble_acm=", marble_acm_setup);
++
++static int __init marble_usb_init(void)
++{
++	if (marble_acm_requested && of_machine_is_compatible("qcom,ukee"))
++		schedule_delayed_work(&bind_work, msecs_to_jiffies(4000));
++	return 0;
++}
++late_initcall_sync(marble_usb_init);
++#endif
+diff --git a/drivers/usb/gadget/marble_usb_diag.h b/drivers/usb/gadget/marble_usb_diag.h
+new file mode 100644
+index 000000000..137d42040
+--- /dev/null
++++ b/drivers/usb/gadget/marble_usb_diag.h
+@@ -0,0 +1,18 @@
++/* SPDX-License-Identifier: GPL-2.0-only */
++#ifndef MARBLE_USB_DIAG_H
++#define MARBLE_USB_DIAG_H
++#if defined(CONFIG_MARBLE_BOOT_TRACE) && defined(CONFIG_USB_CONFIGFS_ACM) && \
++	defined(CONFIG_USB_F_ACM) && defined(CONFIG_USB_LIBCOMPOSITE)
++#define MARBLE_ACM_TRACE
++#define MARBLE_UDC "a600000.usb"
++struct usb_function;
++extern struct usb_composite_driver marble_driver;
++bool marble_owns_acm(struct usb_function *f);
++void marble_acm_online(bool ready);
++void marble_acm_dtr(bool on);
++#define MARBLE_DWC3 "a600000.dwc3"
++extern char *marble_udc_name;
++char *marble_idle_udc(void);
++void marble_usb_handover(const char *name);
++#endif
++#endif
+-- 
+2.53.0
+

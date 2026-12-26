@@ -1,0 +1,105 @@
+From 6c8b6a98466c2156f419eea62bd01ce4a3bf65c0 Mon Sep 17 00:00:00 2001
+From: Marble Offline Engineering <marble@localhost.invalid>
+Date: Sat, 26 Dec 2026 13:53:17 +0800
+Subject: [PATCH] Input: pm8941-pwrkey - record PMK8350 long-press warnings
+
+Observe the two distinct warning interrupts while KPDPWR is held.
+Keep a per-line edge counter and report the raw status through the
+existing console and pstore path. Do not synthesize key events or
+program reset, bias, debounce or wakeup settings for these lines.
+---
+ drivers/input/misc/pm8941-pwrkey.c | 49 ++++++++++++++++++++++++++++++
+ 1 file changed, 49 insertions(+)
+
+diff --git a/drivers/input/misc/pm8941-pwrkey.c b/drivers/input/misc/pm8941-pwrkey.c
+index 53249d2c0..ef70c22de 100644
+--- a/drivers/input/misc/pm8941-pwrkey.c
++++ b/drivers/input/misc/pm8941-pwrkey.c
+@@ -61,6 +61,7 @@ struct pm8941_data {
+ 	bool		supports_debounce_config;
+ 	bool		has_pon_pbs;
+ 	bool		wakeup_source_default;
++	bool		bark;
+ 	const char	*name;
+ 	const char	*phys;
+ };
+@@ -68,6 +69,7 @@ struct pm8941_data {
+ struct pm8941_pwrkey {
+ 	struct device *dev;
+ 	int irq;
++	unsigned int bark_count;
+ 	u32 baseaddr;
+ 	u32 pon_pbs_baseaddr;
+ 	struct regmap *regmap;
+@@ -243,6 +245,32 @@ static int pm8941_pwrkey_resume(struct device *dev)
+ static DEFINE_SIMPLE_DEV_PM_OPS(pm8941_pwr_key_pm_ops,
+ 				pm8941_pwrkey_suspend, pm8941_pwrkey_resume);
+ 
++/*
++ * The PMK8350 warning lines are separate from the key edges. Sample
++ * KPDPWR_N as on the phone BSP, without touching the reset controller.
++ * The normal console path also records the warning in ramoops.
++ */
++static irqreturn_t pm8941_bark_irq(int irq, void *data)
++{
++	struct pm8941_pwrkey *key = data;
++	unsigned int status;
++	int ret;
++
++	ret = regmap_read(key->regmap, key->baseaddr + PON_RT_STS, &status);
++	if (ret) {
++		dev_err_ratelimited(key->dev, "bark status read failed: %d\n", ret);
++		return IRQ_HANDLED;
++	}
++
++	if (status & key->data->status_bit) {
++		key->bark_count++;
++		dev_warn_ratelimited(key->dev, "%s edge %u PON_RT_STS=%#x\n",
++				     key->data->name, key->bark_count, status);
++	}
++
++	return IRQ_HANDLED;
++}
++
+ static int pm8941_pwrkey_probe(struct platform_device *pdev)
+ {
+ 	struct pm8941_pwrkey *pwrkey;
+@@ -305,6 +333,13 @@ static int pm8941_pwrkey_probe(struct platform_device *pdev)
+ 	if (pwrkey->irq < 0)
+ 		return pwrkey->irq;
+ 
++	if (pwrkey->data->bark) {
++		platform_set_drvdata(pdev, pwrkey);
++		return devm_request_threaded_irq(&pdev->dev, pwrkey->irq, NULL,
++						 pm8941_bark_irq, IRQF_ONESHOT,
++						 pwrkey->data->name, pwrkey);
++	}
++
+ 	error = regmap_read(pwrkey->regmap, pwrkey->baseaddr + PON_REV2,
+ 			    &pwrkey->revision);
+ 	if (error) {
+@@ -462,7 +497,21 @@ static const struct pm8941_data pon_gen3_resin_data = {
+ 	.wakeup_source_default = false,
+ };
+ 
++static const struct pm8941_data pmk8350_bark = {
++	.status_bit = PON_GEN3_KPDPWR_N_SET,
++	.name = "pmic_pwrkey_bark",
++	.bark = true,
++};
++
++static const struct pm8941_data pmk8350_resin_bark = {
++	.status_bit = PON_GEN3_KPDPWR_N_SET,
++	.name = "pmic_pwrkey_resin_bark",
++	.bark = true,
++};
++
+ static const struct of_device_id pm8941_pwr_key_id_table[] = {
++	{ .compatible = "qcom,pmk8350-pwrkey-bark", .data = &pmk8350_bark },
++	{ .compatible = "qcom,pmk8350-pwrkey-resin-bark", .data = &pmk8350_resin_bark },
+ 	{ .compatible = "qcom,pm8941-pwrkey", .data = &pwrkey_data },
+ 	{ .compatible = "qcom,pm8941-resin", .data = &resin_data },
+ 	{ .compatible = "qcom,pmk8350-pwrkey", .data = &pon_gen3_pwrkey_data },
+-- 
+2.53.0
+

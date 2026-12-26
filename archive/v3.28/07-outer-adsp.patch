@@ -1,0 +1,288 @@
+From d9283c8a6beee4fe3c5c644c0268d5bc9b496a84 Mon Sep 17 00:00:00 2001
+From: Marble Offline Engineering <marble@localhost.invalid>
+Date: Sat, 26 Dec 2026 13:48:59 +0800
+Subject: [PATCH] audio: qcom: serialize ADSP loader commands and drain work
+
+Make the boot and restart controls visible after all the resources
+and work are ready. Drain pending loads before release and transfer
+ownership only on successful boot and shutdown. Drop the remote
+processor reference after unpublishing the interface.
+---
+ .../opensource/audio-kernel/dsp/adsp-loader.c | 134 +++++++++---------
+ 1 file changed, 68 insertions(+), 66 deletions(-)
+
+diff --git a/modules/qcom/opensource/audio-kernel/dsp/adsp-loader.c b/modules/qcom/opensource/audio-kernel/dsp/adsp-loader.c
+index 27237bd6..d27b58d3 100644
+--- a/modules/qcom/opensource/audio-kernel/dsp/adsp-loader.c
++++ b/modules/qcom/opensource/audio-kernel/dsp/adsp-loader.c
+@@ -7,6 +7,7 @@
+ #include <linux/init.h>
+ #include <linux/kernel.h>
+ #include <linux/module.h>
++#include <linux/mutex.h>
+ #include <linux/err.h>
+ #include <linux/string.h>
+ #include <linux/delay.h>
+@@ -43,7 +44,8 @@ static ssize_t adsp_ssr_store(struct kobject *kobj,
+ 	const char *buf, size_t count);
+ 
+ struct adsp_loader_private {
+-	void *pil_h;
++	struct rproc *pil_h;
++	bool booted;
+ 	struct kobject *boot_adsp_obj;
+ 	struct attribute_group *attr_group;
+ 	char *adsp_fw_name;
+@@ -61,10 +63,11 @@ static struct attribute *attrs[] = {
+ 	NULL,
+ };
+ 
++/* The two sysfs stores serialize commands. The worker never takes this lock. */
++static DEFINE_MUTEX(adsp_cmd_lock);
+ static struct work_struct adsp_ldr_work;
+ static struct platform_device *adsp_private;
+-static void adsp_loader_unload(struct platform_device *pdev);
+-
++static int adsp_loader_unload(struct platform_device *pdev);
+ 
+ static void adsp_load_fw(struct work_struct *adsp_ldr_work)
+ {
+@@ -78,10 +81,8 @@ static void adsp_load_fw(struct work_struct *adsp_ldr_work)
+ 	phandle rproc_phandle;
+ 	struct rproc *rproc;
+ 
+-	if (!pdev) {
+-		dev_err(&pdev->dev, "%s: Platform device null\n", __func__);
+-		goto fail;
+-	}
++	if (!pdev)
++		return;
+ 
+ 	if (!pdev->dev.of_node) {
+ 		dev_err(&pdev->dev,
+@@ -98,11 +99,13 @@ static void adsp_load_fw(struct work_struct *adsp_ldr_work)
+ 
+ 	rc = of_property_read_u32(pdev->dev.of_node, adsp_dt, &adsp_state);
+ 	if (rc) {
+-		dev_err(&pdev->dev,
+-			"%s: ADSP state = %x\n", __func__, adsp_state);
++		dev_err(&pdev->dev, "ADSP state unavailable: %d\n", rc);
+ 		goto fail;
+ 	}
+ 
++	if (priv->booted)
++		return;
++
+ 	prop = of_find_property(pdev->dev.of_node, "qcom,proc-img-to-load",
+ 					&size);
+ 	if (!prop) {
+@@ -112,11 +115,12 @@ static void adsp_load_fw(struct work_struct *adsp_ldr_work)
+ 	}
+ 
+ 	rproc_phandle = be32_to_cpup(prop->value);
+-	priv->pil_h = rproc_get_by_phandle(rproc_phandle);
+-	if (!priv->pil_h)
++	rproc = rproc_get_by_phandle(rproc_phandle);
++	if (!rproc)
+ 		goto fail;
+ 
+-	rproc = priv->pil_h;
++	rproc_put(priv->pil_h);
++	priv->pil_h = rproc;
+ 	if (!strcmp(rproc->name, "modem")) {
+ 		if (adsp_state == SPF_SUBSYS_DOWN) {
+ 			rc = rproc_boot(priv->pil_h);
+@@ -125,7 +129,8 @@ static void adsp_load_fw(struct work_struct *adsp_ldr_work)
+ 					__func__);
+ 				goto fail;
+ 			}
+-
++			priv->booted = true;
++			return;
+ 		} else if (adsp_state == SPF_SUBSYS_LOADED) {
+ 			dev_dbg(&pdev->dev,
+ 			"%s: MDSP state = %x\n", __func__, adsp_state);
+@@ -158,6 +163,7 @@ load_adsp:
+ 					__func__);
+ 				goto fail;
+ 			}
++			priv->booted = true;
+ 		} else if (adsp_state == SPF_SUBSYS_LOADED) {
+ 			dev_dbg(&pdev->dev,
+ 				"%s: ADSP state = %x\n", __func__, adsp_state);
+@@ -182,7 +188,7 @@ static ssize_t adsp_ssr_store(struct kobject *kobj,
+ 	size_t count)
+ {
+ 	int ssr_command = 0;
+-	struct rproc *adsp_dev = NULL;
++	int ret;
+ 	struct platform_device *pdev = adsp_private;
+ 	struct adsp_loader_private *priv = NULL;
+ 
+@@ -198,16 +204,16 @@ static ssize_t adsp_ssr_store(struct kobject *kobj,
+ 	if (ssr_command != SSR_RESET_CMD)
+ 		return -EINVAL;
+ 
+-	adsp_dev = (struct rproc *)priv->pil_h;
+-	if (!adsp_dev)
++	guard(mutex)(&adsp_cmd_lock);
++	cancel_work_sync(&adsp_ldr_work);
++	if (!priv->booted)
+ 		return -EINVAL;
+ 
+-	dev_err(&pdev->dev, "requesting for ADSP restart\n");
+-
+-	rproc_shutdown(adsp_dev);
+-	adsp_loader_do(adsp_private);
++	ret = adsp_loader_unload(pdev);
++	if (ret)
++		return ret;
++	adsp_loader_do(pdev);
+ 
+-	dev_dbg(&pdev->dev, "%s :: ADSP restarted\n", __func__);
+ 	return count;
+ }
+ 
+@@ -216,35 +222,37 @@ static ssize_t adsp_boot_store(struct kobject *kobj,
+ 	const char *buf,
+ 	size_t count)
+ {
+-	int boot = 0;
++	int boot, ret;
+ 
+-	if (sscanf(buf, "%du", &boot) != 1) {
+-		pr_err("%s: failed to read boot info from string\n", __func__);
++	if (kstrtoint(buf, 10, &boot))
+ 		return -EINVAL;
+-	}
+ 
++	guard(mutex)(&adsp_cmd_lock);
+ 	if (boot == BOOT_CMD) {
+-		pr_debug("%s: going to call adsp_loader_do\n", __func__);
+ 		adsp_loader_do(adsp_private);
+ 	} else if (boot == IMAGE_UNLOAD_CMD) {
+-		pr_debug("%s: going to call adsp_unloader\n", __func__);
+-		adsp_loader_unload(adsp_private);
++		cancel_work_sync(&adsp_ldr_work);
++		ret = adsp_loader_unload(adsp_private);
++		if (ret)
++			return ret;
++	} else {
++		return -EINVAL;
+ 	}
+ 	return count;
+ }
+ 
+-static void adsp_loader_unload(struct platform_device *pdev)
++static int adsp_loader_unload(struct platform_device *pdev)
+ {
+-	struct adsp_loader_private *priv = NULL;
+-
+-	priv = platform_get_drvdata(pdev);
++	struct adsp_loader_private *priv = platform_get_drvdata(pdev);
++	int ret;
+ 
+-	if (!priv)
+-		return;
++	if (!priv->booted)
++		return 0;
+ 
+-	if (priv->pil_h) {
+-		rproc_shutdown(priv->pil_h);
+-	}
++	ret = rproc_shutdown(priv->pil_h);
++	if (!ret)
++		priv->booted = false;
++	return ret;
+ }
+ 
+ static int adsp_loader_init_sysfs(struct platform_device *pdev)
+@@ -252,7 +260,6 @@ static int adsp_loader_init_sysfs(struct platform_device *pdev)
+ 	int ret = -EINVAL;
+ 	struct adsp_loader_private *priv = NULL;
+ 
+-	adsp_private = NULL;
+ 	priv = devm_kzalloc(&pdev->dev, sizeof(*priv), GFP_KERNEL);
+ 	if (!priv) {
+ 		ret = -ENOMEM;
+@@ -281,21 +288,12 @@ static int adsp_loader_init_sysfs(struct platform_device *pdev)
+ 		goto error_return;
+ 	}
+ 
+-	ret = sysfs_create_group(priv->boot_adsp_obj, priv->attr_group);
+-	if (ret) {
+-		dev_err(&pdev->dev, "%s: sysfs create group failed %d\n",
+-							__func__, ret);
+-		goto error_return;
+-	}
+-
+-	adsp_private = pdev;
+-
+ 	return 0;
+ 
+ error_return:
+ 
+ 	if (priv->boot_adsp_obj) {
+-		kobject_del(priv->boot_adsp_obj);
++		kobject_put(priv->boot_adsp_obj);
+ 		priv->boot_adsp_obj = NULL;
+ 	}
+ 
+@@ -304,23 +302,17 @@ error_return:
+ 
+ static void adsp_loader_remove(struct platform_device *pdev)
+ {
+-	struct adsp_loader_private *priv = NULL;
+-
+-	priv = platform_get_drvdata(pdev);
+-
+-	if (!priv)
+-		return;
+-
+-	if (priv->pil_h) {
+-		rproc_shutdown(priv->pil_h);
+-		priv->pil_h = NULL;
+-	}
++	struct adsp_loader_private *priv = platform_get_drvdata(pdev);
++	int ret;
+ 
+-	if (priv->boot_adsp_obj) {
+-		sysfs_remove_group(priv->boot_adsp_obj, priv->attr_group);
+-		kobject_del(priv->boot_adsp_obj);
+-		priv->boot_adsp_obj = NULL;
+-	}
++	sysfs_remove_group(priv->boot_adsp_obj, priv->attr_group);
++	cancel_work_sync(&adsp_ldr_work);
++	adsp_private = NULL;
++	ret = adsp_loader_unload(pdev);
++	if (ret)
++		dev_err(&pdev->dev, "ADSP shutdown failed: %d\n", ret);
++	kobject_put(priv->boot_adsp_obj);
++	rproc_put(priv->pil_h);
+ }
+ 
+ static int adsp_loader_probe(struct platform_device *pdev)
+@@ -487,8 +479,18 @@ wqueue:
+ 	if (adsp_fw_name_array)
+ 		devm_kfree(&pdev->dev, adsp_fw_name_array);
+ 
+-	return 0;
+-
++	/* A write can arrive as soon as the first attribute becomes visible. */
++	adsp_private = pdev;
++	ret = sysfs_create_group(priv->boot_adsp_obj, priv->attr_group);
++	if (ret) {
++		cancel_work_sync(&adsp_ldr_work);
++		adsp_private = NULL;
++		if (adsp_loader_unload(pdev))
++			dev_err(&pdev->dev, "ADSP shutdown failed during rollback\n");
++		kobject_put(priv->boot_adsp_obj);
++		rproc_put(priv->pil_h);
++	}
++	return ret;
+ }
+ 
+ static const struct of_device_id adsp_loader_dt_match[] = {
+-- 
+2.53.0
+

@@ -1,0 +1,30 @@
+From 360f757110e03e31a32062509b2a54b3e2d1f437 Mon Sep 17 00:00:00 2001
+From: Marble Offline Engineering <marble@localhost.invalid>
+Date: Sat, 26 Dec 2026 13:45:43 +0800
+Subject: [PATCH] net: qrtr: restore the Waipio lookup budget
+
+Match the 128 subscription slots used by the working phone kernel.
+Lookups are not remote nodes. Keep the separate node limit intact.
+---
+ net/qrtr/ns.c | 4 ++++
+ 1 file changed, 4 insertions(+)
+
+diff --git a/net/qrtr/ns.c b/net/qrtr/ns.c
+index cdcc7f94f..c5c112a68 100644
+--- a/net/qrtr/ns.c
++++ b/net/qrtr/ns.c
+@@ -80,7 +80,11 @@ struct qrtr_node {
+ /* Max lookup limit is chosen based on the current platform requirements. If the
+  * requirement changes in the future, this value can be increased.
+  */
++#if IS_ENABLED(CONFIG_ARCH_WAIPIO)
++#define QRTR_NS_MAX_LOOKUPS 128
++#else
+ #define QRTR_NS_MAX_LOOKUPS 64
++#endif
+ 
+ /* Max nodes limit is chosen based on the current platform requirements.
+  * If the requirement changes in the future, this value can be increased.
+-- 
+2.53.0
+

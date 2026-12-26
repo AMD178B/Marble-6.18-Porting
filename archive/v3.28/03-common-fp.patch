@@ -1,0 +1,152 @@
+From 66965fac424d10032e92a289ce3b2e2bd3085efc Mon Sep 17 00:00:00 2001
+From: Marble Offline Engineering <marble@localhost.invalid>
+Date: Sat, 26 Dec 2026 13:41:17 +0800
+Subject: [PATCH] Input: expose the Marble side fingerprint contact event
+
+Port the Nova event attribute for the existing Xiaomi node.
+Publish it before early-boot ownership settings run. Preserve padded
+writes and poll notifications for repeated contacts without driving
+the sensor, changing authentication, or reporting an input key.
+---
+ MAINTAINERS                                   |  1 +
+ drivers/input/Kconfig                         |  9 ++
+ drivers/input/Makefile                        |  2 +
+ .../input/fingerprint/xiaomi_fingerprint.c    | 88 +++++++++++++++++++
+ 4 files changed, 100 insertions(+)
+ create mode 100644 drivers/input/fingerprint/xiaomi_fingerprint.c
+
+diff --git a/MAINTAINERS b/MAINTAINERS
+index 24048b1cd..c12828e90 100644
+--- a/MAINTAINERS
++++ b/MAINTAINERS
+@@ -14998,5 +14998,6 @@ F:	tools/testing/shared/linux/maple_tree.h
+ MARBLE ANDROID COMPATIBILITY DRIVERS
+ S:	Orphan
+ F:	Documentation/devicetree/bindings/input/xiaomi-fingerprint.yaml
++F:	drivers/input/fingerprint/xiaomi_fingerprint.c
+ 
+ MARDUK (CREATOR CI40) DEVICE TREE SUPPORT
+diff --git a/drivers/input/Kconfig b/drivers/input/Kconfig
+index 72b300dfd..30ac01950 100644
+--- a/drivers/input/Kconfig
++++ b/drivers/input/Kconfig
+@@ -216,3 +216,12 @@ menuconfig INPUT_FINGERPRINT
+ source "drivers/input/fingerprint/fpc_1540/Kconfig"
+ 
+ source "drivers/input/fingerprint/goodix_tee/Kconfig"
++
++config FINGERPRINT_XIAOMI_FP
++	bool "Xiaomi side fingerprint contact events"
++	depends on INPUT_FINGERPRINT && OF && SYSFS
++	help
++	  Export the side sensor contact event attribute on devices with
++	  the Xiaomi platform node. Android sets ownership at early boot.
++	  Sensor control and authentication stay with the TEE driver and HAL.
++	  Leave this disabled on boards without this contact event interface.
+diff --git a/drivers/input/Makefile b/drivers/input/Makefile
+index 24e6960c8..240c7ca08 100644
+--- a/drivers/input/Makefile
++++ b/drivers/input/Makefile
+@@ -36,3 +36,5 @@ obj-y += stmvl53l5/
+ obj-y += fingerprint/fpc_1540/
+ 
+ obj-y += fingerprint/goodix_tee/
++
++obj-$(CONFIG_FINGERPRINT_XIAOMI_FP) += fingerprint/xiaomi_fingerprint.o
+diff --git a/drivers/input/fingerprint/xiaomi_fingerprint.c b/drivers/input/fingerprint/xiaomi_fingerprint.c
+new file mode 100644
+index 000000000..b931acff1
+--- /dev/null
++++ b/drivers/input/fingerprint/xiaomi_fingerprint.c
+@@ -0,0 +1,88 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * Marble side fingerprint HAL event interface.
++ * Based on MiCode/Xiaomi_Kernel_OpenSource marble-s-oss, 48952ed36228,
++ * drivers/input/fingerprint/xiaomi_fp/xiaomi_fingerprint.c (Wuzhen).
++ * The sensor and authentication remain owned by their existing drivers/HAL.
++ */
++#include <linux/device.h>
++#include <linux/module.h>
++#include <linux/of.h>
++#include <linux/platform_device.h>
++#include <linux/slab.h>
++#include <linux/sysfs.h>
++
++struct xiaomi_fp_data {
++	int fingerdown;
++};
++
++static ssize_t fingerdown_show(struct device *dev,
++			       struct device_attribute *attr, char *buf)
++{
++	struct xiaomi_fp_data *fp = dev_get_drvdata(dev);
++
++	return sysfs_emit(buf, "%d\n", READ_ONCE(fp->fingerdown));
++}
++
++static ssize_t fingerdown_store(struct device *dev,
++				struct device_attribute *attr,
++				const char *buf, size_t count)
++{
++	struct xiaomi_fp_data *fp = dev_get_drvdata(dev);
++
++	/* Stock HAL uses the leading ASCII byte, sometimes with padding. */
++	if (!count || (buf[0] != '0' && buf[0] != '1'))
++		return -EINVAL;
++
++	WRITE_ONCE(fp->fingerdown, buf[0] - '0');
++	/* Stock userspace polls for each down event, including repeated ones. */
++	if (buf[0] == '1')
++		sysfs_notify(&dev->kobj, NULL, "fingerdown");
++
++	return count;
++}
++
++/* Stock init.mfp-daemon.rc sets system:graphics 0664 at early-boot. */
++static DEVICE_ATTR_ADMIN_RW(fingerdown);
++
++static struct attribute *xiaomi_fp_attrs[] = {
++	&dev_attr_fingerdown.attr,
++	NULL,
++};
++
++static const struct attribute_group xiaomi_fp_group = {
++	.attrs = xiaomi_fp_attrs,
++};
++
++static int xiaomi_fp_probe(struct platform_device *pdev)
++{
++	struct xiaomi_fp_data *fp;
++
++	if (!pdev->dev.of_node)
++		return -ENODEV;
++
++	fp = devm_kzalloc(&pdev->dev, sizeof(*fp), GFP_KERNEL);
++	if (!fp)
++		return -ENOMEM;
++
++	platform_set_drvdata(pdev, fp);
++	return devm_device_add_group(&pdev->dev, &xiaomi_fp_group);
++}
++
++static const struct of_device_id xiaomi_fp_of_match[] = {
++	{ .compatible = "xiaomi-fingerprint" },
++	{ }
++};
++MODULE_DEVICE_TABLE(of, xiaomi_fp_of_match);
++
++static struct platform_driver xiaomi_fp_driver = {
++	.probe = xiaomi_fp_probe,
++	.driver = {
++		.name = "xiaomi-fp",
++		.of_match_table = xiaomi_fp_of_match,
++	},
++};
++builtin_platform_driver(xiaomi_fp_driver);
++
++MODULE_DESCRIPTION("Marble Xiaomi fingerprint HAL event interface");
++MODULE_LICENSE("GPL");
+-- 
+2.53.0
+

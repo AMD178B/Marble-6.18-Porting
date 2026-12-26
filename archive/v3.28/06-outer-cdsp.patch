@@ -1,0 +1,358 @@
+From 2376be3ab4cfdabf57dac1f8ba75b59111f1472a Mon Sep 17 00:00:00 2001
+From: Marble Offline Engineering <marble@localhost.invalid>
+Date: Sat, 26 Dec 2026 13:48:52 +0800
+Subject: [PATCH] soc: qcom: serialize CDSP power references and publish
+ controls last
+
+Acquire the remote processor at probe, defer if needed and create
+the boot attribute only after initialization. Keep exactly one vote
+across repeated load requests. Report errors and drop the vote and
+device reference on removal.
+---
+ .../opensource/dsp-kernel/dsp/cdsp-loader.c   | 288 +++++-------------
+ 1 file changed, 71 insertions(+), 217 deletions(-)
+
+diff --git a/modules/qcom/opensource/dsp-kernel/dsp/cdsp-loader.c b/modules/qcom/opensource/dsp-kernel/dsp/cdsp-loader.c
+index 9a9c2698..eac1c8be 100644
+--- a/modules/qcom/opensource/dsp-kernel/dsp/cdsp-loader.c
++++ b/modules/qcom/opensource/dsp-kernel/dsp/cdsp-loader.c
+@@ -7,6 +7,7 @@
+ #include <linux/init.h>
+ #include <linux/kernel.h>
+ #include <linux/module.h>
++#include <linux/mutex.h>
+ #include <linux/err.h>
+ #include <linux/delay.h>
+ #include <linux/platform_device.h>
+@@ -17,258 +18,111 @@
+ #define BOOT_CMD 1
+ #define IMAGE_UNLOAD_CMD 0
+ 
+-#define CDSP_SUBSYS_DOWN 0
+-#define CDSP_SUBSYS_LOADED 1
+-
+-static ssize_t cdsp_boot_store(struct kobject *kobj,
+-	struct kobj_attribute *attr,
+-	const char *buf, size_t count);
+-
+ struct cdsp_loader_private {
+-	void *pil_h;
+-	struct kobject *boot_cdsp_obj;
+-	struct attribute_group *attr_group;
++	struct rproc *rproc;
++	struct kobject *obj;
++	bool booted;
+ };
+ 
+-static struct kobj_attribute cdsp_boot_attribute =
+-	__ATTR(boot, 0220, NULL, cdsp_boot_store);
++/* The ABI exposes one boot_cdsp control. Serialize its power references. */
++static DEFINE_MUTEX(cdsp_lock);
++static struct cdsp_loader_private *cdsp_private;
+ 
+-static struct attribute *attrs[] = {
+-	&cdsp_boot_attribute.attr,
+-	NULL,
+-};
+-
+-static u32 cdsp_state = CDSP_SUBSYS_DOWN;
+-static struct platform_device *cdsp_private;
+-static void cdsp_loader_unload(struct platform_device *pdev);
+-
+-static int cdsp_loader_do(struct platform_device *pdev)
++static int cdsp_set_power(struct cdsp_loader_private *priv, bool boot)
+ {
+-	struct cdsp_loader_private *priv = NULL;
+-	phandle rproc_phandle;
+-	int rc = 0, sz = 0;
+-	const char *img_name;
++	int ret;
+ 
+-	if (!pdev) {
+-		pr_err("%s: Platform device null\n", __func__);
+-		goto fail;
+-	}
+-
+-	if (!pdev->dev.of_node) {
+-		dev_err(&pdev->dev,
+-			"%s: Device tree information missing\n", __func__);
+-		goto fail;
+-	}
++	if (priv->booted == boot)
++		return 0;
+ 
+-	rc = of_property_read_string(pdev->dev.of_node,
+-					"qcom,proc-img-to-load",
+-					&img_name);
+-	if (rc)
+-		goto fail;
++	ret = boot ? rproc_boot(priv->rproc) : rproc_shutdown(priv->rproc);
++	if (!ret)
++		priv->booted = boot;
+ 
+-	if (!strcmp(img_name, "cdsp")) {
+-		/* cdsp_state always returns "0".*/
+-		if (cdsp_state == CDSP_SUBSYS_DOWN) {
+-			priv = platform_get_drvdata(pdev);
+-			if (!priv) {
+-				dev_err(&pdev->dev,
+-					"%s: Private data get failed\n", __func__);
+-				goto fail;
+-			}
+-
+-			sz = of_property_read_u32(pdev->dev.of_node, "qcom,rproc-handle",
+-					&rproc_phandle);
+-			if (sz) {
+-				pr_err("%s: of_property_read failed, returned value %d\n",
+-						__func__, sz);
+-				dev_err(&pdev->dev, "error reading rproc phandle\n");
+-				goto fail;
+-			}
+-
+-			priv->pil_h = rproc_get_by_phandle(rproc_phandle);
+-			if (!priv->pil_h) {
+-				dev_err(&pdev->dev, "rproc not found\n");
+-				goto fail;
+-			}
+-
+-			dev_dbg(&pdev->dev, "%s: calling rproc_boot on %s\n",
+-					__func__, img_name);
+-			rc = rproc_boot(priv->pil_h);
+-			if (rc) {
+-				dev_err(&pdev->dev, "%s: rproc_boot failed with error %d\n",
+-					__func__, rc);
+-				goto fail;
+-			}
+-
+-			/* Set the state of the CDSP.*/
+-			cdsp_state = CDSP_SUBSYS_LOADED;
+-		} else if (cdsp_state == CDSP_SUBSYS_LOADED) {
+-			dev_dbg(&pdev->dev,
+-			"%s: CDSP state = 0x%x\n", __func__, cdsp_state);
+-		}
+-
+-		dev_dbg(&pdev->dev, "%s: CDSP image is loaded\n", __func__);
+-		return rc;
+-	}
+-
+-fail:
+-	if (pdev)
+-		dev_err(&pdev->dev,
+-			"%s: CDSP image loading failed\n", __func__);
+-	return rc;
++	return ret;
+ }
+ 
+-
+ static ssize_t cdsp_boot_store(struct kobject *kobj,
+-	struct kobj_attribute *attr,
+-	const char *buf,
+-	size_t count)
++			       struct kobj_attribute *attr,
++			       const char *buf, size_t count)
+ {
+-	int ret = 0;
+-	uint32_t boot = 0;
++	u32 boot;
++	int ret;
+ 
+ 	ret = kstrtou32(buf, 0, &boot);
+-	if (ret) {
+-		pr_debug("%s: invalid arguments for cdsp_loader.\n", __func__);
++	if (ret)
++		return ret;
++	if (boot != BOOT_CMD && boot != IMAGE_UNLOAD_CMD)
++		return -EINVAL;
++
++	guard(mutex)(&cdsp_lock);
++	ret = cdsp_set_power(cdsp_private, boot == BOOT_CMD);
++	if (ret)
+ 		return ret;
+-	}
+ 
+-	if (boot == BOOT_CMD) {
+-		pr_debug("%s: going to call cdsp_loader_do\n", __func__);
+-		cdsp_loader_do(cdsp_private);
+-	} else if (boot == IMAGE_UNLOAD_CMD) {
+-		pr_debug("%s: going to call cdsp_unloader\n", __func__);
+-		cdsp_loader_unload(cdsp_private);
+-	}
+ 	return count;
+ }
+ 
+-static void cdsp_loader_unload(struct platform_device *pdev)
+-{
+-	struct cdsp_loader_private *priv = NULL;
+-
+-	priv = platform_get_drvdata(pdev);
+-
+-	if (!priv)
+-		return;
+-
+-	if (priv->pil_h && cdsp_state == CDSP_SUBSYS_LOADED) {
+-		dev_dbg(&pdev->dev, "%s: calling subsystem_put\n", __func__);
+-		rproc_shutdown(priv->pil_h);
+-		priv->pil_h = NULL;
+-		cdsp_state = CDSP_SUBSYS_DOWN;
+-	}
+-}
++static struct kobj_attribute cdsp_boot_attribute =
++	__ATTR(boot, 0220, NULL, cdsp_boot_store);
+ 
+-static int cdsp_loader_init_sysfs(struct platform_device *pdev)
++static void cdsp_loader_remove(struct platform_device *pdev)
+ {
+-	int ret = -EINVAL;
+-	struct cdsp_loader_private *priv = NULL;
++	struct cdsp_loader_private *priv = platform_get_drvdata(pdev);
++	int ret;
+ 
++	sysfs_remove_file(priv->obj, &cdsp_boot_attribute.attr);
+ 	cdsp_private = NULL;
+-
+-	priv = devm_kzalloc(&pdev->dev, sizeof(*priv), GFP_KERNEL);
+-	if (!priv) {
+-		ret = -ENOMEM;
+-		return ret;
+-	}
+-
+-	platform_set_drvdata(pdev, priv);
+-
+-	priv->pil_h = NULL;
+-	priv->boot_cdsp_obj = NULL;
+-	priv->attr_group = devm_kzalloc(&pdev->dev,
+-				sizeof(*(priv->attr_group)),
+-				GFP_KERNEL);
+-	if (!priv->attr_group) {
+-		ret = -ENOMEM;
+-		goto error_return;
+-	}
+-
+-	priv->attr_group->attrs = attrs;
+-
+-	priv->boot_cdsp_obj = kobject_create_and_add("boot_cdsp", kernel_kobj);
+-	if (!priv->boot_cdsp_obj) {
+-		dev_err(&pdev->dev, "%s: sysfs create and add failed\n",
+-						__func__);
+-		ret = -ENOMEM;
+-		goto error_return;
+-	}
+-
+-	ret = sysfs_create_group(priv->boot_cdsp_obj, priv->attr_group);
+-	if (ret) {
+-		dev_err(&pdev->dev, "%s: sysfs create group failed %d\n",
+-							__func__, ret);
+-		goto error_return;
+-	}
+-
+-	cdsp_private = pdev;
+-
+-	return 0;
+-
+-error_return:
+-
+-	if (priv->boot_cdsp_obj) {
+-		kobject_del(priv->boot_cdsp_obj);
+-		priv->boot_cdsp_obj = NULL;
+-	}
++	ret = cdsp_set_power(priv, false);
+ 	if (ret)
+-		dev_err(&pdev->dev, "%s failed with ret %d\n",
+-						__func__, ret);
+-	return ret;
++		dev_err(&pdev->dev, "CDSP shutdown failed: %d\n", ret);
++	kobject_put(priv->obj);
++	rproc_put(priv->rproc);
+ }
+ 
+-static void cdsp_loader_remove(struct platform_device *pdev)
++static int cdsp_loader_probe(struct platform_device *pdev)
+ {
+-	struct cdsp_loader_private *priv = NULL;
+-
+-	priv = platform_get_drvdata(pdev);
+-
+-	if (!priv)
+-		return;
++	struct device *dev = &pdev->dev;
++	struct cdsp_loader_private *priv;
++	const char *img;
++	phandle ph;
++	int ret;
+ 
+-	if (priv->pil_h) {
+-		rproc_shutdown(priv->pil_h);
+-		priv->pil_h = NULL;
+-		cdsp_state = CDSP_SUBSYS_DOWN;
+-	}
+-
+-	if (priv->boot_cdsp_obj) {
+-		sysfs_remove_group(priv->boot_cdsp_obj, priv->attr_group);
+-		kobject_del(priv->boot_cdsp_obj);
+-		priv->boot_cdsp_obj = NULL;
+-	}
+-}
++	ret = of_property_read_string(dev->of_node, "qcom,proc-img-to-load", &img);
++	if (ret)
++		return ret;
++	if (strcmp(img, "cdsp"))
++		return -EINVAL;
+ 
+-static int cdsp_loader_probe(struct platform_device *pdev)
+-{
+-	phandle rproc_phandle;
+-	struct property *prop = NULL;
+-	int size = 0;
+-	struct rproc *cdsp = NULL;
+-	int ret = 0;
++	ret = of_property_read_u32(dev->of_node, "qcom,rproc-handle", &ph);
++	if (ret)
++		return ret;
+ 
+-	prop = of_find_property(pdev->dev.of_node, "qcom,rproc-handle", &size);
+-	if (!prop) {
+-		dev_err(&pdev->dev, "%s: error reading rproc phandle\n", __func__);
+-		return -ENOPARAM;
+-	}
++	priv = devm_kzalloc(dev, sizeof(*priv), GFP_KERNEL);
++	if (!priv)
++		return -ENOMEM;
+ 
+-	rproc_phandle = be32_to_cpup(prop->value);
+-	cdsp = rproc_get_by_phandle(rproc_phandle);
+-	if (!cdsp) {
+-		dev_err(&pdev->dev, "%s: rproc not found\n", __func__);
++	priv->rproc = rproc_get_by_phandle(ph);
++	if (!priv->rproc)
+ 		return -EPROBE_DEFER;
+-	}
+ 
+-	ret = cdsp_loader_init_sysfs(pdev);
+-
+-	if (ret != 0) {
+-		dev_err(&pdev->dev, "%s: Error in initing sysfs\n", __func__);
+-		return ret;
++	priv->obj = kobject_create_and_add("boot_cdsp", kernel_kobj);
++	if (!priv->obj) {
++		ret = -ENOMEM;
++		goto put_rproc;
+ 	}
+ 
+-	return 0;
++	platform_set_drvdata(pdev, priv);
++	cdsp_private = priv;
++	ret = sysfs_create_file(priv->obj, &cdsp_boot_attribute.attr);
++	if (!ret)
++		return 0;
++
++	cdsp_private = NULL;
++	kobject_put(priv->obj);
++put_rproc:
++	rproc_put(priv->rproc);
++	return ret;
+ }
+ 
+ static const struct of_device_id cdsp_loader_dt_match[] = {
+-- 
+2.53.0
+

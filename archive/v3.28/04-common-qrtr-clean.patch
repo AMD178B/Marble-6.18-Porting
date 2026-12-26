@@ -1,0 +1,68 @@
+From c3a6c8ee2fa9e1d75227537a7273207bccfd9824 Mon Sep 17 00:00:00 2001
+From: Marble Offline Engineering <marble@localhost.invalid>
+Date: Sat, 26 Dec 2026 13:45:35 +0800
+Subject: [PATCH] net: qrtr: release name service state after draining its
+ worker
+
+Destroy the lookup list and nested server arrays on exit and on
+failed startup. Reset both counters only after the ordered worker
+has stopped, so a later registration starts with its full budget.
+---
+ net/qrtr/ns.c | 27 +++++++++++++++++++++++++++
+ 1 file changed, 27 insertions(+)
+
+diff --git a/net/qrtr/ns.c b/net/qrtr/ns.c
+index a10e8de4f..cdcc7f94f 100644
+--- a/net/qrtr/ns.c
++++ b/net/qrtr/ns.c
+@@ -733,6 +733,31 @@ static void qrtr_ns_worker(struct work_struct *work)
+ 	kfree(recv_buf);
+ }
+ 
++/* The ordered worker is gone. Drop owned objects without sending notifications. */
++static void qrtr_ns_clear(void)
++{
++	struct qrtr_lookup *lookup, *tmp;
++	unsigned long node_idx, srv_idx;
++	struct qrtr_server *srv;
++	struct qrtr_node *node;
++
++	list_for_each_entry_safe(lookup, tmp, &qrtr_ns.lookups, li) {
++		list_del(&lookup->li);
++		kfree(lookup);
++	}
++	qrtr_ns.lookup_count = 0;
++
++	xa_for_each(&nodes, node_idx, node) {
++		xa_for_each(&node->servers, srv_idx, srv)
++			kfree(srv);
++		xa_destroy(&node->servers);
++		kfree(node);
++		cond_resched();
++	}
++	xa_destroy(&nodes);
++	node_count = 0;
++}
++
+ static void qrtr_ns_data_ready(struct sock *sk)
+ {
+ 	trace_sk_data_ready(sk);
+@@ -811,6 +836,7 @@ int qrtr_ns_init(void)
+ 	write_unlock_bh(&qrtr_ns.sock->sk->sk_callback_lock);
+ 
+ 	destroy_workqueue(qrtr_ns.workqueue);
++	qrtr_ns_clear();
+ err_sock:
+ 	sock_release(qrtr_ns.sock);
+ 	return ret;
+@@ -826,6 +852,7 @@ void qrtr_ns_remove(void)
+ 	cancel_work_sync(&qrtr_ns.work);
+ 	synchronize_net();
+ 	destroy_workqueue(qrtr_ns.workqueue);
++	qrtr_ns_clear();
+ 
+ 	/* sock_release() expects the two references that were put during
+ 	 * qrtr_ns_init(). This function is only called during module remove,
+-- 
+2.53.0
+

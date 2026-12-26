@@ -1,0 +1,31 @@
+From ed9ab2f26670a798a9917d4ff0fc213254936615 Mon Sep 17 00:00:00 2001
+From: Marble Offline Engineering <marble@localhost.invalid>
+Date: Sat, 26 Dec 2026 14:18:11 +0800
+Subject: [PATCH] drm/msm: take a splash reference only after a successful map
+
+The map failure path calls unmap_all for every display. Do not
+let it detach or release a buffer for a mapping we never acquired.
+Keep the original error and the shared mapping reference count.
+---
+ modules/qcom/opensource/display-drivers/msm/sde/sde_kms.c | 4 +++-
+ 1 file changed, 3 insertions(+), 1 deletion(-)
+
+diff --git a/modules/qcom/opensource/display-drivers/msm/sde/sde_kms.c b/modules/qcom/opensource/display-drivers/msm/sde/sde_kms.c
+index b6e89561..b1b51f2a 100644
+--- a/modules/qcom/opensource/display-drivers/msm/sde/sde_kms.c
++++ b/modules/qcom/opensource/display-drivers/msm/sde/sde_kms.c
+@@ -857,8 +857,10 @@ static int _sde_kms_splash_mem_get(struct sde_kms *sde_kms,
+ 				splash->splash_buf_base,
+ 				splash->splash_buf_size,
+ 				IOMMU_READ | IOMMU_NOEXEC);
+-		if (ret)
++		if (ret) {
+ 			SDE_ERROR("splash memory smmu map failed:%d\n", ret);
++			return ret;
++		}
+ 	}
+ 
+ 	splash->ref_cnt++;
+-- 
+2.53.0
+
